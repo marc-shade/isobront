@@ -474,6 +474,9 @@ pub struct State {
     /// False after a transport command, until the recorder itself shows `motion`.
     pub motion_reported: bool,
     pub record: Record,
+    /// Only the local audio owner can time a print against this clock.
+    #[serde(skip)]
+    pub print: Option<crate::PrintRun>,
     /// Every track's status was read in the last seconds, after
     /// [`Command::ReadTracks`](crate::Command::ReadTracks). Recording needs this.
     pub tracks_checked: bool,

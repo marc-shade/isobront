@@ -13,5 +13,6 @@ pub mod routing;
 pub mod session;
 pub mod takes;
 pub mod theme;
+pub mod tracker;
 pub mod transport;
 pub mod widgets;

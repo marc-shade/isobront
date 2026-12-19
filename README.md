@@ -1,10 +1,12 @@
-# VS Studio 1.0.0
+# VS Studio
+
+This branch adds [Tracker for Atari and Linux](tracker/README.md). Press **8** to edit the same eight lanes on either computer. The Linux player renders 24-bit WAV files and sends the lanes in stereo pairs to a VS-1680. Build this branch for Tracker. The original 1.0.0 disk below predates it.
 
 VS Studio turns an Atari ST into a mixer, transport controller and MIDI sequencer for the Roland VS-1680. It runs in ST Medium on an SC1224 color monitor. The Roland records the audio. The Atari controls the session and saves MIDI performances, mixer snapshots, routing templates and joystick assignments.
 
 ![VS Studio track mixer in Hatari](TRACKS-HATARI.png)
 
-## Run it on an Atari
+## Run the 1.0.0 release on an Atari
 
 1. Download `VSTUDIO.ST` and `SHA256SUMS` from the [1.0.0 release](https://github.com/marc-shade/vs-studio/releases/tag/v1.0.0). On Linux, run `sha256sum -c SHA256SUMS` in the download folder.
 2. Mount the 720 KiB image as drive A in SidecarTridge Drives Emulator, or write it to a double-density floppy. Select Medium in GEM and open `A:\VSTUDIO.PRG`. Keep `VSTUDIO.RSC` beside the program.
@@ -46,5 +48,7 @@ On the private control branch, Session showed the physical recorder's MIDI model
 One uninterrupted 30-minute Hatari run with TOS 1.00 and 1 MiB completed 34 Play/Stop cycles and 81,542 MIDI clocks with meter feedback enabled. The test checked the Tracks, Arrange and Session pages, compared the 108-byte TOS exception record before and after, and observed a normal program exit.
 
 ## Gaps / not covered
+
+The physical results above refer to earlier builds. The Tracker disk, Mac Pro audio paths and synchronized stereo passes need a new hardware test.
 
 A full record, punch-out, save and reopen session on the physical VS-1680 and a sustained hardware stability run remain open. The virtual recorder models MIDI and PCM regions in memory. Factory effects DSP and VS8F-3 plug-in editing are outside its coverage. The Atari sequencer supports format 0 MIDI files with a single tempo, 4/4 time, 24 PPQN, up to 128 bars and 4,096 events.

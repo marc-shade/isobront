@@ -37,6 +37,7 @@ int create_midi_session(void);
 void recorder_setup_byte(int bank,int offset,int value);
 void recorder_song_byte(int offset,int value);
 int load_song(int slot);
+int load_tracker_score(int jungle);
 int commit_temp_file(const char *tmp,const char *final,const char *backup);
 void joystick_load(void),joystick_draw(void),joystick_press(int input,int page);
 int joystick_click(int x,int y);

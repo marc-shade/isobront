@@ -1,0 +1,567 @@
+//! The same bars as Arrange, with eight channels laid out as tracker lanes.
+mod deck;
+mod grid;
+
+use self::deck::Deck;
+use crate::{adjust::presses, theme};
+use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
+use std::{
+    fs,
+    thread::{self, JoinHandle},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use vs_engine::{
+    Clip, Command, Opened, Playback, PrintTarget, Session, Song, SongCommand, State, TEMPI, key_name,
+};
+use vs_link::{Desk, SongFiles};
+use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
+
+fn lane_ink(lane: usize) -> Color32 {
+    [theme::LCD, theme::MUTE, theme::PLAY, theme::HAND, theme::SOURCE, theme::SOLO, theme::LCD, theme::PLAY]
+        [lane]
+}
+
+struct Editor {
+    bar: u16,
+    lane: usize,
+    row: usize,
+    brush: Step,
+    clip: Option<Clip>,
+    selection: Option<(u64, u16)>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self { bar: 0, lane: 0, row: 0, brush: Step::brush(0), clip: None, selection: None }
+    }
+}
+
+impl Editor {
+    fn pick(&mut self, pattern: &Pattern, lane: usize, row: usize) {
+        if lane != self.lane {
+            self.brush = Step::brush(lane);
+        }
+        self.lane = lane;
+        self.row = row;
+        if let Cell::Hit(step) = pattern.steps[row][lane] {
+            self.brush = step;
+        }
+    }
+
+    fn roll(&mut self, n: u8) {
+        self.brush.hits = n;
+        self.brush.delay = 0;
+        self.brush.gate = 6 / n - 1;
+    }
+
+    fn keys(&mut self, ui: &Ui, session: &Session, commands: &mut Vec<Command>) -> Option<bool> {
+        let plain = |k| presses(ui, k, Modifiers::NONE);
+        let command = |key| ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || command(Key::Y) {
+            commands.push(Command::Song(SongCommand::Redo));
+        } else if command(Key::Z) {
+            commands.push(Command::Song(SongCommand::Undo));
+        }
+        let dx = plain(Key::ArrowRight) - plain(Key::ArrowLeft);
+        let dy = plain(Key::ArrowDown) - plain(Key::ArrowUp);
+        let db = plain(Key::PageDown) - plain(Key::PageUp) + presses(ui, Key::Period, Modifiers::SHIFT)
+            - presses(ui, Key::Comma, Modifiers::SHIFT);
+        if dx != 0 || dy != 0 || db != 0 {
+            self.bar = (i32::from(self.bar) + db).clamp(0, i32::from(session.song.bars()) - 1) as u16;
+            let lane = (self.lane as i32 + dx).rem_euclid(8) as usize;
+            let row = (self.row as i32 + dy).rem_euclid(16) as usize;
+            self.pick(&Pattern::read(&session.song, self.bar), lane, row);
+        }
+        let semitones = plain(Key::Plus) + plain(Key::Equals) + presses(ui, Key::Plus, Modifiers::SHIFT)
+            - plain(Key::Minus);
+        let gate = plain(Key::Period) - plain(Key::Comma);
+        let volume = plain(Key::CloseBracket) - plain(Key::OpenBracket);
+        self.brush.key = (i32::from(self.brush.key) + semitones).clamp(0, 127) as u8;
+        self.brush.velocity = (i32::from(self.brush.velocity) + volume).clamp(1, 127) as u8;
+        if gate != 0 {
+            self.brush.gate = (i32::from(self.brush.gate) + gate).clamp(1, 95) as u8;
+            self.brush.hits = 1;
+        }
+        if plain(Key::D) > 0 {
+            self.brush.delay = (self.brush.delay + 1) % 6;
+            self.brush.hits = 1;
+        }
+        if plain(Key::X) > 0 {
+            self.roll(self.brush.hits % 3 + 1);
+        }
+        if plain(Key::C) > 0 {
+            self.copy(session);
+        }
+        if plain(Key::V) > 0 {
+            self.paste(session, commands);
+        }
+        if plain(Key::Delete) + plain(Key::Backspace) > 0 {
+            Some(false)
+        } else if plain(Key::Enter) > 0 {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn copy(&mut self, session: &Session) {
+        self.clip = Some(session.song.copy_bar(self.bar, session.moves));
+    }
+
+    fn paste(&self, session: &Session, cmd: &mut Vec<Command>) {
+        if let Some(clip) = self.clip.clone()
+            && !clip.is_empty()
+            && session.song.events().len() + clip.event_count() <= 4096
+        {
+            cmd.push(Command::Song(SongCommand::Paste { bar: self.bar, clip }));
+        }
+    }
+
+    fn bar_tools(&mut self, ui: &mut Ui, session: &Session, cmd: &mut Vec<Command>) {
+        ui.horizontal_wrapped(|ui| {
+            let last = session.song.bars() - 1;
+            if ui.add_enabled(self.bar > 0, Button::new("<")).clicked() {
+                self.bar -= 1;
+            }
+            let mut bar = self.bar + 1;
+            let label = ui.colored_label(theme::LCD, "BAR");
+            if ui
+                .add(DragValue::new(&mut bar).speed(0.1).range(1..=last + 1).update_while_editing(false))
+                .labelled_by(label.id)
+                .changed()
+            {
+                self.bar = bar - 1;
+            }
+            ui.monospace(format!("/ {}", last + 1));
+            if ui.add_enabled(self.bar < last, Button::new(">")).clicked() {
+                self.bar += 1;
+            }
+            ui.separator();
+            if ui.button("Copy bar").clicked() {
+                self.copy(session);
+            }
+            let ready = self
+                .clip
+                .as_ref()
+                .is_some_and(|c| !c.is_empty() && session.song.events().len() + c.event_count() <= 4096)
+                && session.song.is_bar_empty(self.bar);
+            if ui
+                .add_enabled(ready, Button::new("Paste"))
+                .on_disabled_hover_text("Copy a bar, then select an empty one. Atari limit is 4096 events.")
+                .clicked()
+            {
+                self.paste(session, cmd);
+            }
+            if ui.add_enabled(session.can_undo, Button::new("Undo")).clicked() {
+                cmd.push(Command::Song(SongCommand::Undo));
+            }
+            if ui.add_enabled(session.can_redo, Button::new("Redo")).clicked() {
+                cmd.push(Command::Song(SongCommand::Redo));
+            }
+            ui.separator();
+            ui.colored_label(theme::DIM, format!("{} / 4096 events", session.song.events().len()));
+        });
+    }
+
+    fn inspector(&mut self, ui: &mut Ui, complex: bool) -> Option<bool> {
+        let ink = lane_ink(self.lane);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{:02}   {}    /    ROW {:02}",
+                    self.lane + 1,
+                    LANES[self.lane].to_uppercase(),
+                    self.row + 1
+                ))
+                .strong()
+                .color(ink),
+            );
+            ui.colored_label(theme::TEXT, key_name(self.brush.key));
+        });
+        if complex {
+            ui.colored_label(theme::MUTE, "Use Arrange to edit these individual notes.");
+            return None;
+        }
+        let mut write = None;
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Key");
+            ui.add(DragValue::new(&mut self.brush.key).range(0..=127).speed(0.25)).labelled_by(label.id);
+            let label = ui.label("Velocity");
+            ui.add(DragValue::new(&mut self.brush.velocity).range(1..=127).speed(0.5)).labelled_by(label.id);
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Gate");
+            if ui
+                .add(DragValue::new(&mut self.brush.gate).range(1..=95).speed(0.2))
+                .labelled_by(label.id)
+                .changed()
+            {
+                self.brush.hits = 1;
+            }
+            let label = ui.label("Delay");
+            if ui
+                .add(DragValue::new(&mut self.brush.delay).range(0..=5).speed(0.1))
+                .labelled_by(label.id)
+                .changed()
+            {
+                self.brush.hits = 1;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Hits");
+            for i in 1..=3 {
+                if ui.selectable_label(self.brush.hits == i, format!("x{i}")).clicked() {
+                    self.roll(i);
+                }
+            }
+        });
+        if self.lane == 3 {
+            ui.colored_label(theme::DIM, "60 to 75 slice the break. 76 to 91 reverse it.");
+        }
+        ui.horizontal(|ui| {
+            if ui.add(Button::new(RichText::new("Write step").color(theme::ON_LIT)).fill(ink)).clicked() {
+                write = Some(true);
+            }
+            if ui.button("Clear").clicked() {
+                write = Some(false);
+            }
+            if ui.button("Reset").clicked() {
+                self.brush = Step::brush(self.lane);
+            }
+        });
+        write
+    }
+}
+
+#[derive(Default)]
+pub struct Tracker {
+    edit: Editor,
+    deck: Deck,
+    kit: Option<Kit>,
+    export: Option<JoinHandle<Result<String>>>,
+    need_discard: Option<(u64, Opened)>,
+    pending: Option<Opened>,
+    pattern: Pattern,
+}
+
+impl Tracker {
+    pub(super) fn policy(&self, state: &State, desk: &dyn Desk) -> Option<Result<PrintTarget>> {
+        self.deck.policy(state, desk)
+    }
+    pub(super) fn recorded(&mut self, number: u64) {
+        self.deck.recorded(number);
+    }
+    pub(super) fn follow(&mut self, ui: &Ui, state: &State, desk: &dyn Desk, cmd: &mut Vec<Command>) {
+        self.deck.follow(ui, state, desk, cmd);
+        if let Some(job) = &self.export {
+            if job.is_finished() {
+                let result = self
+                    .export
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|_| Err("Export thread failed.".into()));
+                self.deck.tell(result);
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(120));
+            }
+        }
+    }
+
+    fn export(&mut self, session: &Session) -> Result<String> {
+        let files = SongFiles::open()?;
+        let base = files.folder().parent().ok_or("Missing data directory.")?.join("prints");
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+        let folder = base.join(format!("{}bpm-{stamp}", session.song.bpm()));
+        let song = session.song.clone();
+        let kit = self.kit.clone().unwrap_or_default();
+        let rate = self.deck.rate;
+        self.export = Some(
+            thread::Builder::new()
+                .name("tracker-export".into())
+                .spawn(move || {
+                    export(&song, kit, rate, &folder)?;
+                    Ok(format!("Saved MIDI, mix, pairs and stems in {}", folder.display()))
+                })
+                .map_err(|e| e.to_string())?,
+        );
+        Ok("Rendering 24-bit audio…".into())
+    }
+
+    fn built_in(&mut self, bytes: &[u8]) {
+        match Song::from_midi(bytes) {
+            Ok(song) => self.pending = Some(song),
+            Err(why) => self.deck.tell(Err(why.to_string())),
+        }
+    }
+
+    fn open(&mut self, opened: Opened, confirmed: bool, cmd: &mut Vec<Command>) {
+        let message = if opened.changes.is_empty() {
+            "Arrange opens and saves the same MIDI song.".to_owned()
+        } else {
+            format!("MIDI import. {}", opened.changes.join(" "))
+        };
+        cmd.push(Command::Song(SongCommand::Open { name: None, song: opened.song, moves: false, confirmed }));
+        self.edit = Editor::default();
+        self.deck.tell(Ok(message));
+    }
+
+    fn drop_file(&mut self, ui: &Ui) {
+        let files = ui.input(|i| i.raw.dropped_files.clone());
+        if files.is_empty() {
+            return;
+        }
+        let [one] = files.as_slice() else {
+            self.deck.tell(Err("Drop a single MIDI file, WAV or kit folder.".into()));
+            return;
+        };
+        let path = one.path();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi")) {
+            match SongFiles::read(path) {
+                Ok(opened) => self.pending = Some(opened),
+                Err(why) => self.deck.tell(Err(why)),
+            }
+            return;
+        }
+        let lane = self.edit.lane;
+        let kit = self.kit.as_mut().unwrap();
+        let result = if path.is_dir() {
+            Kit::load(path).map(|next| {
+                *kit = next;
+                format!("Loaded {}", path.display())
+            })
+        } else {
+            kit.replace(lane, path).map(|()| format!("Loaded {} on {}", kit.names[lane], LANES[lane]))
+        };
+        self.deck.tell(result);
+    }
+
+    fn title(&mut self, ui: &mut Ui, session: &Session, cmd: &mut Vec<Command>, can_edit: bool) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("TRACKER").size(18.0).strong().color(theme::LCD));
+            ui.separator();
+            for (name, data) in [("Jungle 172", JUNGLE), ("Trip hop 84", TRIP_HOP)] {
+                if ui.add_enabled(can_edit, Button::new(name)).clicked() {
+                    self.built_in(data);
+                }
+            }
+            let mut bpm = session.song.bpm();
+            let mut bars = session.song.bars();
+            if ui
+                .add_enabled(
+                    can_edit,
+                    DragValue::new(&mut bpm)
+                        .range(TEMPI)
+                        .speed(0.25)
+                        .suffix(" BPM")
+                        .update_while_editing(false),
+                )
+                .changed()
+            {
+                cmd.push(Command::Song(SongCommand::Tempo { bpm }));
+            }
+            if ui
+                .add_enabled(
+                    can_edit,
+                    DragValue::new(&mut bars)
+                        .range(1..=128)
+                        .speed(0.1)
+                        .suffix(" bars")
+                        .update_while_editing(false),
+                )
+                .changed()
+            {
+                cmd.push(Command::Song(SongCommand::Bars { bars }));
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.export.is_none() && !self.deck.busy(), Button::new("Export WAV + MIDI"))
+                .clicked()
+            {
+                let result = self.export(session);
+                self.deck.tell(result);
+                ui.ctx().request_repaint();
+            }
+            let name = session.name.as_deref().unwrap_or("Untitled");
+            let dirty = if session.unsaved { " *" } else { "" };
+            ui.colored_label(theme::DIM, format!("{name}{dirty}    /    Open and save in Arrange [6]"));
+        });
+        if let Some(opened) = self.pending.take() {
+            if session.unsaved {
+                self.need_discard = Some((session.revision, opened));
+            } else {
+                self.open(opened, false, cmd);
+            }
+        }
+        if let Some((revision, opened)) = self.need_discard.take() {
+            if revision != session.revision || !can_edit {
+                self.need_discard = None;
+                return;
+            }
+            let mut load = false;
+            let modal = egui::Modal::new(egui::Id::unique("tracker-song")).show(ui.ctx(), |ui| {
+                ui.heading("Discard the unsaved edits?");
+                ui.label("Cancel and save in Arrange to keep this song.");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                    if ui.button("Discard and load").clicked() {
+                        load = true;
+                        ui.close();
+                    }
+                });
+            });
+            if load {
+                self.open(opened, true, cmd);
+            } else if !modal.should_close() {
+                self.need_discard = Some((revision, opened));
+            }
+        }
+    }
+
+    fn samples(&mut self, ui: &mut Ui, state: &State) {
+        let lane = self.edit.lane;
+        let kit = self.kit.as_mut().unwrap();
+        ui.horizontal(|ui| {
+            ui.colored_label(theme::DIM, "Drop MID, WAV or kit");
+            if ui.small_button("Factory").on_hover_text("Restore all eight factory sounds").clicked() {
+                *kit = Kit::default();
+                self.deck.tell(Ok("Factory kit restored.".into()));
+            }
+        });
+        let audition = ui
+            .horizontal(|ui| {
+                let play = ui.small_button("Audition").clicked();
+                ui.add(
+                    egui::Label::new(RichText::new(&kit.names[lane]).color(lane_ink(lane)).monospace())
+                        .truncate(),
+                );
+                play
+            })
+            .inner;
+        if self.edit.waveform(ui, kit) || audition {
+            self.deck.audition(state, kit, lane, self.edit.brush);
+        }
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, free: bool) -> Vec<Command> {
+        let mut cmd = Vec::new();
+        if self.kit.is_none() {
+            self.kit = Some(Kit::default());
+            self.deck.init();
+        }
+        let session = &state.session;
+        let edit = !self.deck.busy() && session.playback == Playback::Stopped && !state.record.is_on();
+        self.edit.bar = self.edit.bar.min(session.song.bars() - 1);
+        let head = self.deck.head(state);
+        if let Some((bar, _)) = head {
+            self.edit.bar = bar;
+        }
+        let mut write = None;
+        if edit && free && self.need_discard.is_none() {
+            self.drop_file(ui);
+        }
+        if free && self.need_discard.is_none() {
+            if presses(ui, Key::Escape, Modifiers::NONE) > 0 {
+                self.deck.stop_preview();
+            }
+            if edit {
+                write = self.edit.keys(ui, session, &mut cmd);
+                if presses(ui, Key::J, Modifiers::NONE) > 0 {
+                    self.built_in(JUNGLE);
+                }
+                if presses(ui, Key::H, Modifiers::NONE) > 0 {
+                    self.built_in(TRIP_HOP);
+                }
+            }
+        }
+        let width = ui.available_width() - 14.0;
+        let height = ui.available_height();
+        let side = if width > 1160.0 { 316.0 } else { 276.0 };
+        let left = (width - side - 14.0).max(635.0);
+        let line = ((height - 228.0) / 16.0).floor().clamp(22.0, 44.0);
+        ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            ui.set_width(left + side + 12.0);
+            self.title(ui, session, &mut cmd, edit);
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(left);
+                    ui.add_enabled_ui(edit, |ui| self.edit.bar_tools(ui, session, &mut cmd));
+                    let current = (session.revision, self.edit.bar);
+                    if self.edit.selection != Some(current) {
+                        self.pattern = Pattern::read(&session.song, self.edit.bar);
+                        self.edit.pick(&self.pattern, self.edit.lane, self.edit.row);
+                        self.edit.selection = Some(current);
+                    }
+                    let row = head.map(|(_, r)| r);
+                    write = self.edit.grid(ui, &self.pattern, line, row, edit).or(write);
+                    self.deck.listen(ui, state, self.kit.as_ref().unwrap(), self.edit.bar, self.edit.lane);
+                    ui.colored_label(
+                        theme::DIM,
+                        "Arrows select    Enter writes    Del clears    X rolls    \
+                        D delays    [ ] velocity    , . gate    + − pitch",
+                    );
+                    ui.colored_label(
+                        theme::DIM,
+                        "Double-click to write    Right-click to clear    \
+                        PgUp / PgDn change bar    C / V copy and paste",
+                    );
+                    if self.deck.message.is_empty() {
+                        ui.colored_label(theme::DIM, &session.notice);
+                    } else {
+                        let ink = if self.deck.error { theme::MUTE } else { theme::LCD };
+                        ui.colored_label(ink, &self.deck.message);
+                    }
+                });
+                ui.add_space(2.0);
+                let frame = Frame::new().fill(theme::STRIP).corner_radius(4).inner_margin(10);
+                frame.show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(side - 20.0);
+                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                        ui.spacing_mut().button_padding = vec2(8.0, 5.0);
+                        ui.add_enabled_ui(edit, |ui| {
+                            let cell = self.pattern.steps[self.edit.row][self.edit.lane];
+                            write = self.edit.inspector(ui, cell == Cell::Complex).or(write);
+                            ui.separator();
+                            self.samples(ui, state);
+                        });
+                        ui.separator();
+                        ui.label(RichText::new("STEREO OUT").color(theme::LCD).strong());
+                        self.deck.output(ui, state, desk, self.kit.as_ref().unwrap(), &mut cmd);
+                    });
+                });
+            });
+        });
+        if self.deck.busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(20));
+        }
+        if edit && let Some(write) = write {
+            let step = write.then_some(self.edit.brush);
+            let result = vs_tracker::edit(&session.song, self.edit.bar, self.edit.row, self.edit.lane, step);
+            match result {
+                Ok(change) => {
+                    self.deck.tell(Ok(String::new()));
+                    cmd.push(Command::Song(change));
+                }
+                Err(why) => self.deck.tell(Err(why)),
+            }
+        }
+        cmd
+    }
+}
+
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        if let Some(job) = self.export.take() {
+            match job.join() {
+                Ok(Ok(result)) => eprintln!("{result}"),
+                Ok(Err(why)) => eprintln!("Export failed: {why}"),
+                Err(_) => eprintln!("Export thread failed."),
+            }
+        }
+    }
+}

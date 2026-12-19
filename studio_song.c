@@ -150,9 +150,7 @@ int commit_temp_file(const char *tmp,const char *mid,const char *bak) {
     return 1;
 }
 
-int load_song(int slot) {
-    char mid[]="SONG0.MID";
-    mid[4]='0'+slot;
+static int load_mid(const char *mid) {
     long f=gd_fopen(mid,0);
     if(f<0) return 0;
     long n=gd_fseek(0,f,2);
@@ -160,6 +158,16 @@ int load_song(int slot) {
     if(gd_fclose(f)<0 || !ok || !decode(n)) return 0;
     Song *old=song; song=incoming; incoming=old;
     return 1;
+}
+
+int load_song(int slot) {
+    char mid[]="SONG0.MID";
+    mid[4]='0'+slot;
+    return load_mid(mid);
+}
+
+int load_tracker_score(int jungle) {
+    return load_mid(jungle?"JUNGLE.MID":"TRIPHOP.MID");
 }
 
 

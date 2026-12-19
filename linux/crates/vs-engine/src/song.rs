@@ -181,6 +181,10 @@ pub struct Clip {
 }
 
 impl Clip {
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
     pub const fn is_empty(&self) -> bool {
         self.events.is_empty()
     }

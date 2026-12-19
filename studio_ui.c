@@ -26,6 +26,8 @@ static int locator_to_store;
 static char locator_question[]="Replace the position in VS locator 1?";
 static Event *clipboard;
 static int clamp(int v,int lo,int hi) { return v<lo?lo:(v>hi?hi:v); }
+#include "studio_tracker.inc"
+
 static void button(int x,int y,int w,const char *s,int active) {
     int fill=active?2:0;
     box(x,y,w,12,1); box(x+1,y+1,w-2,10,fill);
@@ -78,6 +80,7 @@ static void arrange_view(void) {
     button(3,34,79,"Tr 1-8",bank==0);button(84,34,90,"Tr 9-16",bank==1);
     button(182,34,48,"< 8",0);button(234,34,48,"8 >",0);
     button(300,34,80,"Copy bar",0);button(385,34,90,"Paste bar",0);
+    button(486,34,145,"Tracker [8]",0);
     int first=(bar/8)*8;
     label(4,50,"MIDI",1);
     for(int b=0;b<8;b++) number(84+69*b,50,first+b+1,1);
@@ -334,8 +337,9 @@ static void draw(void) {
     if(page==4) draw_takes(entering);
     if(page==5) {draw_audio();audio_number_feedback();}
     if(page==6) joystick_draw();
+    if(page==7) tracker_draw(playing?clamp(position/BAR,0,song->bars-1):bar);
     static int last_desk=-1;
-    if(entering || last_desk!=desk) {
+    if(page!=7 && (entering || last_desk!=desk)) {
         box(0,176,640,12,0);console_tabs(page==0);last_desk=desk;
     }
     box(0,187,640,13,0);
@@ -512,6 +516,13 @@ static void confirm(int yes) {
     if(action==6) audio_apply();
     if(action==7) routing_begin(1);
     if(action==8) apply_fx_algorithm();
+    if(action==9 || action==10) {
+        if(playing || waiting_clock || recording_requested) {notice="Stop first.";return;}
+        if(load_tracker_score(action==9)) {
+            bar=0;seek_bar(0);dirty=1;tracker_pick(bar);
+            notice="Score loaded. Save in a free Session slot.";
+        } else notice="Could not open the score. Song unchanged.";
+    }
     if(action==5) {store_locator(locator_to_store);notice="Locator store sent.";}
     if(action==3) {
         if(load_song(slot)) {dirty=0;bar=0;seek_bar(0);notice="Session loaded.";}
@@ -523,7 +534,20 @@ static void select_page(int next) {
     if(page==4 && next!=4) close_takes();
     if(next==5 && page!=5) open_audio();
     if(next==4 && page!=4) open_takes();
+    if(next==7) {bar=clamp(bar,0,song->bars-1);tracker_pick(bar);}
     page=next;
+}
+static void tracker_action(int action) {
+    if(action=='M') select_page(3);
+    if(action=='C' || action=='V') {
+        if(waiting_clock || recording_requested) {notice="Stop first.";return;}
+        bar_copy(action=='V');
+    }
+    if(action=='J' || action=='H') {
+        if(playing || waiting_clock || recording_requested) {notice="Stop first.";return;}
+        pending=action=='J'?9:10;
+        notice=action=='J'?"Replace MIDI song with Jungle 172?":"Replace MIDI song with Trip Hop 84?";
+    }
 }
 /* The transport row and its keyboard shortcuts operate the same recorder. */
 void transport_key(int c) {
@@ -554,6 +578,7 @@ static void click(int x,int y) {
         transport_key("ZWFPSRO"[x/56]);
         return;
     }
+    if(page==7 && y>=24 && y<187) {tracker_action(tracker_click(x,y,&bar));return;}
     if(y>=176 && y<187) {select_page(0);choose_desk(clamp(x/106,0,5));return;}
     if(y<24 || y>=176) return;
     if(page==6) {if(joystick_click(x,y)) select_page(3);return;}
@@ -572,6 +597,7 @@ static void click(int x,int y) {
         if(y>=34 && y<47) {
             if(x>=182 && x<282) bar=clamp(bar+(x<231?-8:8),0,song->bars-1);
             if(x>=300 && x<475) bar_copy(x>=385);
+            if(x>=486 && x<631) select_page(7);
         } else if(y>=62 && y<174 && x>=65 && x<617) {
             int b=(bar/8)*8+(x-65)/69;
             if(b<song->bars) {track=bank*8+(y-62)/14;bar=b;page=2;}
@@ -629,6 +655,10 @@ static void key_event(int raw) {
     if(!pending && page==0 && (c=='l' || c=='L')) {mixtrace_start();return;}
 #endif
     if(!pending && page==5 && audio_key(c)) {redraw=1;return;}
+    if(!pending && page==7) {
+        int action=tracker_key(raw,&bar);
+        if(action) {tracker_action(action);redraw=1;return;}
+    }
     if(c>='a' && c<='z') c-=32;
     if(!pending && page==0 && (c=='+' || c=='-')) trim_fader(c=='+'?1:-1);
     else if(!pending && page==0 && c=='U') read_mixer_positions();
@@ -637,6 +667,7 @@ static void key_event(int raw) {
     else if(c=='P' || c=='R' || c=='O' || c=='W' || c=='F' || c=='Z') transport_key(c);
     else if(c==' ') {if(playing) end_sequence(1);else start_sequence(0);}
     else if(c>='1' && c<='6') select_page(c-'1');
+    else if(c=='8' || c=='T') select_page(7);
     else if(c=='Q') {if(dirty||playing){pending=2;notice="Exit this session?";}else quit=1;}
     redraw=1;
 }
@@ -693,6 +724,13 @@ int studio_control_action(int op,const int args[4],int pressed,StudioControlStat
         if(ok) {studio_control_release();confirm(args[0]&1);redraw=1;}
         break;
     case 'K':
+        /* The cartridge's F codes cover the eight original prompts. Keep
+           tracker confirmations tied to the exact prompt on the Atari. */
+        if(args[0]>=28 && args[0]<=31) {
+            ok=!pressed && page==7 && pending==9+(args[0]-28)/2;
+            if(ok) {studio_control_release();confirm(args[0]&1);redraw=1;}
+            break;
+        }
         ok=!pressed && (!pending || args[0]==27 || args[0]=='s' || args[0]=='S' ||
             args[0]==25 || args[0]=='y' || args[0]=='Y' || args[0]=='n' || args[0]=='N');
         if(ok) {

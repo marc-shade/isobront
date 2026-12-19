@@ -416,6 +416,7 @@ impl Engine {
 
     /// Forgets everything that was read, and every change not sent yet.
     fn forget_values(&mut self) {
+        self.state.print = None;
         self.state.strips = [StripState::default(); STRIPS];
         self.state.eq_mode = Value::Unknown;
         self.forget_effects();
@@ -472,7 +473,38 @@ impl Engine {
         Ok(self.state.commands)
     }
 
+    /// Start a locally cued stereo print after the user confirmed the exact
+    /// destinations. There is deliberately no network or socket command.
+    pub fn record_stereo(&mut self, target: crate::PrintTarget, now: Duration) -> Result<u64, Refusal> {
+        self.now = now;
+        if !target.matches(&self.state) {
+            return Err(Refusal::PrintChanged);
+        }
+        self.check_record(3 << (target.pair * 2))?;
+        if self.step.is_some() || self.restore.is_some() {
+            return Err(Refusal::Busy);
+        }
+        self.state.print = Some(crate::PrintRun::waiting(&self.state, target, self.now));
+        self.transport(Mmc::Record);
+        self.state.commands += 1;
+        Ok(self.state.commands)
+    }
+
     fn carry_out(&mut self, command: Command) -> Result<(), Refusal> {
+        if self.state.print.is_some()
+            && !matches!(
+                command,
+                Command::Transport { action: Mmc::Stop | Mmc::PunchOut, .. }
+                    | Command::ReadTracks
+                    | Command::ReadMixer
+                    | Command::ReadSong
+                    | Command::ReadSetup
+                    | Command::Meters { .. }
+                    | Command::Audio(_)
+            )
+        {
+            return Err(Refusal::Recording);
+        }
         match command {
             Command::Song(command) => return self.song_command(command),
             Command::Keyboard { port } => {
@@ -581,16 +613,7 @@ impl Engine {
                 self.ask(STATUS);
             }
             Command::Record { tracks } => {
-                if self.editing() {
-                    return Err(Refusal::Editing);
-                }
-                if tracks == 0 {
-                    return Err(Refusal::NothingArmed);
-                }
-                self.check_tracks();
-                if !self.state.tracks_checked || tracks != self.state.armed() {
-                    return Err(Refusal::TracksUnchecked);
-                }
+                self.check_record(tracks)?;
                 self.transport(Mmc::Record);
             }
             Command::Transport { action: Mmc::Recall(8..) | Mmc::Store(8..), .. } => {
@@ -651,7 +674,24 @@ impl Engine {
             && self.state.strips[..16].iter().all(|s| matches!(s[Param::Status], Value::Reported(_)));
     }
 
+    fn check_record(&mut self, tracks: u16) -> Result<(), Refusal> {
+        if self.editing() {
+            return Err(Refusal::Editing);
+        }
+        if tracks == 0 {
+            return Err(Refusal::NothingArmed);
+        }
+        self.check_tracks();
+        if !self.state.tracks_checked || tracks != self.state.armed() {
+            return Err(Refusal::TracksUnchecked);
+        }
+        Ok(())
+    }
+
     fn transport(&mut self, action: Mmc) {
+        if action != Mmc::Record {
+            self.state.print = None;
+        }
         if action == Mmc::LocateZero {
             // The recorder may be shuttling, so stop it before locating.
             self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
@@ -685,6 +725,7 @@ impl Engine {
             _ => {}
         }
         match action {
+            Mmc::Record if self.state.print.is_some() => {}
             Mmc::Play | Mmc::Record => self.song_starts(),
             Mmc::Stop | Mmc::Rewind | Mmc::Forward => self.end_song(),
             Mmc::LocateZero => {
@@ -725,7 +766,21 @@ impl Engine {
     }
 
     fn message(&mut self, message: Incoming) {
-        self.clock(&message);
+        if let Some(run) = &mut self.state.print {
+            match message {
+                Incoming::Start if run.started.is_none() && self.now < run.deadline => {
+                    run.start(&self.state.session.song, self.now);
+                }
+                Incoming::Start | Incoming::Continue => {
+                    self.transport(Mmc::Stop);
+                    self.state.notice = "Unexpected MIDI start. Stop sent. Cue again from zero.".into();
+                    return;
+                }
+                _ => {}
+            }
+        } else {
+            self.clock(&message);
+        }
         match message {
             Incoming::Start | Incoming::Continue => self.moves(Motion::Playing),
             Incoming::Stop => self.pressed(Mmc::Stop),
@@ -754,6 +809,12 @@ impl Engine {
 
     /// The recorder showed what its transport does.
     fn moves(&mut self, motion: Motion) {
+        if motion != Motion::Playing && self.state.print.is_some() {
+            // A stationary position or unexpected shuttle is only an
+            // inference. End the attempted recording explicitly too.
+            self.transport(Mmc::Stop);
+            self.state.notice = "Unexpected transport during a stereo pass. Stop sent.".into();
+        }
         // Some settings of the recorder send no Stop, and Play does not
         // always start it. The song that goes with it ends all the same.
         if motion != Motion::Playing && self.state.session.playback != Playback::Stopped {
@@ -772,6 +833,7 @@ impl Engine {
     fn pressed(&mut self, button: Mmc) {
         match button {
             Mmc::Stop => {
+                self.state.print = None;
                 self.recorder_stopped();
                 self.moves(Motion::Stopped);
                 self.mtc_motion = false;
@@ -782,7 +844,10 @@ impl Engine {
                 self.state.record = Record::Pressed;
                 self.ran = self.state.motion == Motion::Playing;
             }
-            Mmc::PunchOut => self.state.record = Record::Off,
+            Mmc::PunchOut => {
+                self.state.print = None;
+                self.state.record = Record::Off;
+            }
             // Positions show winding, and for how long it lasts.
             _ => {}
         }
@@ -1219,6 +1284,17 @@ impl Engine {
     pub fn poll(&mut self, now: Duration) -> Vec<Vec<u8>> {
         self.now = now;
         self.run_song();
+        if let Some(run) = self.state.print
+            && now >= run.deadline
+        {
+            self.transport(Mmc::Stop);
+            self.state.notice = if run.started.is_some() {
+                "End of stereo pass. Stop sent."
+            } else {
+                "No MIDI Start. Stop sent. Check the MIDI clock and return to zero."
+            }
+            .into();
+        }
         if self.state.link == Link::Lost {
             return Vec::new();
         }

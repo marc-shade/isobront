@@ -1,5 +1,7 @@
 # VS Studio for Linux
 
+Use `vs-studio --offline` to write music without opening the MIDI link. **8** opens Tracker in a connected session. The [Tracker guide](../tracker/README.md) covers the Atari files, stereo S/PDIF and analog outputs, the `vs-tracker` sampler, and how to record isolated pairs on the VS-1680.
+
 Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
 with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
 of every strip, V-Tracks, bus routing and the four effect units. It is the Linux port of the Atari
@@ -20,6 +22,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 
 | Control | Use |
 |---|---|
+| TRACKER, key `8` | eight lanes, bar editing and stereo printing. Use the **Open Tracker offline** desktop action for the local sampler without MIDI. |
 | Fader, pan | drag; Shift for fine; wheel or arrow keys for single steps; double-click for 0 dB or centre |
 | Number at the top of a strip, left and right arrow | select the strip for the panel below |
 | EQ / FX, key `E` | open or close that panel: phase, fader group, EQ, sends, inserts |
@@ -172,6 +175,9 @@ added or that a song is too long for the Atari, goes to the error output.
 
 ## Without a recorder
 
+Run `vs-studio --offline` for the local Tracker with no MIDI connection.
+For the complete mixer against the virtual recorder, use two pipes.
+
     ../conformance/recorder_pipe.py --rx /tmp/vs-rx --tx /tmp/vs-tx &
     vs-studio --pipes /tmp/vs-tx /tmp/vs-rx
 
@@ -183,6 +189,7 @@ added or that a song is too long for the Atari, goes to the error output.
 | `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
 | `vs-link` | MIDI port, control socket, the thread that runs the engine |
 | `vsctl`, `vs-studio` | command line and window |
+| `vs-tracker` | tracker steps, sample playback, ALSA output and WAV export |
 
 `../conformance/build.py` runs the Atari sources and writes down what they send;
 `cargo test` compares this port with that. Run both after changing either port.
@@ -195,6 +202,8 @@ wrong changes that it has to refuse. `proofgate hook` makes every push of a clon
 do that. A change that is refused is wrong: do not change a rule to pass.
 
 ## Gaps / not covered
+
+Tracker hardware recording and clock lock are pending on the Linux Mac Pro.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
 or clear a bar of the song. The gamepad was tried with a virtual one through

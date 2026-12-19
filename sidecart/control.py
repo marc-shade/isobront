@@ -16,6 +16,8 @@ else:
     from ports import client, command_port, connection, port_arguments, replies, studio_poll_count
 
 PAGES = ("Tracks", "Arrange", "Editor", "Session", "Takes", "Audio", "Joystick")
+# Builds with a tracker add an eighth page outside the original tab strip.
+STUDIO_PAGES = PAGES + ("Tracker",)
 DESKS = ("tracks-1-8", "tracks-9-16", "inputs", "eq-aux", "effects", "routing")
 STICK = ("up", "down", "left", "right", "fire")
 KEYS = {"enter": 13, "escape": 27, "backspace": 8, "space": 32, "delete": 127}
@@ -24,7 +26,7 @@ OPS = {"state": "S", "tracks": "T", "arrange": "A", "info": "I",
        "click": "C", "drag": "D", "hold": "H", "move": "M", "release": "U",
        "key": "K", "joy": "J", "screen": "G"}
 PROMPTS = ("none", "record", "exit", "load-session", "restore-mix", "store-locator",
-           "apply-audio-edit", "restore-routing", "change-effect")
+           "apply-audio-edit", "restore-routing", "change-effect", "load-jungle", "load-triphop")
 TRANSPORT = ("zero", "rewind", "forward", "play", "stop", "record", "punch-out")
 
 
@@ -70,11 +72,11 @@ def transact(fd, op, args, timeout, token=None):
             if len(raw) != 128:
                 raise ValueError("invalid screen block")
             return raw
-        for field, lo, hi in (("page", 0, 6), ("desk", 0, 5), ("strip", 1, 16),
+        for field, lo, hi in (("page", 0, len(STUDIO_PAGES)-1), ("desk", 0, 5), ("strip", 1, 16),
                               ("bank", 1, 2), ("track", 1, 16)):
             if type(msg.get(field)) is not int or not lo <= msg[field] <= hi:
                 raise ValueError(f"invalid guest {field}")
-        msg["page"] = PAGES[msg["page"]]
+        msg["page"] = STUDIO_PAGES[msg["page"]]
         if op not in ("S", "T", "A"):
             pending = msg.get("pending")
             if type(pending) is not int or not 0 <= pending < len(PROMPTS):
@@ -144,7 +146,7 @@ def main():
     actions.add_parser("joy").add_argument("inputs", nargs="+", choices=STICK)
     actions.add_parser("key").add_argument("character")
     actions.add_parser("screen").add_argument("output", type=Path)
-    actions.add_parser("page").add_argument("page", choices=[p.lower() for p in PAGES])
+    actions.add_parser("page").add_argument("page", choices=[p.lower() for p in STUDIO_PAGES])
     actions.add_parser("desk").add_argument("desk", choices=DESKS)
     actions.add_parser("transport").add_argument("command", choices=TRANSPORT)
     confirm = actions.add_parser("confirm", help="answer only the specified open confirmation")
@@ -172,19 +174,31 @@ def main():
             elif action == "key":
                 result = send("K", key_code(opt.character))
             elif action == "page":
-                index = [p.lower() for p in PAGES].index(opt.page)
-                if index == 6:
+                index = [p.lower() for p in STUDIO_PAGES].index(opt.page)
+                if index == 7:
+                    result = send("C", 200, 5)
+                    if result["result"] == "ok" and result["page"] == "Arrange":
+                        result = send("C", 550, 39)
+                    if result["result"] == "ok" and result["page"] != "Tracker":
+                        raise RuntimeError("The running VS Studio did not enter Tracker")
+                elif index == 6:
                     result = send("C", 375, 5)
                     if result["result"] == "ok" and result["page"] == "Session":
                         result = send("C", 410, 82)
                 else:
                     result = send("C", (112, 200, 288, 375, 460, 550)[index], 5)
             elif action == "desk":
-                result = send("C", 50 + 106 * DESKS.index(opt.desk), 181)
+                # Tracker has editing controls in place of the mixer tabs.
+                result = send("C", 112, 5)
+                if result["result"] == "ok" and result["page"] == "Tracks":
+                    result = send("C", 50 + 106 * DESKS.index(opt.desk), 181)
             elif action == "transport":
                 result = send("C", 28 + 56 * TRANSPORT.index(opt.command), 17)
             elif action == "confirm":
-                result = send("F", 2 * (PROMPTS.index(opt.prompt) - 1) + (opt.answer == "yes"))
+                code = 2 * (PROMPTS.index(opt.prompt) - 1) + (opt.answer == "yes")
+                # Existing cartridges accept only F0..15. K28..31 match the
+                # two specific song prompts in the tracker control build.
+                result = send("F", code) if code < 16 else send("K", code + 12)
             elif action == "screen":
                 result = send("G")
                 if result["result"] == "ok":

@@ -11,6 +11,7 @@ use crate::{
     routing::Routing,
     session::Session,
     takes, theme,
+    tracker::Tracker,
     transport::Transport,
     widgets::{self, Lit},
 };
@@ -34,9 +35,10 @@ enum Page {
     Audio,
     Arrange,
     Session,
+    Tracker,
 }
 
-const PAGES: [(Page, &str, Key); 7] = [
+const PAGES: [(Page, &str, Key); 8] = [
     (Page::Mixer, "MIXER", Key::Num1),
     (Page::Routing, "ROUTING", Key::Num2),
     (Page::Takes, "V-TRACKS", Key::Num3),
@@ -44,6 +46,7 @@ const PAGES: [(Page, &str, Key); 7] = [
     (Page::Audio, "AUDIO", Key::Num5),
     (Page::Arrange, "ARRANGE", Key::Num6),
     (Page::Session, "SESSION", Key::Num7),
+    (Page::Tracker, "TRACKER", Key::Num8),
 ];
 
 #[derive(Default)]
@@ -54,6 +57,7 @@ pub struct Console {
     audio: Audio,
     arrange: Arrange,
     session: Session,
+    tracker: Tracker,
     gamepad: Gamepad,
     transport: Transport,
     mixer: Mixer,
@@ -66,12 +70,16 @@ pub struct Console {
 }
 
 impl Console {
+    pub fn show_tracker(&mut self) {
+        self.page = Page::Tracker;
+    }
+
     /// A fader held while the recorder went away or opened another song must
     /// not carry its old value over.
     fn let_go(&mut self, ui: &Ui, state: &State) {
         // The notes of a song are no values of the recorder. They stay in
         // the hand, and what is owed is done on the next page.
-        if self.page == Page::Arrange {
+        if matches!(self.page, Page::Arrange | Page::Tracker) {
             return;
         }
         if state.link != Link::Online || state.epoch != self.epoch {
@@ -153,7 +161,7 @@ impl Console {
                         Page::Mixer => self.mixer.step(by),
                         Page::Effects => self.effects.step(by),
                         Page::Audio => self.audio.step(by),
-                        Page::Routing | Page::Takes | Page::Arrange | Page::Session => {}
+                        Page::Routing | Page::Takes | Page::Arrange | Page::Session | Page::Tracker => {}
                     }
                     None
                 }
@@ -265,7 +273,7 @@ impl Console {
             Page::Effects => self.effects.step(by),
             Page::Audio => self.audio.step(by),
             // The song's page reads the arrows itself, for its two parts.
-            Page::Routing | Page::Takes | Page::Arrange | Page::Session => {}
+            Page::Routing | Page::Takes | Page::Arrange | Page::Session | Page::Tracker => {}
         }
         true
     }
@@ -275,11 +283,16 @@ impl Console {
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
         let mut commands = Vec::new();
+        self.tracker.follow(ui, &state, desk, &mut commands);
         self.pad(ui, &state, &mut commands);
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
         }
         let free = self.keys(ui);
+        self.transport.print = self.tracker.policy(&state, desk).or_else(|| {
+            (self.page == Page::Tracker)
+                .then(|| Err("Cue the intended pair before recording from Tracker.".into()))
+        });
         let mut open = self.shows_detail(ui);
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
@@ -330,10 +343,11 @@ impl Console {
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => commands.extend(self.arrange.ui(ui, &state, free)),
+                Page::Tracker => commands.extend(self.tracker.ui(ui, &state, desk, free)),
                 Page::Session => commands.extend(self.session.ui(ui, &state, desk, &mut self.gamepad)),
             }
             // A song is written and played without the recorder too.
-            let needed = self.page != Page::Arrange;
+            let needed = !matches!(self.page, Page::Arrange | Page::Tracker);
             if needed && state.link != Link::Online && mixer::absent(ui, &state) {
                 commands.push(Command::Identify);
             }
@@ -341,6 +355,12 @@ impl Console {
         for command in commands {
             if let Err(error) = desk.send(command) {
                 self.complain(ui, error.to_string());
+            }
+        }
+        if let Some(target) = self.transport.confirmed_print.take() {
+            match desk.record_stereo(target) {
+                Ok(number) => self.tracker.recorded(number),
+                Err(error) => self.complain(ui, error.to_string()),
             }
         }
     }

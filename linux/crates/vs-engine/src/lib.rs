@@ -6,6 +6,7 @@
 mod command;
 mod engine;
 mod keys;
+mod print;
 mod song;
 mod state;
 
@@ -17,6 +18,7 @@ pub use engine::{
     surface::{COLUMN, Surface, dark, takes_over},
 };
 pub use keys::Keys;
+pub use print::{PRINT_LEAD, PRINT_TAIL, PrintRun, PrintTarget};
 pub use song::{
     Clip, Event, MAX_BARS, MAX_EVENTS, Note, Opened, Song, SongError, TEMPI, TICKS_PER_BAR, TICKS_PER_BEAT,
     key_name, key_named, place, tick_at,

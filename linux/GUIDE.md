@@ -18,8 +18,12 @@ says what to check, and it connects by itself when the recorder is back.
 
 ## 2. Read the window
 
-- The row of buttons at the bottom chooses the page. The keys `1` to `7` do the
-  same: MIXER, ROUTING, V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION.
+- Use the bottom buttons or keys `1` through `8` for MIXER, ROUTING,
+  V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION and TRACKER in that order.
+- Start `vs-studio --offline` to compose without opening a MIDI connection.
+  In [Tracker](../tracker/README.md), **Play mix** plays the local sampler.
+  **R** requires a cued stereo pair and a review of the armed V-Tracks.
+  Use MIDI clock for a stereo pass. Use **S** to interrupt recording.
 - While the recorder plays, the time at the top is dim: the VS-1680 does not
   say where it is then, so the computer counts on from where it started. When
   it stands, the time is the recorder's own again. For the recorder's own time
@@ -181,6 +185,8 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 `vsctl mix save rough`, `vsctl recorder`. The full list is in `README.md`.
 
 ## Gaps / not covered
+
+- Physical stereo passes on the Mac Pro and VS-1680 still need a bench check.
 
 - This guide was written from the program's tests and its README. Nobody has
   worked through it step by step at the recorder.

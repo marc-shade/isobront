@@ -165,6 +165,21 @@ to overdub incoming channel messages and outgoing mixer moves.
 Use a MIDI merge for a keyboard and the VS return on the Atari
 input. Route outgoing notes to a synth to hear the sequence.
 
+TRACKER
+Press 8 or T. J loads Jungle at 172 BPM and H loads Trip Hop
+at 84 BPM. Confirm only after saving your existing song.
+Each bar has 16 rows. The lanes use MIDI channels 1 through 8.
+Click a cell or use arrows. Set pitch with - and +, velocity
+with [ and ], gate with comma and period. D delays a note and
+X cycles single, double and triple hits. Enter writes it.
+Delete clears a hit. Use the note editor for complex cells.
+On Break, keys 60-75 play slices 1-16 and 76-91 reverse them.
+Use < and > to change bars. C copies all channels. V pastes
+into an empty bar. Press 4 for Session and save in a free slot.
+Play sends MIDI. For sampled sound, feed the Linux vs-tracker
+sampler on a dedicated MIDI input or open the saved .MID in
+Linux VS Studio. The Linux Tracker prints four stereo passes.
+
 FILES
 Select a slot in Session and Save or Load. SONG1.MID to SONG9.MID
 are format 0 SMFs with one tempo, 4/4 and 24 PPQN. The previous
@@ -178,4 +193,4 @@ The algorithm catalogue covers VS8F-2. VS8F-3 plug-in parameters
 and proprietary factory-patch contents need separate evidence.
 Routing templates cover recording-bus assignments. Audio stays
 in the VS song. The physical recorder still needs testing with
-this build.
+this build. Physical tracker timing and audio need a bench run.

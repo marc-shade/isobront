@@ -1,0 +1,391 @@
+//! ALSA stereo playback. A cued pass streams digital silence before and after
+//! its audio so the VS can lock to the source and stay locked until Stop.
+use super::{Bus, Kit, Player, Render, Result};
+use alsa::{
+    Direction, ValueOr,
+    device_name::HintIter,
+    pcm::{Access, Format, HwParams, PCM},
+};
+use midir::{Ignore, MidiInput};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    pub digital: bool,
+}
+
+pub fn devices() -> Result<Vec<String>> {
+    let names = HintIter::new_str(None, "pcm").map_err(|e| e.to_string())?;
+    Ok(names
+        .filter(|h| h.direction != Some(Direction::Capture))
+        .filter_map(|h| h.name)
+        .filter(|n| n != "null")
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Opening,
+    Ready,
+    Lead,
+    Playing,
+    Holding,
+    Finished,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Progress {
+    pub stage: Stage,
+    /// The output actually selected by the audio thread after a re-cue.
+    pub bus: Bus,
+    pub elapsed: u64,
+    pub rate: u32,
+    pub format: String,
+    pub peaks: [f32; 2],
+    pub error: Option<String>,
+}
+
+struct Sink {
+    pcm: PCM,
+    format: Format,
+    frames: usize,
+    rate: u32,
+}
+
+fn audio<T>(result: alsa::Result<T>) -> Result<T> {
+    result.map_err(|e| e.to_string())
+}
+
+impl Device {
+    pub fn is_digital_name(name: &str) -> bool {
+        matches!(name, "iec958" | "spdif")
+            || name.split_once(':').is_some_and(|(pcm, args)| {
+                matches!(pcm, "iec958" | "spdif" | "hw") && !args.trim().is_empty()
+            })
+    }
+
+    fn open(&self, rate: u32) -> Result<Sink> {
+        if self.name.is_empty() || self.name.contains('\0') {
+            return Err("Choose an ALSA PCM.".into());
+        }
+        if self.digital && !Self::is_digital_name(&self.name) {
+            return Err("Select the Mac's iec958, spdif or exact hw: digital output.".into());
+        }
+        let pcm = audio(PCM::new(&self.name, Direction::Playback, false))?;
+        let hw = audio(HwParams::any(&pcm))?;
+        audio(hw.set_access(Access::RWInterleaved))?;
+        if self.digital {
+            audio(hw.set_rate_resample(false))?;
+        }
+        audio(hw.set_channels(2))?;
+        audio(hw.set_rate(rate, ValueOr::Nearest))?;
+        let format = [Format::s32(), Format::s24_3(), Format::s24(), Format::s16()]
+            .into_iter()
+            .find(|&f| hw.test_format(f).is_ok())
+            .ok_or("Device has no supported stereo integer PCM format.")?;
+        audio(hw.set_format(format))?;
+        let frames = audio(hw.set_period_size_near(256, ValueOr::Nearest))?;
+        audio(hw.set_buffer_size_near(frames * 5))?;
+        audio(pcm.hw_params(&hw))?;
+        let actual = audio(pcm.hw_params_current())?;
+        if audio(actual.get_rate())? != rate
+            || audio(actual.get_channels())? != 2
+            || audio(actual.get_format())? != format
+            || audio(actual.get_buffer_size())? > i64::from(rate) / 2
+        {
+            return Err("Device did not accept the requested stereo rate, format or latency.".into());
+        }
+        drop(actual);
+        drop(hw);
+        Ok(Sink { pcm, format, frames: frames.clamp(32, 1024) as usize, rate })
+    }
+}
+
+impl Sink {
+    fn write(&self, samples: &[[f32; 2]]) -> Result<()> {
+        let mut bytes = [0u8; 8192];
+        let mut offset = 0;
+        for &x in samples.iter().flatten() {
+            if self.format == Format::s16() {
+                let word = (x * 32767.0).round() as i16;
+                bytes[offset..offset + 2].copy_from_slice(&word.to_ne_bytes());
+                offset += 2;
+            } else {
+                let value = (x * 8388607.0).round() as i32;
+                if self.format == Format::s24_3() {
+                    let word = value.to_le_bytes();
+                    #[cfg(target_endian = "little")]
+                    bytes[offset..offset + 3].copy_from_slice(&word[..3]);
+                    #[cfg(target_endian = "big")]
+                    bytes[offset..offset + 3].copy_from_slice(&[word[2], word[1], word[0]]);
+                    offset += 3;
+                } else {
+                    let word = if self.format == Format::s32() { value << 8 } else { value };
+                    bytes[offset..offset + 4].copy_from_slice(&word.to_ne_bytes());
+                    offset += 4;
+                }
+            }
+        }
+        let bytes_per_frame = offset / samples.len();
+        let io = self.pcm.io_bytes();
+        let mut start = 0;
+        while start < offset {
+            let n = io
+                .writei(&bytes[start..offset])
+                .map_err(|e| format!("PCM interrupted. Check this pass: {e}"))?;
+            if n == 0 {
+                return Err("ALSA accepted no audio.".into());
+            }
+            start += n * bytes_per_frame;
+        }
+        Ok(())
+    }
+    fn lead(&self, at: Instant) -> Result<u64> {
+        let queued = audio(self.pcm.delay())?.max(0) as u64;
+        let until = at.saturating_duration_since(Instant::now());
+        let lead = (until.as_secs_f64() * f64::from(self.rate)).round() as u64;
+        if lead <= queued {
+            return Err("Late start. Stop and cue this pass again from zero.".into());
+        }
+        Ok(lead - queued)
+    }
+}
+
+enum Cue {
+    Play(Instant),
+    Hold,
+    Reset(u8),
+}
+
+pub struct Playback {
+    stop: Arc<AtomicBool>,
+    cue: mpsc::Sender<Cue>,
+    cued: AtomicBool,
+    progress: Arc<Mutex<Progress>>,
+    worker: Option<JoinHandle<()>>,
+}
+impl Playback {
+    pub fn start(device: Device, render: Render, bus: Bus, wait_for_start: bool) -> Result<Self> {
+        if !bus.valid() || (wait_for_start && !matches!(bus, Bus::Pair(_))) {
+            return Err("Choose an output pair.".into());
+        }
+        if !render.sounds(bus) {
+            return Err("No notes on this output in the chosen bars.".into());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(Progress {
+            stage: Stage::Opening,
+            bus,
+            elapsed: 0,
+            rate: render.rate(),
+            format: String::new(),
+            peaks: [0.0; 2],
+            error: None,
+        }));
+        let (cue, receive) = mpsc::channel();
+        let (quit, report) = (stop.clone(), progress.clone());
+        let worker = thread::Builder::new()
+            .name("tracker-output".into())
+            .spawn(move || {
+                let outcome = play(device, render, bus, wait_for_start, receive, &quit, &report);
+                let mut last = report.lock().unwrap();
+                last.error = outcome.err();
+                last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { stop, cue, cued: AtomicBool::new(false), progress, worker: Some(worker) })
+    }
+    pub fn progress(&self) -> Progress {
+        self.progress.lock().unwrap().clone()
+    }
+    pub fn trigger(&self, at: Instant) -> Result<()> {
+        if self.progress().stage != Stage::Ready || self.cued.swap(true, Ordering::AcqRel) {
+            return Err("The stereo pair is not ready.".into());
+        }
+        self.cue.send(Cue::Play(at)).map_err(|e| e.to_string())
+    }
+    /// Keep the PCM open across successive takes, including a retake of the
+    /// same pair. The worker resets all voices before reporting Ready.
+    pub fn recue(&self, pair: u8) -> Result<()> {
+        if pair >= 4 || self.progress().stage != Stage::Holding {
+            return Err("Wait for the previous pass to end.".into());
+        }
+        self.cued.store(false, Ordering::Release);
+        self.cue.send(Cue::Reset(pair)).map_err(|e| e.to_string())
+    }
+    /// Mute a stopped pass without dropping the digital carrier.
+    pub fn hold(&self) -> Result<()> {
+        self.cued.store(true, Ordering::Release);
+        self.cue.send(Cue::Hold).map_err(|e| e.to_string())
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    pub fn finish(mut self) -> Result<()> {
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| "Audio thread stopped unexpectedly.".to_string())?;
+        }
+        match self.progress().error {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn play(
+    device: Device,
+    mut render: Render,
+    mut bus: Bus,
+    wait: bool,
+    trigger: Receiver<Cue>,
+    stop: &AtomicBool,
+    progress: &Mutex<Progress>,
+) -> Result<()> {
+    let sink = device.open(render.rate())?;
+    let mut stage = if wait { Stage::Ready } else { Stage::Playing };
+    let mut block = vec![[0.0; 2]; sink.frames];
+    let mut remaining = 0;
+    progress.lock().unwrap().format = sink.format.to_string();
+    while !stop.load(Ordering::Acquire) {
+        while let Ok(cue) = trigger.try_recv() {
+            match cue {
+                Cue::Play(at) => {
+                    remaining = sink.lead(at)?;
+                    stage = Stage::Lead;
+                }
+                Cue::Hold => stage = Stage::Holding,
+                Cue::Reset(pair) => {
+                    render.rewind();
+                    bus = Bus::Pair(pair);
+                    stage = Stage::Ready;
+                }
+            }
+        }
+        let start = Instant::now();
+        let mut n = 0;
+        let mut peak = [0.0_f32; 2];
+        for frame in &mut block {
+            if stage == Stage::Lead && remaining == 0 {
+                stage = Stage::Playing;
+            }
+            *frame = match stage {
+                Stage::Playing => match render.next_parts() {
+                    Some(x) => bus.stereo(x),
+                    None if wait => {
+                        stage = Stage::Holding;
+                        [0.0; 2]
+                    }
+                    None => {
+                        stage = Stage::Finished;
+                        break;
+                    }
+                },
+                Stage::Lead => {
+                    remaining -= 1;
+                    [0.0; 2]
+                }
+                _ => [0.0; 2],
+            };
+            for ch in 0..2 {
+                peak[ch] = peak[ch].max(frame[ch].abs());
+            }
+            n += 1;
+        }
+        if n > 0 {
+            sink.write(&block[..n])?;
+        }
+        if stage == Stage::Finished {
+            return audio(sink.pcm.drain());
+        }
+        {
+            let mut p = progress.lock().unwrap();
+            p.stage = stage;
+            p.bus = bus;
+            p.elapsed = render.elapsed();
+            let decay = (-10.0 * n as f32 / sink.rate as f32).exp();
+            for (old, current) in p.peaks.iter_mut().zip(peak) {
+                *old = (*old * decay).max(current);
+            }
+        }
+        // Non-hardware PCM plugins can accept data at unlimited speed.
+        if wait && matches!(stage, Stage::Ready | Stage::Holding) {
+            let minimum = Duration::from_secs_f64(n as f64 / f64::from(render.rate()) * 0.5);
+            if start.elapsed() < minimum {
+                thread::sleep(minimum.saturating_sub(start.elapsed()));
+            }
+        }
+    }
+    audio(sink.pcm.drop())
+}
+
+/// Use the Atari's own sequencer over a dedicated MIDI cable. This opens an
+/// input only, never an output to the VS. Stop releases every held note.
+pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Result<()> {
+    if !bus.valid() {
+        return Err("Invalid print bus.".into());
+    }
+    let mut input = MidiInput::new("VS Studio sampler").map_err(|e| e.to_string())?;
+    input.ignore(Ignore::None);
+    let found: Vec<_> =
+        input.ports().into_iter().filter(|p| input.port_name(p).is_ok_and(|s| s == port)).collect();
+    let [source] = found.as_slice() else {
+        return Err("Choose one exact MIDI input name (vs-tracker ports).".into());
+    };
+    let mut player = Player::new(kit, rate)?;
+    let sink = device.open(rate)?;
+    let (tx, rx) = mpsc::sync_channel(1024);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let failure = overflow.clone();
+    let _input = input
+        .connect(
+            source,
+            "Atari tracker",
+            move |_, bytes, _| {
+                let msg = match bytes {
+                    [0xfc] | [0xff] => [0xfc, 0, 0],
+                    [s, a, b] if matches!(*s & 0xf0, 0x80 | 0x90 | 0xb0) => [*s, *a, *b],
+                    _ => return,
+                };
+                if tx.try_send(msg).is_err() {
+                    failure.store(true, Ordering::Release);
+                }
+            },
+            (),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut block = vec![[0.0; 2]; sink.frames];
+    println!("MIDI input {port} to {}, {rate} Hz, {}. Ctrl+C to close.", device.name, sink.format);
+    loop {
+        if overflow.load(Ordering::Acquire) {
+            return Err("MIDI input overflow. Playback stopped.".into());
+        }
+        while let Ok([s, a, b]) = rx.try_recv() {
+            if s == 0xfc {
+                for ch in 0..8 {
+                    player.midi(0xb0 + ch, 123, 0);
+                }
+            } else {
+                player.midi(s, a, b);
+            }
+        }
+        for f in &mut block {
+            *f = bus.stereo(player.parts());
+        }
+        sink.write(&block)?;
+    }
+}

@@ -8,6 +8,7 @@ files=(
   "$bin/vs-studio" "$bin/vsctl"
   "$data/applications/vs-studio.desktop"
   "$data/icons/hicolor/scalable/apps/vs-studio.svg"
+  "$bin/vs-tracker"
 )
 if [[ ${1:-} == --uninstall ]]; then
   rm -f -- "${files[@]}"
@@ -19,6 +20,7 @@ install -Dm755 "$here/target/release/vs-studio" "${files[0]}"
 install -Dm755 "$here/target/release/vsctl" "${files[1]}"
 install -Dm644 "$here/desktop/vs-studio.desktop" "${files[2]}"
 # The launcher may not have ~/.local/bin on its path.
-sed -i "s|^Exec=.*|Exec=\"$bin/vs-studio\"|" "${files[2]}"
+sed -i "s|^Exec=vs-studio|Exec=\"$bin/vs-studio\"|" "${files[2]}"
 install -Dm644 "$here/desktop/vs-studio.svg" "${files[3]}"
+install -Dm755 "$here/target/release/vs-tracker" "${files[4]}"
 printf 'Installed %s\n' "${files[@]}"

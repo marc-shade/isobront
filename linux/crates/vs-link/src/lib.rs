@@ -27,6 +27,14 @@ use vs_engine::{Command, Song, State};
 
 /// What a window or command line needs from either kind of connection.
 pub trait Desk: Send + Sync {
+    /// Local clock origin. A client sharing a socket cannot time audio on it.
+    fn clock_origin(&self) -> Option<std::time::Instant> {
+        None
+    }
+    /// Only a local owner can couple a confirmed recording to the audio clock.
+    fn record_stereo(&self, _target: vs_engine::PrintTarget) -> Result<u64, SendError> {
+        Err(SendError::Refused(vs_engine::Refusal::NotConnected))
+    }
     fn state(&self) -> Arc<State>;
     /// Returns the command's number: see [`State::commands`].
     fn send(&self, command: Command) -> Result<u64, SendError>;

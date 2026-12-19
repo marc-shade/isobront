@@ -94,8 +94,15 @@ impl Shared {
     }
 
     pub fn command(&self, command: Command) -> Result<u64, SendError> {
+        self.update(|engine, now| engine.command(command, now))
+    }
+
+    fn update(
+        &self,
+        change: impl FnOnce(&mut Engine, Duration) -> Result<u64, vs_engine::Refusal>,
+    ) -> Result<u64, SendError> {
         let mut engine = lock(&self.engine);
-        let number = engine.command(command, self.now())?;
+        let number = change(&mut engine, self.now())?;
         self.publish(&engine);
         drop(engine);
         self.events.send(Event::Wake).map_err(|e| SendError::Disconnected(e.to_string()))?;
@@ -204,6 +211,14 @@ impl Link {
 }
 
 impl Desk for Link {
+    fn record_stereo(&self, target: vs_engine::PrintTarget) -> Result<u64, SendError> {
+        self.shared.update(|engine, now| engine.record_stereo(target, now))
+    }
+
+    fn clock_origin(&self) -> Option<Instant> {
+        Some(self.shared.started)
+    }
+
     fn state(&self) -> Arc<State> {
         self.shared.state()
     }
@@ -356,7 +371,18 @@ impl Worker {
                     Event::Bytes(..) | Event::Closed(..) => {}
                     Event::Heard(..) | Event::Ended(..) | Event::Wake => {}
                     Event::Stop => {
-                        lock(&self.shared.engine).silence();
+                        let mut engine = lock(&self.shared.engine);
+                        if engine.state().print.is_some() {
+                            let result = engine.command(
+                                Command::Transport { action: vs_proto::Mmc::Stop, confirmed: false },
+                                self.shared.now(),
+                            );
+                            if let Err(error) = result {
+                                eprintln!("Could not stop the stereo pass on exit: {error}");
+                            }
+                        }
+                        engine.silence();
+                        drop(engine);
                         self.transmit();
                         // Whatever still sounds at the recorder's port.
                         self.release_recorder_keys();

@@ -11,6 +11,7 @@ publish.workspace = true
 vs-proto.workspace = true
 vs-engine.workspace = true
 vs-link.workspace = true
+vs-tracker.workspace = true
 eframe.workspace = true
 egui.workspace = true
 clap.workspace = true

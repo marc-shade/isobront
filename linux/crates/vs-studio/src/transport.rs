@@ -31,6 +31,11 @@ pub struct Transport {
     /// The question before recording is open. The tracks are read again at this
     /// time.
     asking: Option<f64>,
+    /// While the audio deck is open, never fall through to a plain Record.
+    pub(crate) print: Option<Result<vs_engine::PrintTarget, String>>,
+    pub(crate) confirmed_print: Option<vs_engine::PrintTarget>,
+    asking_for_print: bool,
+    reviewed: Option<vs_engine::PrintTarget>,
 }
 
 impl Transport {
@@ -73,7 +78,11 @@ impl Transport {
             wanted = wanted.or_else(|| pressed(ui, state).filter(|action| takes(state, *action)));
         }
         match wanted {
-            Some(Mmc::Record) => self.asking = Some(0.0),
+            Some(Mmc::Record) => {
+                self.asking = Some(0.0);
+                self.asking_for_print = self.print.is_some();
+                self.reviewed = None;
+            }
             Some(action) => commands.push(Command::Transport { action, confirmed: false }),
             None => {}
         }
@@ -84,9 +93,16 @@ impl Transport {
     /// The question before recording, while it is open.
     fn ask(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
         let Some(check_at) = self.asking else { return };
-        if state.link != Link::Online {
+        if state.link != Link::Online || self.asking_for_print != self.print.is_some() {
             self.asking = None;
             return;
+        }
+        // A change to the reviewed pair, song or V-Tracks cannot silently
+        // retarget a confirmation that is already on screen.
+        if let Some(Ok(target)) = self.print
+            && *self.reviewed.get_or_insert(target) != target
+        {
+            self.print = Some(Err("The destination changed. Cancel and review this pass again.".into()));
         }
         let now = ui.input(|i| i.time);
         if now >= check_at {
@@ -118,9 +134,36 @@ impl Transport {
                 })
                 .color(theme::DIM),
             );
+            match &self.print {
+                Some(Ok(target)) => {
+                    ui.add_space(8.0);
+                    let first = 2 * target.pair;
+                    let label = format!(
+                        "Tracker   L  {} to T{} V{}   /   R  {} to T{} V{}",
+                        vs_tracker::LANES[first as usize],
+                        first + 1,
+                        target.takes[0] + 1,
+                        vs_tracker::LANES[first as usize + 1],
+                        first + 2,
+                        target.takes[1] + 1
+                    );
+                    ui.colored_label(theme::LCD, label);
+                    ui.label(
+                        "Check levels and inputs on the VS. A two-second lead follows MIDI Start. \
+                              Stop is sent after the tails or on a missing start.",
+                    );
+                    if target.digital {
+                        ui.colored_label(theme::MUTE, "Confirm Digital In Lock on the recorder first.");
+                    }
+                }
+                Some(Err(why)) => {
+                    ui.colored_label(theme::MUTE, why);
+                }
+                None => {}
+            }
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if state.tracks_checked && !armed.is_empty() {
+                if state.tracks_checked && !armed.is_empty() && !matches!(self.print, Some(Err(_))) {
                     let text = RichText::new("Start recording").color(theme::ON_LIT);
                     yes = ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
                 }
@@ -132,7 +175,11 @@ impl Transport {
             });
         });
         if yes {
-            commands.push(Command::Record { tracks });
+            match &self.print {
+                Some(Ok(target)) => self.confirmed_print = Some(*target),
+                None => commands.push(Command::Record { tracks }),
+                Some(Err(_)) => {}
+            }
         }
         if yes || modal.should_close() {
             self.asking = None;

@@ -66,6 +66,8 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
     (work/"VSTUDIO.RSC").write_bytes(build_resource())
     run("mcopy","-i",image,work/"VSTUDIO.RSC","::VSTUDIO.RSC")
     run("mcopy","-t","-i",image,root/"STUDIO.TXT","::STUDIO.TXT")
+    for score in ("JUNGLE.MID", "TRIPHOP.MID"):
+        run("mcopy", "-i", image, root / "tracker" / score, "::" + score)
     run("mcopy","-i",image,"::VSTUDIO.PRG",work/"verify.prg")
     run("cmp",prg,work/"verify.prg")
     if trace:

@@ -4,11 +4,11 @@ use clap::Parser;
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use vs_engine::{Command, Engine, Link as Status, State};
 use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target, settings_file};
@@ -19,12 +19,46 @@ const RETRY: Duration = Duration::from_secs(1);
 #[derive(Parser)]
 #[command(version, about = "Mixer and transport for the Roland VS-1680")]
 struct Args {
+    /// Open the eight-lane tracker.
+    #[arg(long)]
+    tracker: bool,
+    /// Edit and play tracker audio without opening MIDI ports or the control socket.
+    #[arg(long, conflicts_with_all=["port","pipes"])]
+    offline: bool,
     /// MIDI interface to use, by part of its name. Without it, every interface is asked.
     #[arg(long)]
     port: Option<String>,
     /// Use the recorder model: its sending and its receiving pipe.
     #[arg(long, num_args = 2, value_names = ["FROM", "TO"], conflicts_with = "port")]
     pipes: Option<Vec<PathBuf>>,
+}
+
+/// A private sequencer for editing on a machine with no recorder attached.
+struct Offline {
+    engine: Mutex<Engine>,
+    since: Instant,
+    ctx: egui::Context,
+}
+
+impl Desk for Offline {
+    fn state(&self) -> Arc<State> {
+        let mut engine = self.engine.lock().unwrap();
+        engine.poll(self.since.elapsed());
+        engine.played();
+        if let Some(due) = engine.next_due() {
+            self.ctx.request_repaint_after(due.saturating_sub(self.since.elapsed()));
+        }
+        Arc::new(engine.state().clone())
+    }
+
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        if !matches!(command, Command::Song(_)) {
+            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
+        }
+        let number = self.engine.lock().unwrap().command(command, self.since.elapsed())?;
+        self.ctx.request_repaint();
+        Ok(number)
+    }
 }
 
 /// Stands in for a connection that could not be made.
@@ -62,12 +96,21 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, target: Target) -> Self {
-        let next = Some(reconnect(ctx, &target, Duration::ZERO));
-        let desk = Failed::new("Connecting.");
+    fn new(ctx: &egui::Context, target: Target, offline: bool, tracker: bool) -> Self {
+        let next = (!offline).then(|| reconnect(ctx, &target, Duration::ZERO));
+        let desk: Box<dyn Desk> = if offline {
+            let mut engine = Engine::new(0x10);
+            engine.lost("Offline. Use Tracker for local audio.");
+            Box::new(Offline { engine: Mutex::new(engine), since: Instant::now(), ctx: ctx.clone() })
+        } else {
+            Failed::new("Connecting.")
+        };
         let mut console = Console::default();
+        if tracker || offline {
+            console.show_tracker();
+        }
         console.wake(ctx);
-        Self { console, desk, own: false, target, next }
+        Self { console, desk, own: offline, target, next }
     }
 }
 
@@ -145,7 +188,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx, target)))
+            Ok(Box::new(App::new(&cc.egui_ctx, target, args.offline, args.tracker)))
         }),
     )
 }
