@@ -2,6 +2,9 @@
 //! the last bar. The WAV writer and the ALSA worker consume the same frames.
 use super::{Kit, LANES, RATES, ROOTS, Result};
 use crate::kit::Wave;
+// Keep the 24-bit rounding of the mix and peak limiter stable across Linux
+// hosts. Their system tanhf functions can disagree in the last sample bit.
+use libm::tanhf;
 use std::{
     f64::consts::PI,
     fs::{self, File},
@@ -40,7 +43,7 @@ impl Bus {
                     lr[0] += x * (1.0 - pan);
                     lr[1] += x * (1.0 + pan);
                 }
-                lr.map(|v| (v * 0.74).tanh() * 0.89)
+                lr.map(|v| tanhf(v * 0.74) * 0.89)
             }
             Self::Pair(n) if n < 4 => {
                 let i = usize::from(n) * 2;
@@ -223,7 +226,7 @@ impl Player {
             }
             // Cap sample peaks even on hard cuts.
             let a = sum.abs();
-            if a > 0.76 { sum.signum() * (0.76 + 0.11 * ((a - 0.76) / 0.11).tanh()) } else { sum }
+            if a > 0.76 { sum.signum() * (0.76 + 0.11 * tanhf((a - 0.76) / 0.11)) } else { sum }
         })
     }
 }

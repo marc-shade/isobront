@@ -3440,6 +3440,7 @@ dependencies = [
  "alsa",
  "clap",
  "hound",
+ "libm",
  "midir",
  "serde_json",
  "vs-engine",
