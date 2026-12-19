@@ -97,6 +97,8 @@ impl Deck {
             Err("The song or recorder changed. Release the output and cue again.".into())
         } else if stream.number.is_some() || active.stage != Stage::Ready {
             Err("Wait for a fresh pair cue before recording.".into())
+        } else if active.stalled() {
+            Err("Audio output stalled. Release it and cue again.".into())
         } else if active.bus != Bus::Pair(self.pair) {
             Err("The output pair changed. Release the output and cue again.".into())
         } else {
@@ -142,6 +144,14 @@ impl Deck {
                 commands.push(stop());
             }
             self.tell(result.map(|_| if stream.cue { "Output released." } else { "Preview ended." }.into()));
+            return;
+        }
+        if running.is_some() && p.stalled() {
+            // Drop signals the worker to stop. Joining a blocked PCM writer
+            // here would also prevent the window from issuing MIDI Stop.
+            commands.push(stop());
+            self.stream = None;
+            self.tell(Err("Audio output stalled. Verify Stop on the VS and check the take.".into()));
             return;
         }
         if !stream.cue {

@@ -69,6 +69,8 @@ The two digital input channels appear as IN 09 and IN 10 in VS Studio and DIGITA
 
 If MIDI, audio, clock lock or the app fails, check the recorder immediately and use its physical Stop if necessary. A command sent over MIDI does not prove that the hardware recorded or stopped. Keep an interrupted take separate until checked.
 
+During a pass, Tracker checks submitted frames against the MIDI start time. If writes miss their schedule by more than 25 ms plus 100 parts per million of elapsed time, the player reports the delay and the window requests Stop. A cue with no successful write for 250 ms blocks recording. If a write stays blocked that long during recording, the window can request Stop independently of the audio thread. These limits detect a stall at the player. A downstream mixer or recorder can still drop audio after accepting it. Check the take for gaps, especially on a busy computer.
+
 ## Use the Atari as a live sequencer
 
 For the direct MIDI option, give the Atari its own Linux MIDI input. Choose that exact input in `vs-tracker listen`. Atari **Play** sends its song over MIDI. The Linux sampler plays incoming notes on channels 1 through 8 and releases the voices on MIDI Stop. This path does not arm tracks or send transport to the VS. Keep the Roland's own MIDI link separate. One MIDI output needs appropriate distribution to feed multiple devices.
@@ -115,6 +117,7 @@ cd linux
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p vs-tracker --test stall --locked -- --nocapture
 cargo test -p vs-tracker --test live --locked -- --ignored --nocapture
 ```
 

@@ -53,6 +53,14 @@ pub struct Progress {
     pub format: String,
     pub peaks: [f32; 2],
     pub error: Option<String>,
+    written: Option<Instant>,
+}
+
+impl Progress {
+    /// A write blocked inside ALSA cannot report its own failure until it returns.
+    pub fn stalled(&self) -> bool {
+        self.written.is_some_and(|last| last.elapsed() > Duration::from_millis(250))
+    }
 }
 
 struct Sink {
@@ -167,6 +175,30 @@ enum Cue {
     Reset(u8),
 }
 
+/// Earliest time the last frame submitted to ALSA could reach the recorder.
+/// The first frame follows the buffer already queued at the MIDI Start edge.
+struct PassClock {
+    first: Instant,
+    frames: u64,
+}
+
+impl PassClock {
+    fn written(&mut self, count: usize, rate: u32, now: Instant) -> Result<()> {
+        self.frames += count as u64;
+        let elapsed = Duration::from_secs_f64(self.frames as f64 / f64::from(rate));
+        let late = now.saturating_duration_since(self.first + elapsed);
+        // Allow 25 ms of scheduling jitter plus 100 ppm for separate clocks.
+        // Once this bound is exceeded, playing the rest faster can't repair the take.
+        if late > Duration::from_millis(25) + elapsed / 10_000 {
+            return Err(format!(
+                "Audio fell behind by {} ms. Verify Stop on the VS and check the take.",
+                late.as_millis()
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub struct Playback {
     stop: Arc<AtomicBool>,
     cue: mpsc::Sender<Cue>,
@@ -191,6 +223,7 @@ impl Playback {
             format: String::new(),
             peaks: [0.0; 2],
             error: None,
+            written: None,
         }));
         let (cue, receive) = mpsc::channel();
         let (quit, report) = (stop.clone(), progress.clone());
@@ -209,7 +242,11 @@ impl Playback {
         self.progress.lock().unwrap().clone()
     }
     pub fn trigger(&self, at: Instant) -> Result<()> {
-        if self.progress().stage != Stage::Ready || self.cued.swap(true, Ordering::AcqRel) {
+        let progress = self.progress();
+        if progress.stalled() {
+            return Err("Audio output stalled. Release it and cue again.".into());
+        }
+        if progress.stage != Stage::Ready || self.cued.swap(true, Ordering::AcqRel) {
             return Err("The stereo pair is not ready.".into());
         }
         self.cue.send(Cue::Play(at)).map_err(|e| e.to_string())
@@ -260,17 +297,24 @@ fn play(
     let mut stage = if wait { Stage::Ready } else { Stage::Playing };
     let mut block = vec![[0.0; 2]; sink.frames];
     let mut remaining = 0;
+    let mut clock = None;
     progress.lock().unwrap().format = sink.format.to_string();
     while !stop.load(Ordering::Acquire) {
         while let Ok(cue) = trigger.try_recv() {
             match cue {
                 Cue::Play(at) => {
                     remaining = sink.lead(at)?;
+                    let lead = Duration::from_secs_f64(remaining as f64 / f64::from(sink.rate));
+                    clock = Some(PassClock { first: at - lead, frames: 0 });
                     stage = Stage::Lead;
                 }
-                Cue::Hold => stage = Stage::Holding,
+                Cue::Hold => {
+                    clock = None;
+                    stage = Stage::Holding;
+                }
                 Cue::Reset(pair) => {
                     render.rewind();
+                    clock = None;
                     bus = Bus::Pair(pair);
                     stage = Stage::Ready;
                 }
@@ -309,11 +353,19 @@ fn play(
         if n > 0 {
             sink.write(&block[..n])?;
         }
+        let written = Instant::now();
+        if let Some(pass) = &mut clock {
+            pass.written(n, sink.rate, written)?;
+            if stage == Stage::Holding {
+                clock = None;
+            }
+        }
         if stage == Stage::Finished {
             return audio(sink.pcm.drain());
         }
         {
             let mut p = progress.lock().unwrap();
+            p.written = Some(written);
             p.stage = stage;
             p.bus = bus;
             p.elapsed = render.elapsed();
