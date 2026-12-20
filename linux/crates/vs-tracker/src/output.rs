@@ -52,6 +52,8 @@ pub struct Progress {
     pub rate: u32,
     pub format: String,
     pub peaks: [f32; 2],
+    /// Only a local HDMI preview can resume after a buffer underrun.
+    pub underruns: u8,
     pub error: Option<String>,
     written: Option<Instant>,
 }
@@ -120,7 +122,8 @@ impl Device {
 }
 
 impl Sink {
-    fn write(&self, samples: &[[f32; 2]]) -> Result<()> {
+    fn write(&self, samples: &[[f32; 2]], mut monitor: Option<&mut u8>) -> Result<()> {
+        let hdmi = monitor.is_some();
         let mut bytes = [0u8; 8192];
         let mut offset = 0;
         for &x in samples.iter().flatten() {
@@ -148,9 +151,26 @@ impl Sink {
         let io = self.pcm.io_bytes();
         let mut start = 0;
         while start < offset {
-            let n = io
-                .writei(&bytes[start..offset])
-                .map_err(|e| format!("PCM interrupted. Check this pass: {e}"))?;
+            let n = match io.writei(&bytes[start..offset]) {
+                Ok(n) => n,
+                Err(e) => {
+                    // A late preview block can be retried on the same open PCM.
+                    // Never retry a take, switch devices, or hide persistent loss.
+                    if let Some(count) = monitor.take()
+                        && *count < 3
+                        && std::io::Error::from_raw_os_error(e.errno()).kind()
+                            == std::io::ErrorKind::BrokenPipe
+                    {
+                        self.pcm.prepare().map_err(|why| format!("HDMI interrupted. {e}. {why}"))?;
+                        *count += 1;
+                        continue;
+                    }
+                    if hdmi {
+                        return Err(format!("HDMI stopped. Check the output and try again. {e}"));
+                    }
+                    return Err(format!("PCM interrupted. Check this pass: {e}"));
+                }
+            };
             if n == 0 {
                 return Err("ALSA accepted no audio.".into());
             }
@@ -173,6 +193,7 @@ enum Cue {
     Play(Instant),
     Hold,
     Reset(u8),
+    Arrange { frame: Option<u64>, looping: bool },
 }
 
 /// Earliest time the last frame submitted to ALSA could reach the recorder.
@@ -199,6 +220,13 @@ impl PassClock {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Play,
+    Hdmi,
+    Cue,
+}
+
 pub struct Playback {
     stop: Arc<AtomicBool>,
     cue: mpsc::Sender<Cue>,
@@ -208,22 +236,23 @@ pub struct Playback {
 }
 impl Playback {
     pub fn start(device: Device, render: Render, bus: Bus, wait_for_start: bool) -> Result<Self> {
-        Self::launch(move || Ok(device), render, bus, wait_for_start)
+        let mode = if wait_for_start { Mode::Cue } else { Mode::Play };
+        Self::launch(move || Ok(device), render, bus, mode)
     }
 
     /// A display has no corresponding input on the recorder. Only local
     /// playback can use this path, even for an isolated stereo pair.
     pub fn preview_hdmi(display: HdmiOutput, render: Render, bus: Bus) -> Result<Self> {
-        Self::launch(move || display.device(), render, bus, false)
+        Self::launch(move || display.device(), render, bus, Mode::Hdmi)
     }
 
     fn launch(
         device: impl FnOnce() -> Result<Device> + Send + 'static,
         render: Render,
         bus: Bus,
-        wait_for_start: bool,
+        mode: Mode,
     ) -> Result<Self> {
-        if !bus.valid() || (wait_for_start && !matches!(bus, Bus::Pair(_))) {
+        if !bus.valid() || (mode == Mode::Cue && !matches!(bus, Bus::Pair(_))) {
             return Err("Choose an output pair.".into());
         }
         if !render.sounds(bus) {
@@ -233,10 +262,11 @@ impl Playback {
         let progress = Arc::new(Mutex::new(Progress {
             stage: Stage::Opening,
             bus,
-            elapsed: 0,
+            elapsed: render.elapsed(),
             rate: render.rate(),
             format: String::new(),
             peaks: [0.0; 2],
+            underruns: 0,
             error: None,
             written: None,
         }));
@@ -245,8 +275,7 @@ impl Playback {
         let worker = thread::Builder::new()
             .name("tracker-output".into())
             .spawn(move || {
-                let outcome =
-                    device().and_then(|pcm| play(pcm, render, bus, wait_for_start, receive, &quit, &report));
+                let outcome = device().and_then(|pcm| play(pcm, render, bus, mode, receive, &quit, &report));
                 let mut last = report.lock().unwrap();
                 last.error = outcome.err();
                 last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
@@ -284,6 +313,18 @@ impl Playback {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
     }
+    pub fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+    /// Change a live song preview without closing and reopening its PCM.
+    /// Recorder passes always use a pair and never accept these messages.
+    pub fn arrange(&self, frame: Option<u64>, looping: bool) -> Result<()> {
+        let progress = self.progress();
+        if progress.bus != Bus::Mix || !matches!(progress.stage, Stage::Opening | Stage::Playing) {
+            return Err("Start a song preview first.".into());
+        }
+        self.cue.send(Cue::Arrange { frame, looping }).map_err(|e| e.to_string())
+    }
     pub fn finish(mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| "Audio thread stopped unexpectedly.".to_string())?;
@@ -304,7 +345,7 @@ fn play(
     device: Device,
     mut render: Render,
     mut bus: Bus,
-    wait: bool,
+    mode: Mode,
     trigger: Receiver<Cue>,
     stop: &AtomicBool,
     progress: &Mutex<Progress>,
@@ -313,6 +354,8 @@ fn play(
         return Ok(());
     }
     let sink = device.open(render.rate())?;
+    let wait = mode == Mode::Cue;
+    let mut underruns = 0;
     let mut stage = if wait { Stage::Ready } else { Stage::Playing };
     let mut block = vec![[0.0; 2]; sink.frames];
     let mut remaining = 0;
@@ -336,6 +379,15 @@ fn play(
                     clock = None;
                     bus = Bus::Pair(pair);
                     stage = Stage::Ready;
+                }
+                Cue::Arrange { frame, looping } => {
+                    if wait || bus != Bus::Mix {
+                        return Err("Only a local mix can follow Arrange.".into());
+                    }
+                    if let Some(at) = frame {
+                        render.locate(at)?;
+                    }
+                    render.set_looping(looping);
                 }
             }
         }
@@ -370,7 +422,7 @@ fn play(
             n += 1;
         }
         if n > 0 {
-            sink.write(&block[..n])?;
+            sink.write(&block[..n], (mode == Mode::Hdmi).then_some(&mut underruns))?;
         }
         let written = Instant::now();
         if let Some(pass) = &mut clock {
@@ -388,6 +440,7 @@ fn play(
             p.stage = stage;
             p.bus = bus;
             p.elapsed = render.elapsed();
+            p.underruns = underruns;
             let decay = (-10.0 * n as f32 / sink.rate as f32).exp();
             for (old, current) in p.peaks.iter_mut().zip(peak) {
                 *old = (*old * decay).max(current);
@@ -457,6 +510,6 @@ pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Resu
         for f in &mut block {
             *f = bus.stereo(player.parts());
         }
-        sink.write(&block)?;
+        sink.write(&block, None)?;
     }
 }

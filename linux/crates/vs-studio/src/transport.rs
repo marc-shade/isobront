@@ -220,11 +220,11 @@ pub(crate) enum LocalAction {
 /// upper transport and the tracker grid use the same sampler and playhead.
 pub(crate) fn local_controls(
     ui: &mut Ui,
-    elapsed: Option<Duration>,
+    preview: Option<&vs_tracker::Progress>,
     output: &str,
     hint: Option<&str>,
 ) -> Option<LocalAction> {
-    let playing = elapsed.is_some();
+    let playing = preview.is_some();
     let mut wanted = None;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -245,7 +245,7 @@ pub(crate) fn local_controls(
             });
         }
         ui.add_space(12.0);
-        let tenths = elapsed.unwrap_or_default().as_millis() / 100;
+        let tenths = preview.map_or(0, |p| p.elapsed * 10 / u64::from(p.rate));
         let clock = format!("{:02}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10);
         Frame::new().fill(theme::GLASS).corner_radius(4).inner_margin(Margin::symmetric(16, 8)).show(
             ui,
@@ -259,8 +259,10 @@ pub(crate) fn local_controls(
                         egui::Label::new(RichText::new(output).font(theme::text(16.0)).color(theme::LCD))
                             .truncate(),
                     );
-                    if elapsed == Some(Duration::ZERO) {
+                    if preview.is_some_and(|p| p.stage == vs_tracker::Stage::Opening) {
                         ui.colored_label(theme::LCD, "Opening…");
+                    } else if preview.is_some_and(|p| p.underruns > 0) {
+                        ui.colored_label(theme::MUTE, "Playing after an HDMI audio gap");
                     } else if playing {
                         ui.colored_label(theme::PLAY, "Playing");
                     } else if let Some(hint) = hint {

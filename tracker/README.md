@@ -14,9 +14,13 @@ From a local release folder, run `bin/vs-studio --offline`. This opens Tracker w
 
 ## Listen over HDMI
 
+In the offline window, the top **Play** and **Stop** buttons stay available on every page. Press **8** to choose a song and output. In **Arrange** (key **6**), use the ruler to choose the starting bar. **Play Song**, the top triangle, **Space** and **Shift+Space** all use the sampler on channels 1 to 8. Stop keeps your place in Arrange. To hear the mix from the beginning, return to Tracker and use **Play mix**. The **Loop** switch in Arrange repeats the full mix.
+
 The offline window selects the only HDMI output when PipeWire reports exactly one. For multiple displays, choose one in the list. After connecting or changing a display, click **Scan**. A missing selection requires a new choice. The app leaves the desktop default output and volume alone.
 
 Named display playback uses the PipeWire ALSA plug-in, `pw-dump` and `timeout`. On systems with direct ALSA HDMI ports, select the specific port by hand and check the TV volume first. Direct ALSA can bypass desktop volume controls. Some advertised ports may be unplugged.
+
+If the computer briefly runs out of audio to send, the HDMI preview can resume on the same display. The window reports the gap. It retries each interrupted block once, up to three times per preview. If playback stops, check the selected device and reduce the load on the computer before retrying. Recording passes never use this recovery.
 
 HDMI starts at 48 kHz. The sample rate selector also sets the WAV export rate. The window remembers the HDMI rate separately from the recorder rate and keeps a separate device selection for each output until you close it.
 

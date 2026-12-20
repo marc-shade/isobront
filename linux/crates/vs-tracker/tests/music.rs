@@ -98,6 +98,23 @@ fn nearest_frame_timing_is_absolute_at_all_supported_rates() {
 }
 
 #[test]
+fn arrange_location_keeps_the_whole_song_for_repeat() {
+    let song = Song::from_midi(JUNGLE).unwrap().song;
+    let mut mix = Render::new(&song, Kit::default(), 48000, None, true).unwrap();
+    let end = tick_frame(song.end(), song.bpm(), 48000);
+    let opening: Vec<_> = (0..1024).map(|_| mix.next_parts().unwrap()).collect();
+    assert!(opening.iter().flatten().any(|&level| level != 0.0));
+    assert!(mix.locate(end).is_err());
+    mix.locate(end - 1).unwrap();
+    assert_eq!(mix.next_parts(), Some([0.0; 8]));
+    assert_eq!(mix.elapsed(), end);
+    for parts in opening {
+        assert_eq!(mix.next_parts(), Some(parts));
+    }
+    assert_eq!(mix.elapsed(), 1024);
+}
+
+#[test]
 fn live_input_and_offline_audio_share_the_voice_and_release() {
     for lane in 0..8u8 {
         let mut p = Player::new(Kit::default(), 44100).unwrap();

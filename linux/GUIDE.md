@@ -23,8 +23,10 @@ says what to check, and it connects by itself when the recorder is back.
 - Start `vs-studio --offline` or choose **Open Tracker offline**. Select
   **Jungle 172** or **Trip hop 84**. Under **Stereo out** choose **HDMI** and
   check the display name. Use **Scan** after connecting a display.
-  The top **Play** triangle and **Play mix** both start the local sampler.
-  Use **Space** to toggle playback, or **Stop audio** to stop.
+  Offline, the top **Play** triangle, square **Stop** and **Space** work
+  on every page. Use **Play mix** in Tracker to play from the beginning.
+  In Arrange, click a bar on the ruler and choose **Play Song** to start
+  there. The sampler plays channels 1 to 8, even with no MIDI interface.
 - In a connected [Tracker](../tracker/README.md) session, **Play mix** plays
   locally and the top transport controls the VS-1680. HDMI is for monitoring.
   **R** requires S/PDIF or RCA line, a cued stereo pair and a review of the armed V-Tracks.

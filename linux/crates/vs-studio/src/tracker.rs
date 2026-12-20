@@ -8,6 +8,7 @@ use crate::{adjust::presses, theme};
 use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
 use std::{
     fs,
+    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -256,20 +257,26 @@ impl Tracker {
         }
     }
 
-    pub(super) fn previewing(&self) -> bool {
-        self.deck.preview_time().is_some()
+    pub(super) fn arrange_command(&mut self, state: &State, command: &Command) -> bool {
+        match command {
+            Command::Song(action) => self.deck.arrange(state, self.kit.as_ref().unwrap(), action),
+            _ => false,
+        }
     }
 
-    pub(super) fn local_transport(&mut self, ui: &mut Ui, state: &State) {
+    pub(super) fn local_transport(&mut self, ui: &mut Ui, state: &State, from_ruler: bool) {
         use crate::transport::{LocalAction, local_controls};
-        let elapsed = self.deck.preview_time();
+        let preview = self.deck.preview();
         let hint = if state.session.song.events().is_empty() {
-            Some("Choose Jungle, Trip hop or your own song")
+            Some("Choose Jungle or Trip hop in Tracker (8)")
         } else {
             self.deck.outputs.prompt().or_else(|| self.deck.error.then_some(self.deck.message.as_str()))
         };
-        match local_controls(ui, elapsed, self.deck.outputs.label(), hint) {
-            Some(LocalAction::Play) => self.deck.mix(state, self.kit.as_ref().unwrap()),
+        match local_controls(ui, preview.as_ref(), self.deck.outputs.label(), hint) {
+            Some(LocalAction::Play) => {
+                self.deck.mix(state, self.kit.as_ref().unwrap(), from_ruler);
+                ui.ctx().request_repaint();
+            }
             Some(LocalAction::Stop) => self.deck.stop_preview(),
             None => {}
         }
@@ -285,8 +292,17 @@ impl Tracker {
     pub(super) fn recorded(&mut self, number: u64) {
         self.deck.recorded(number);
     }
-    pub(super) fn follow(&mut self, ui: &Ui, state: &State, desk: &dyn Desk, cmd: &mut Vec<Command>) {
+    pub(super) fn follow(
+        &mut self,
+        ui: &Ui,
+        state: &mut Arc<State>,
+        desk: &dyn Desk,
+        cmd: &mut Vec<Command>,
+    ) {
         self.deck.follow(ui, state, desk, cmd);
+        if self.deck.offline && self.deck.busy() {
+            self.deck.show_preview(&mut Arc::make_mut(state).session);
+        }
         if let Some(job) = &self.export {
             if job.is_finished() {
                 let result = self

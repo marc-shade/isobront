@@ -301,6 +301,20 @@ impl Render {
     pub fn elapsed(&self) -> u64 {
         self.cursor
     }
+    /// The Arrange ruler starts at a MIDI tick with no held keys. Keep the
+    /// full schedule so a loop still returns to the beginning of the song.
+    pub fn locate(&mut self, frame: u64) -> Result<()> {
+        if frame >= self.music {
+            return Err("Position outside song.".into());
+        }
+        self.rewind();
+        self.cursor = frame;
+        self.index = self.notes.partition_point(|&(at, ..)| at < frame);
+        Ok(())
+    }
+    pub(crate) fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+    }
     pub fn sounds(&self, bus: Bus) -> bool {
         self.notes.iter().any(|&(_, status, _, v)| {
             let lane = status & 15;

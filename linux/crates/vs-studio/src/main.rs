@@ -103,7 +103,7 @@ impl App {
         let next = (!offline).then(|| reconnect(ctx, &target, Duration::ZERO));
         let desk: Box<dyn Desk> = if offline {
             let mut engine = Engine::new(0x10);
-            engine.lost("Offline. Use Tracker for local audio.");
+            engine.lost("Offline. Choose a song and output in Tracker (8).");
             Box::new(Offline { engine: Mutex::new(engine), since: Instant::now(), ctx: ctx.clone() })
         } else {
             Failed::new("Connecting.")

@@ -108,7 +108,7 @@ impl Outputs {
         }
     }
 
-    fn refresh(&mut self, ui: &Ui) {
+    pub(super) fn refresh(&mut self, ui: &Ui) {
         let Some(scan) = self.scan.as_ref() else { return };
         if !scan.is_finished() {
             ui.ctx().request_repaint_after(Duration::from_millis(40));
@@ -158,7 +158,6 @@ impl Outputs {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Result<()> {
-        self.refresh(ui);
         ui.horizontal(|ui| {
             ui.label(RichText::new("STEREO OUT").color(theme::LCD).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

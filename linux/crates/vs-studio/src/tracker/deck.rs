@@ -4,10 +4,12 @@ use super::outputs::Outputs;
 use crate::theme;
 use egui::{Button, RichText, Ui};
 use std::time::Duration;
-use vs_engine::{Command, PRINT_LEAD, PrintTarget, State};
+use vs_engine::{
+    Command, PRINT_LEAD, PrintTarget, Session, SongCommand, State, TICKS_PER_BAR, TICKS_PER_BEAT,
+};
 use vs_link::Desk;
 use vs_proto::Mmc;
-use vs_tracker::{Bus, Kit, LANES, Playback, Render, Result, Stage, Step};
+use vs_tracker::{Bus, Kit, LANES, Playback, Progress, Render, Result, Stage, Step, tick_frame};
 
 struct Stream {
     player: Playback,
@@ -19,6 +21,15 @@ struct Stream {
     started: bool,
     number: Option<u64>,
     frames: u64,
+}
+
+impl Stream {
+    fn position(&self, session: &Session, p: &Progress) -> u32 {
+        let ticks =
+            p.elapsed * u64::from(session.song.bpm()) * u64::from(TICKS_PER_BEAT) / (60 * u64::from(p.rate));
+        let start = u32::from(self.bar.unwrap_or(0)) * TICKS_PER_BAR;
+        (start + ticks as u32).min(session.song.end() - 1)
+    }
 }
 
 #[derive(Default)]
@@ -41,14 +52,62 @@ impl Deck {
         self.stream.is_some()
     }
 
-    pub(super) fn preview_time(&self) -> Option<Duration> {
+    pub(super) fn preview(&self) -> Option<Progress> {
         let stream = self.stream.as_ref().filter(|s| !s.cue)?;
-        let p = stream.player.progress();
-        Some(Duration::from_secs_f64(p.elapsed as f64 / f64::from(p.rate)))
+        Some(stream.player.progress())
     }
 
-    pub(super) fn mix(&mut self, state: &State, kit: &Kit) {
-        self.play(state, kit, None, Bus::Mix, false);
+    /// Only the sampler advances the offline playhead. Arrange sees its
+    /// actual position instead of running a second, inaudible MIDI clock.
+    pub(super) fn show_preview(&self, session: &mut Session) {
+        if let Some(stream) = &self.stream {
+            session.playback = vs_engine::Playback::Playing;
+            if !stream.single && stream.revision == session.revision {
+                session.position = stream.position(session, &stream.player.progress());
+            }
+        }
+    }
+
+    pub(super) fn mix(&mut self, state: &State, kit: &Kit, from_ruler: bool) {
+        let session = &state.session;
+        let rate = self.outputs.rate();
+        let render = Render::new(&session.song, kit.clone(), rate, None, self.offline && session.looping)
+            .and_then(|mut render| {
+                if from_ruler {
+                    render.locate(tick_frame(session.position, session.song.bpm(), rate))?;
+                }
+                Ok(render)
+            });
+        self.begin(state, render, None, Bus::Mix, false);
+    }
+
+    pub(super) fn arrange(&mut self, state: &State, kit: &Kit, action: &SongCommand) -> bool {
+        let (position, looping) = match action {
+            SongCommand::Play => {
+                self.mix(state, kit, true);
+                return true;
+            }
+            SongCommand::Stop => {
+                self.stop_preview();
+                return true;
+            }
+            SongCommand::Locate { tick } => (Some(*tick), state.session.looping),
+            SongCommand::Loop { on } => (None, *on),
+            _ => return false,
+        };
+        if let Some(stream) = &self.stream {
+            let p = stream.player.progress();
+            if stream.bar.is_none() && p.bus == Bus::Mix {
+                let frame = position.map(|tick| tick_frame(tick, state.session.song.bpm(), p.rate));
+                if let Err(why) = stream.player.arrange(frame, looping) {
+                    self.tell(Err(why));
+                }
+            } else if position.is_some() {
+                self.stop_preview();
+            }
+        }
+        // The editor also needs the new ruler position or loop flag.
+        false
     }
 
     fn target(&self, state: &State, desk: &dyn Desk) -> Result<PrintTarget> {
@@ -110,17 +169,42 @@ impl Deck {
 
     // Called from every page. Leaving the tracker must never strand a pass.
     pub(super) fn follow(&mut self, ui: &Ui, state: &State, desk: &dyn Desk, commands: &mut Vec<Command>) {
+        let missing = self.outputs.prompt().is_some();
+        self.outputs.refresh(ui);
+        if missing && self.outputs.prompt().is_none() && self.error {
+            self.tell(Ok(String::new()));
+        }
         let Some(stream) = &mut self.stream else { return };
         let p = stream.player.progress();
         ui.ctx().request_repaint_after(Duration::from_millis(20));
         let running = state.print.filter(|r| Some(r.command) == stream.number);
         if matches!(p.stage, Stage::Failed | Stage::Finished) {
             let stream = self.stream.take().unwrap();
+            if self.offline
+                && p.stage == Stage::Finished
+                && stream.revision == state.session.revision
+                && stream.bar.is_none()
+                && p.bus == Bus::Mix
+            {
+                let tick =
+                    if stream.player.stop_requested() { stream.position(&state.session, &p) } else { 0 };
+                commands.push(Command::Song(SongCommand::Locate { tick }));
+            }
             let result = stream.player.finish();
             if running.is_some() {
                 commands.push(stop());
             }
-            self.tell(result.map(|_| if stream.cue { "Output released." } else { "Preview ended." }.into()));
+            self.tell(result.map(|_| {
+                if stream.cue {
+                    "Output released.".into()
+                } else if p.underruns == 1 {
+                    "Preview ended with one HDMI audio gap.".into()
+                } else if p.underruns > 1 {
+                    format!("Preview ended with {} HDMI audio gaps.", p.underruns)
+                } else {
+                    "Preview ended.".into()
+                }
+            }));
             return;
         }
         if running.is_some() && p.stalled() {
@@ -215,7 +299,11 @@ impl Deck {
                 ("Hear pair", None, Bus::Pair(self.pair)),
             ] {
                 if ui.add_enabled(can_play, Button::new(label)).clicked() {
-                    self.play(state, kit, at, bus, false);
+                    if bus == Bus::Mix && at.is_none() {
+                        self.mix(state, kit, false);
+                    } else {
+                        self.play(state, kit, at, bus, false);
+                    }
                 }
             }
             if ui
@@ -240,6 +328,9 @@ impl Deck {
                     theme::PLAY,
                     format!("{desc}   {}   {:.1} s", p.format, p.elapsed as f64 / f64::from(p.rate)),
                 );
+                if p.underruns > 0 {
+                    ui.colored_label(theme::MUTE, format!("HDMI gaps  {}", p.underruns));
+                }
                 ui.add(
                     egui::ProgressBar::new(p.elapsed as f32 / s.frames as f32)
                         .desired_width(96.0)

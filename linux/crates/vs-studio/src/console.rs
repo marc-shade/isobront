@@ -287,11 +287,11 @@ impl Console {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, desk: &dyn Desk) {
-        let state = desk.state();
+        let mut state = desk.state();
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
         let mut commands = Vec::new();
-        self.tracker.follow(ui, &state, desk, &mut commands);
+        self.tracker.follow(ui, &mut state, desk, &mut commands);
         self.pad(ui, &state, &mut commands);
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
@@ -305,8 +305,8 @@ impl Console {
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
         Panel::top("transport").exact_size(76.0).frame(frame(Margin::symmetric(10, 8))).show(ui, |ui| {
-            if self.offline && (self.page == Page::Tracker || self.tracker.previewing()) {
-                self.tracker.local_transport(ui, &state);
+            if self.offline {
+                self.tracker.local_transport(ui, &state, self.page == Page::Arrange);
             } else {
                 self.transport.monitor_only = self.page == Page::Tracker && self.tracker.monitoring_hdmi();
                 commands.extend(self.transport.ui(ui, &state, &mut open));
@@ -355,7 +355,15 @@ impl Console {
                     commands.extend(self.effects.ui(ui, &state, state.link == Link::Online));
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
-                Page::Arrange => commands.extend(self.arrange.ui(ui, &state, free)),
+                Page::Arrange => {
+                    for command in self.arrange.ui(ui, &state, free) {
+                        if self.offline && self.tracker.arrange_command(&state, &command) {
+                            ui.ctx().request_repaint();
+                        } else {
+                            commands.push(command);
+                        }
+                    }
+                }
                 Page::Tracker => commands.extend(self.tracker.ui(ui, &state, desk, free)),
                 Page::Session => commands.extend(self.session.ui(ui, &state, desk, &mut self.gamepad)),
             }
