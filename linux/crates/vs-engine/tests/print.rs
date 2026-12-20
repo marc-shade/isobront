@@ -5,6 +5,21 @@ use vs_engine::{Command, Note, PrintPlan, PrintSetup, Song, SongCommand, Value};
 use vs_proto::{Param, Strip};
 
 #[test]
+fn read_tracks_refreshes_the_recorders_own_take_selection() {
+    let mut bench = Bench::online();
+    let track = Strip::Track(2);
+    let take = track.address(Param::Take).unwrap();
+    assert_ne!(bench.engine.state().strip(track)[Param::Take], Value::Reported(3));
+    bench.registers.insert(take.bytes(), 3);
+    bench.engine.command(Command::ReadTracks, bench.now).unwrap();
+    bench.run(100);
+    let state = bench.engine.state();
+    assert!(state.tracks_checked);
+    assert_eq!(state.strip(track)[Param::Take], Value::Reported(3));
+    assert_eq!(state.armed(), 0);
+}
+
+#[test]
 fn every_destination_uses_its_own_bus_and_intended_input() {
     for (digital, left, right) in [(false, 0, 1), (true, 8, 9)] {
         for track in 0..16 {

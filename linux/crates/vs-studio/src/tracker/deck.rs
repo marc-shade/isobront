@@ -433,6 +433,7 @@ impl Deck {
             state,
             (!monitor).then_some(digital),
             (!self.busy() || repeat) && !state.record.is_on(),
+            cmd,
         );
         if monitor {
             ui.colored_label(theme::DIM, "HDMI monitors the selection. Choose RCA line or S/PDIF to send audio to the VS. Top Play controls the recorder.");

@@ -87,6 +87,8 @@ Choose the output under **Stereo out** and a mode under **Send to VS-1680**. HDM
 
 In **Individual**, select the first pair that contains notes. Empty lanes are skipped. A right-only lane stays on the right input and records on the even track. Its partner stays unarmed. **Next pair + zero** skips empty pairs. On the VS, turn Link off for a single destination and for independent control of paired faders. With linked destinations, verify left/right separation and input panning. MAS songs can use only tracks 1 to 8. See the [Roland guide on recording modes](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=52), [input panning](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=57) and [Stereo Link](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=77).
 
+Read the piece count beside each destination. Amber means the VS reported existing audio on that V-Track. **0 pieces** means the last read found none. **unread** means the count is unknown. Stop the VS and use **Read VS** to refresh. The routing and recording dialogs also request a fresh count. To protect existing audio, choose another take in **V-Tracks** (**3**) and check it before arming. Tracker never switches takes for you.
+
 ### Record a pass
 
 1. Check the physical audio connection, rate and master clock above. The MIDI interface carries commands and timing. Connect audio separately. For a channel check, load `CHECK.MID` with the factory kit. In **Individual** select **1 + 2** and **Hear pair**. Listen for one hit on the left followed by two on the right. Stop the preview, load the music and select the mode and destination.

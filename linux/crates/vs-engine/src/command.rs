@@ -19,7 +19,7 @@ pub enum Command {
         track: u8,
         status: TrackStatus,
     },
-    /// Read every track's status, to see what recording would overwrite.
+    /// Read every track's status and, while stopped, its selected V-Track.
     ReadTracks,
     /// Record on the armed tracks. `tracks` must be exactly those, bit 0 for
     /// track 1, so that nothing is overwritten that nobody agreed to.

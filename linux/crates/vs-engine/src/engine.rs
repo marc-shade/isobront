@@ -659,6 +659,11 @@ impl Engine {
             }
             Command::ReadTracks => {
                 self.tracks_wanted = true;
+                // A change made on the VS panel may otherwise wait for the
+                // background detail scan, even while a take is under review.
+                if self.state.at_rest() {
+                    self.ask(read_group(Param::Take));
+                }
                 self.ask(STATUS);
             }
             Command::Record { tracks } => {

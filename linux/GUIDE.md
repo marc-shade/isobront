@@ -33,7 +33,10 @@ says what to check, and it connects by itself when the recorder is back.
   HDMI is for monitoring. Connect RCA line or S/PDIF separately for audio.
 - Under **Send to VS-1680**, choose **Mono mix** for one unlinked track,
   **Stereo mix** for a pair, or **Individual** for one track per lane over
-  up to four passes. Confirm unused V-Tracks and read the
+  up to four passes. Stop and click **Read VS**. Amber destinations have
+  reported audio. **0 pieces** is the last count and **unread** means
+  the count is unknown. Choose unused takes in **V-Tracks** (**3**)
+  and verify them on the recorder. Read the
   [recording steps](../tracker/README.md#record-a-pass) before recording.
   After **Route & arm…** and **Cue mix** or **Cue pair**, use **Review…**
   or **R** to check each take. Track faders and pan remain available in

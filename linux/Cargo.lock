@@ -3426,6 +3426,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "hound",
  "serde_json",
  "vs-engine",
  "vs-link",

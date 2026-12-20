@@ -97,6 +97,24 @@ fn connected_transfer() {
     assert_eq!(fs::read_to_string(dir.join("alsa.conf")).unwrap(), alsa(&dir));
     let rx = dir.join("from-recorder");
     let tx = dir.join("to-recorder");
+    // Put real music on the first two V-Tracks. Later, the sparse song
+    // targets just the right side of this occupied pair.
+    let jungle = Song::from_midi(JUNGLE).unwrap().song;
+    let existing = dir.join("existing.wav");
+    let mut music = Render::new(&jungle, Kit::default(), 44100, Some(4), false).unwrap();
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 44100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = hound::WavWriter::create(&existing, spec).unwrap();
+    while let Some(parts) = music.next_parts() {
+        for sample in Bus::Mix.stereo(parts) {
+            wav.write_sample((sample * 32767.0).round() as i16).unwrap();
+        }
+    }
+    wav.finalize().unwrap();
     let mut model = Model(
         process::Command::new("python3")
             .arg("-B")
@@ -105,6 +123,8 @@ fn connected_transfer() {
             .arg(&rx)
             .arg("--rx")
             .arg(&tx)
+            .arg("--meter-wav")
+            .arg(&existing)
             .args(["--sync", "MTC"])
             .stdout(Stdio::piped())
             .spawn()
@@ -125,7 +145,6 @@ fn connected_transfer() {
             app,
         );
     w.run_steps(5);
-    let jungle = Song::from_midi(JUNGLE).unwrap().song;
     for change in [
         SongCommand::Bars { bars: 1 },
         SongCommand::Moves { on: false },
@@ -173,6 +192,12 @@ fn connected_transfer() {
         click(&mut w, "RCA line");
     }
     click(&mut w, "Read VS");
+    wait(&mut w, "occupied V-Tracks", |w, s| {
+        s.armed() == 0
+            && w.query_by_label_contains("T01 V01  1 piece").is_some()
+            && w.query_by_label_contains("T02 V01  1 piece").is_some()
+    });
+    eprintln!("PASS Tracker reported the existing recording on both sides before arming.");
     wait(&mut w, "read sync", |w, s| {
         s.setup(Setup::Sync) == Value::Reported(SyncGen::Mtc as u8)
             && w.query_by_label("Set MIDI clock…").is_some()
@@ -264,6 +289,12 @@ fn transfer_passes(w: &mut Window, client: &Client, dir: &Path, digital: bool, s
         wait(w, "route confirmation", |w, _| {
             w.query_by_label("Apply routing and arms").is_some_and(|b| !b.accesskit_node().is_disabled())
         });
+        if sparse && n == 0 {
+            wait(w, "occupied right side in routing review", |w, _| {
+                w.query_by_label_contains("only  >  T02 V01  1 piece").is_some()
+            });
+            assert!(w.query_by_label_contains("only  >  T01 V01").is_none());
+        }
         if n == 0 && !sparse {
             click(w, "Cancel");
             assert_eq!(w.state().desk.state().armed(), 0);
@@ -334,10 +365,23 @@ fn transfer_passes(w: &mut Window, client: &Client, dir: &Path, digital: bool, s
         if sparse {
             let track = [2, 7][n];
             assert!(w.query_by_label(&format!("Record on track {track}?")).is_some());
-            assert!(w.query_by_label_contains(&format!("T{track} V1")).is_some());
+            // The stereo source preloads T2 and feeds IN 1/2. The earlier
+            // stereo pass wrote T7 only on the analog model. Its IN 9/10
+            // have no WAV channels, so the digital model still reports 0.
+            let pieces = if n == 0 || !digital { "1 piece" } else { "0 pieces" };
+            wait(w, "piece count in single-track review", |w, _| {
+                w.query_by_label_contains(&format!("T{track} V1  {pieces}")).is_some()
+            });
+        } else if n == 1 {
+            wait(w, "unused stereo destinations", |w, _| {
+                w.query_by_label_contains("T7 V1  0 pieces").is_some()
+                    && w.query_by_label_contains("T8 V1  0 pieces").is_some()
+            });
         } else if n == 0 {
             assert!(w.query_by_label("Record on track 5?").is_some());
-            assert!(w.query_by_label_contains("T5 V3").is_some());
+            wait(w, "changed V-Track in record review", |w, _| {
+                w.query_by_label_contains("T5 V3  0 pieces").is_some()
+            });
         }
         assert_eq!(w.state().desk.state().record, Record::Off);
         click(w, "Start recording");

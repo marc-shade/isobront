@@ -5,7 +5,7 @@ use egui::{Button, ComboBox, Modal, RichText, Ui};
 use std::time::Duration;
 use vs_engine::{Command, PrintPlan, PrintSetup, State, Value};
 use vs_link::{Desk, RouteFiles};
-use vs_proto::{Param, Setup, Strip, SyncGen};
+use vs_proto::{AudioRead, Param, Setup, Strip, SyncGen, VTrack};
 use vs_tracker::{LANES, Result};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +25,50 @@ pub(super) struct Transfer {
     bank: u8,
     asking: Option<(PrintSetup, f64)>,
     clock: Option<(u64, u8)>,
+    inspected: Option<Selection>,
+}
+
+/// Invalidate the display's selection after a reconnect, recording or edit.
+/// The counts themselves live only in the recorder's audio readback.
+#[derive(PartialEq, Eq)]
+struct Selection {
+    epoch: u64,
+    recordings: u64,
+    moved: u64,
+    takes: [Option<VTrack>; 2],
+}
+
+pub(crate) fn selected(state: &State, plan: PrintPlan, mask: u16) -> [Option<VTrack>; 2] {
+    let mut takes = [None; 2];
+    for (side, track) in plan.tracks().enumerate() {
+        if mask & (1 << track) != 0
+            && let Value::Reported(take) = state.strip(Strip::Track(track))[Param::Take]
+        {
+            takes[side] = VTrack::new(track, take);
+        }
+    }
+    takes
+}
+
+pub(crate) fn inspect(takes: [Option<VTrack>; 2], cmd: &mut Vec<Command>) {
+    for take in takes.into_iter().flatten() {
+        cmd.push(Command::Audio(AudioRead::Events { take }));
+    }
+}
+
+/// A missing reply must never look like an empty take. Even a zero count
+/// refers only to the last reading, not permission to replace a V-Track.
+pub(crate) fn destination(ui: &mut Ui, state: &State, take: Option<VTrack>, text: String) {
+    let count = take.and_then(|take| state.audio.events.get(&take).copied());
+    let (pieces, colour) = match count {
+        None => ("unread".into(), theme::DIM),
+        Some(0) => ("0 pieces".into(), theme::TEXT),
+        Some(1) => ("1 piece".into(), theme::MUTE),
+        Some(n) => (format!("{n} pieces"), theme::MUTE),
+    };
+    ui.label(RichText::new(format!("{text}  {pieces}")).monospace().color(colour)).on_hover_text(
+        "Audio pieces last reported by the VS. Use Read VS to refresh. Choose unused takes in V-Tracks (3).",
+    );
 }
 
 pub(crate) fn sources(plan: PrintPlan) -> [&'static str; 2] {
@@ -92,7 +136,14 @@ impl Transfer {
         });
     }
 
-    pub(super) fn choose(&mut self, ui: &mut Ui, state: &State, digital: Option<bool>, enabled: bool) {
+    pub(super) fn choose(
+        &mut self,
+        ui: &mut Ui,
+        state: &State,
+        digital: Option<bool>,
+        enabled: bool,
+        cmd: &mut Vec<Command>,
+    ) {
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.layout, Layout::Mono, "Mono mix");
@@ -115,18 +166,37 @@ impl Transfer {
         });
         let plan = self.plan();
         let destinations = plan.destinations(&state.session.song);
-        for ((track, input), label) in plan.feeds(digital.unwrap_or(false)).zip(sources(plan)) {
+        let takes = selected(state, plan, destinations);
+        if state.link != vs_engine::Link::Online
+            || !state.at_rest()
+            || state.reading
+            || state.print.is_some()
+            || cmd.contains(&Command::ReadMixer)
+        {
+            self.inspected = None;
+        } else {
+            let selection = Selection {
+                epoch: state.epoch,
+                recordings: state.audio.recordings,
+                moved: state.audio.moved,
+                takes,
+            };
+            if self.inspected.as_ref() != Some(&selection) {
+                inspect(takes, cmd);
+                self.inspected = Some(selection);
+            }
+        }
+        for (((track, input), label), take) in
+            plan.feeds(digital.unwrap_or(false)).zip(sources(plan)).zip(takes)
+        {
             if destinations & (1 << track) == 0 {
                 ui.colored_label(theme::DIM, format!("{label}   No notes. Skip T{}.", track + 1));
                 continue;
             }
             let Strip::Input(index) = input else { unreachable!() };
             let source = if digital.is_some() { format!("IN {:02}", index + 1) } else { "     ".into() };
-            let take = match state.strip(Strip::Track(track))[Param::Take] {
-                Value::Reported(v @ 0..=15) => format!("V{:02}", v + 1),
-                _ => "V--".into(),
-            };
-            ui.monospace(format!("{label:<8}  {source}  >  T{:02} {take}", track + 1));
+            let number = take.map_or_else(|| "V--".into(), |t| format!("V{:02}", t.take() + 1));
+            destination(ui, state, take, format!("{label:<8}  {source}  >  T{:02} {number}", track + 1));
         }
         if self.layout == Layout::Mono {
             ui.colored_label(theme::DIM, "L + R averaged on left. Right is silent.");
@@ -192,6 +262,9 @@ impl Transfer {
         let now = ui.input(|i| i.time);
         let current = PrintSetup::read(state, self.plan(), digital) == Ok(setup);
         if current && now >= check_at {
+            if check_at == 0.0 {
+                inspect(selected(state, setup.plan, setup.destinations), cmd);
+            }
             cmd.push(Command::ReadTracks);
             self.asking = Some((setup, now + 1.0));
         }
@@ -206,7 +279,12 @@ impl Transfer {
                     continue;
                 }
                 let Strip::Input(index) = input else { unreachable!() };
-                ui.monospace(format!("{label:<8}  IN {:02} only  >  T{:02} V{:02}", index+1, track+1, setup.takes[side]+1));
+                destination(
+                    ui,
+                    state,
+                    VTrack::new(track, setup.takes[side]),
+                    format!("{label:<8}  IN {:02} only  >  T{:02} V{:02}", index+1, track+1, setup.takes[side]+1),
+                );
                 let remove: Vec<_> = setup.changes()
                     .filter(|(bus, _, on)| *bus == track && !on)
                     .map(|(_, s, _)| s.to_string().to_uppercase()).collect();

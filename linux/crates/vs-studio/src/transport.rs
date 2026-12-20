@@ -1,13 +1,13 @@
 //! The bar at the top: transport, position, song and connection.
 
-use crate::{adjust::keys_are_free, theme, widgets};
+use crate::{adjust::keys_are_free, theme, tracker::transfer, widgets};
 use egui::{
     Align, Align2, Color32, Event, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role,
     Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::time::Duration;
 use vs_engine::{Command, Link, Motion, Record, State};
-use vs_proto::Mmc;
+use vs_proto::{Mmc, VTrack};
 
 const BUTTONS: [(Mmc, &str, Key); 7] = [
     (Mmc::LocateZero, "Return to zero", Key::Z),
@@ -117,6 +117,11 @@ impl Transport {
         }
         let now = ui.input(|i| i.time);
         if now >= check_at {
+            if check_at == 0.0
+                && let Some(Ok(target)) = self.print
+            {
+                transfer::inspect(transfer::selected(state, target.plan, target.destinations), commands);
+            }
             commands.push(Command::ReadTracks);
             self.asking = Some(now + CHECK_EVERY);
         }
@@ -149,23 +154,25 @@ impl Transport {
                 Some(Ok(target)) => {
                     ui.add_space(8.0);
                     let plan = target.plan;
-                    ui.colored_label(
-                        theme::LCD,
-                        crate::tracker::transfer::heading(plan, target.destinations),
-                    );
+                    ui.colored_label(theme::LCD, transfer::heading(plan, target.destinations));
                     for (side, ((track, input), label)) in
-                        plan.feeds(target.digital).zip(crate::tracker::transfer::sources(plan)).enumerate()
+                        plan.feeds(target.digital).zip(transfer::sources(plan)).enumerate()
                     {
                         if target.destinations & (1 << track) == 0 {
                             continue;
                         }
                         let vs_proto::Strip::Input(n) = input else { unreachable!() };
-                        ui.monospace(format!(
-                            "{label:<8}  IN {:02}  >  T{} V{}",
-                            n + 1,
-                            track + 1,
-                            target.takes[side] + 1
-                        ));
+                        transfer::destination(
+                            ui,
+                            state,
+                            VTrack::new(track, target.takes[side]),
+                            format!(
+                                "{label:<8}  IN {:02}  >  T{} V{}",
+                                n + 1,
+                                track + 1,
+                                target.takes[side] + 1
+                            ),
+                        );
                     }
                     ui.label(format!(
                         "{}   {} Hz",
