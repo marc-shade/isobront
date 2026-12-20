@@ -2,6 +2,7 @@
 mod deck;
 mod grid;
 mod outputs;
+pub(crate) mod transfer;
 
 use self::deck::Deck;
 use crate::{adjust::presses, theme};
@@ -237,6 +238,8 @@ impl Editor {
 
 #[derive(Default)]
 pub struct Tracker {
+    pub(super) connect: bool,
+    pub(super) connecting: bool,
     edit: Editor,
     deck: Deck,
     kit: Option<Kit>,
@@ -280,6 +283,29 @@ impl Tracker {
             Some(LocalAction::Stop) => self.deck.stop_preview(),
             None => {}
         }
+    }
+
+    pub(super) fn audio_active(&self) -> bool {
+        self.deck.busy()
+    }
+
+    pub(super) fn take_review(&mut self) -> bool {
+        std::mem::take(&mut self.deck.review)
+    }
+
+    pub(super) fn status(&self, ui: &mut Ui, state: &State) -> bool {
+        let show = ui.button("Tracker (8)").clicked();
+        self.deck.status(ui, state);
+        show
+    }
+
+    pub(super) fn connection_result(&mut self, result: Result<()>) {
+        self.connecting = false;
+        if result.is_ok() {
+            self.deck.offline = false;
+        }
+        self.deck
+            .tell(result.map(|()| "MIDI control enabled. Choose RCA line or S/PDIF to send tracks.".into()));
     }
 
     pub(super) fn monitoring_hdmi(&self) -> bool {
@@ -432,6 +458,17 @@ impl Tracker {
                 let result = self.export(session);
                 self.deck.tell(result);
                 ui.ctx().request_repaint();
+            }
+            if self.deck.offline {
+                let label = if self.connecting { "Connecting…" } else { "Connect VS-1680" };
+                if ui
+                    .add_enabled(can_edit && !self.connecting, Button::new(label))
+                    .on_hover_text("Keep this song and kit. Start MIDI control in this window.")
+                    .clicked()
+                {
+                    self.connect = true;
+                    ui.ctx().request_repaint();
+                }
             }
             let name = session.name.as_deref().unwrap_or("Untitled");
             let dirty = if session.unsaved { " *" } else { "" };

@@ -82,6 +82,19 @@ impl Console {
         self.page = Page::Tracker;
     }
 
+    pub fn request_connection(&mut self) -> bool {
+        if self.offline && std::mem::take(&mut self.tracker.connect) && !self.tracker.audio_active() {
+            self.tracker.connecting = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn connection_result(&mut self, result: Result<(), String>) {
+        self.offline = result.is_err();
+        self.tracker.connection_result(result);
+    }
+
     /// A fader held while the recorder went away or opened another song must
     /// not carry its old value over.
     fn let_go(&mut self, ui: &Ui, state: &State) {
@@ -299,7 +312,7 @@ impl Console {
         let free = self.keys(ui);
         self.transport.print = self.tracker.policy(&state, desk).or_else(|| {
             (self.page == Page::Tracker)
-                .then(|| Err("Cue the intended pair before recording from Tracker.".into()))
+                .then(|| Err("Cue the intended transfer before recording from Tracker.".into()))
         });
         let mut open = self.shows_detail(ui);
         let before = open;
@@ -308,6 +321,7 @@ impl Console {
             if self.offline {
                 self.tracker.local_transport(ui, &state, self.page == Page::Arrange);
             } else {
+                self.transport.review_tracker = self.tracker.take_review();
                 self.transport.monitor_only = self.page == Page::Tracker && self.tracker.monitoring_hdmi();
                 commands.extend(self.transport.ui(ui, &state, &mut open));
             }
@@ -332,6 +346,18 @@ impl Console {
                 };
             });
         });
+        if !self.offline && self.page != Page::Tracker && self.tracker.audio_active() {
+            Panel::bottom("tracker-status").exact_size(34.0).frame(frame(Margin::symmetric(10, 4))).show(
+                ui,
+                |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if self.tracker.status(ui, &state) {
+                            self.page = Page::Tracker;
+                        }
+                    });
+                },
+            );
+        }
         if open {
             Panel::bottom("strip").exact_size(detail::HEIGHT).frame(frame(Margin::symmetric(10, 4))).show(
                 ui,
@@ -379,7 +405,7 @@ impl Console {
             }
         }
         if let Some(target) = self.transport.confirmed_print.take() {
-            match desk.record_stereo(target) {
+            match desk.record_tracker(target) {
                 Ok(number) => self.tracker.recorded(number),
                 Err(error) => self.complain(ui, error.to_string()),
             }

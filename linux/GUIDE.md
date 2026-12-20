@@ -27,10 +27,18 @@ says what to check, and it connects by itself when the recorder is back.
   on every page. Use **Play mix** in Tracker to play from the beginning.
   In Arrange, click a bar on the ruler and choose **Play Song** to start
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
-- In a connected [Tracker](../tracker/README.md) session, **Play mix** plays
-  locally and the top transport controls the VS-1680. HDMI is for monitoring.
-  **R** requires S/PDIF or RCA line, a cued stereo pair and a review of the armed V-Tracks.
-  Use MIDI clock for a stereo pass. Use **S** to interrupt recording.
+- Use **Tracker with VS-1680** or press **8** in the connected window.
+  To take the offline editor online, stop preview and click **Connect VS-1680**.
+  **Play mix** plays locally. The top transport controls the VS-1680.
+  HDMI is for monitoring. Connect RCA line or S/PDIF separately for audio.
+- Under **Send to VS-1680**, choose **Mono mix** for one unlinked track,
+  **Stereo mix** for a pair, or **Individual** for one track per lane over
+  up to four passes. Confirm unused V-Tracks and read the
+  [recording steps](../tracker/README.md#record-a-pass) before recording.
+  After **Route & arm…** and **Cue mix** or **Cue pair**, use **Review…**
+  or **R** to check each take. Track faders and pan remain available in
+  Mixer. Use **S** to interrupt a pass. **Next pair + zero** prepares the
+  next occupied pair and leaves recording stopped.
 - While the recorder plays, the time at the top is dim: the VS-1680 does not
   say where it is then, so the computer counts on from where it started. When
   it stands, the time is the recorder's own again. For the recorder's own time
@@ -197,7 +205,7 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 ## Gaps / not covered
 
-- Physical stereo passes on the Mac Pro and VS-1680 still need a bench check.
+- Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
 
 - This guide was written from the program's tests and its README. Nobody has
   worked through it step by step at the recorder.

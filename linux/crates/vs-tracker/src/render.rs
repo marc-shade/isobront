@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::OnceLock,
 };
-use vs_engine::{Song, TICKS_PER_BAR, TICKS_PER_BEAT};
+use vs_engine::{PrintPlan, Song, TICKS_PER_BAR, TICKS_PER_BEAT};
 
 pub fn tick_frame(tick: u32, bpm: u16, rate: u32) -> u64 {
     let denom = u64::from(bpm) * u64::from(TICKS_PER_BEAT);
@@ -22,20 +22,37 @@ pub fn tick_frame(tick: u32, bpm: u16, rate: u32) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
     Mix,
+    /// Fold the actual stereo master down to the left input. The unused
+    /// right output stays silent, including during the release tail.
+    Mono,
     Pair(u8),
     Solo(u8),
+}
+
+impl From<PrintPlan> for Bus {
+    fn from(plan: PrintPlan) -> Self {
+        match plan {
+            PrintPlan::Mono { .. } => Self::Mono,
+            PrintPlan::Stereo { .. } => Self::Mix,
+            PrintPlan::Individual { pair, .. } => Self::Pair(pair),
+        }
+    }
 }
 
 impl Bus {
     pub fn valid(self) -> bool {
         match self {
-            Self::Mix => true,
+            Self::Mix | Self::Mono => true,
             Self::Pair(p) => p < 4,
             Self::Solo(s) => s < 8,
         }
     }
     pub fn stereo(self, parts: [f32; 8]) -> [f32; 2] {
         match self {
+            Self::Mono => {
+                let [left, right] = Self::Mix.stereo(parts);
+                [(left + right) * 0.5, 0.0]
+            }
             Self::Mix => {
                 let mut lr = [0.0; 2];
                 for (lane, &x) in parts.iter().enumerate() {
@@ -321,7 +338,7 @@ impl Render {
             status & 0xf0 == 0x90
                 && v > 0
                 && match bus {
-                    Bus::Mix => true,
+                    Bus::Mix | Bus::Mono => true,
                     Bus::Pair(p) => lane / 2 == p,
                     Bus::Solo(i) => lane == i,
                 }

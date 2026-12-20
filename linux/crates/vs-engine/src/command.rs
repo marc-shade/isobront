@@ -249,7 +249,7 @@ impl fmt::Display for Refusal {
             Self::Editing => "An edit is being made. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",
             Self::PrintChanged => {
-                "The stereo pass changed. Check the song, tracks and inputs, then cue again."
+                "The Tracker pass changed. Check the song, tracks and inputs, then cue again."
             }
             Self::TracksUnchecked => {
                 "Nothing was recorded: the armed tracks were not read just now, or are not the ones you \

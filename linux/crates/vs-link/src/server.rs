@@ -68,6 +68,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
         }
         let response = match serde_json::from_slice(&line) {
             Err(e) => Response::Error(format!("Not a request: {e}")),
+            Ok(Request::Ask { ask: Question::ShowTracker }) => Response::Tracker(shared.show_tracker()),
             Ok(Request::Ask { ask: Question::Watch }) => return watch(&mut stream, shared),
             Ok(Request::Ask { ask: Question::State }) => Response::State(Box::new((*shared.state()).clone())),
             Ok(Request::Command(command)) => match shared.command(command) {

@@ -473,14 +473,46 @@ impl Engine {
         Ok(self.state.commands)
     }
 
-    /// Start a locally cued stereo print after the user confirmed the exact
+    /// Apply only reviewed input switches and track status changes. The link
+    /// holds the engine lock from revalidation through queuing the last write.
+    /// Nothing here starts transport. Record requires a separate read-back.
+    pub fn prepare_print(&mut self, setup: crate::PrintSetup, now: Duration) -> Result<u64, Refusal> {
+        self.now = now;
+        if self.editing() || self.step.is_some() || self.restore.is_some() {
+            return Err(Refusal::Busy);
+        }
+        self.check_tracks();
+        if !self.state.tracks_checked {
+            return Err(Refusal::TracksUnchecked);
+        }
+        if crate::PrintSetup::read(&self.state, setup.plan, setup.digital) != Ok(setup) {
+            return Err(Refusal::PrintChanged);
+        }
+        let intended = setup.destinations;
+        for track in 0..16 {
+            let bit = 1 << track;
+            if (intended ^ setup.armed) & bit != 0 {
+                let status = if intended & bit != 0 { TrackStatus::Arm } else { TrackStatus::Play };
+                self.set(Strip::Track(track), Param::Status, status.to_register())?;
+            }
+        }
+        for (track, strip, on) in setup.changes() {
+            self.set(strip, Param::Route(track), u8::from(on))?;
+        }
+        self.state.commands += 1;
+        self.check_tracks();
+        self.state.notice = "Requested Tracker routing and arms. Waiting for VS read-back.".into();
+        Ok(self.state.commands)
+    }
+
+    /// Start a locally cued Tracker print after the user confirmed the exact
     /// destinations. There is deliberately no network or socket command.
-    pub fn record_stereo(&mut self, target: crate::PrintTarget, now: Duration) -> Result<u64, Refusal> {
+    pub fn record_tracker(&mut self, target: crate::PrintTarget, now: Duration) -> Result<u64, Refusal> {
         self.now = now;
         if !target.matches(&self.state) {
             return Err(Refusal::PrintChanged);
         }
-        self.check_record(3 << (target.pair * 2))?;
+        self.check_record(target.destinations)?;
         if self.step.is_some() || self.restore.is_some() {
             return Err(Refusal::Busy);
         }
@@ -495,6 +527,13 @@ impl Engine {
             && !matches!(
                 command,
                 Command::Transport { action: Mmc::Stop | Mmc::PunchOut, .. }
+                    // The playback mixer and MIDImix can still adjust the monitor
+                    // mix. No input strips, arm changes, routes or take changes.
+                    | Command::Set {
+                        strip: Strip::Track(0..=15),
+                        param: Param::Level | Param::Pan | Param::Send(Bus::Fx(_), SendPart::Level),
+                        ..
+                    }
                     | Command::ReadTracks
                     | Command::ReadMixer
                     | Command::ReadSong
@@ -827,7 +866,7 @@ impl Engine {
             // A stationary position or unexpected shuttle is only an
             // inference. End the attempted recording explicitly too.
             self.transport(Mmc::Stop);
-            self.state.notice = "Unexpected transport during a stereo pass. Stop sent.".into();
+            self.state.notice = "Unexpected transport during a Tracker pass. Stop sent.".into();
         }
         // Some settings of the recorder send no Stop, and Play does not
         // always start it. The song that goes with it ends all the same.
@@ -1304,7 +1343,7 @@ impl Engine {
         {
             self.transport(Mmc::Stop);
             self.state.notice = if run.started.is_some() {
-                "End of stereo pass. Stop sent."
+                "End of Tracker pass. Stop sent."
             } else {
                 "No MIDI Start. Stop sent. Check the MIDI clock and return to zero."
             }

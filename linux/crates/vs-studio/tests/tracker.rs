@@ -14,7 +14,9 @@ use std::{
     thread::{sleep, spawn},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Link as Status, Playback, PrintTarget, Record, Song, SongCommand, State, Value};
+use vs_engine::{
+    Command, Link as Status, Playback, PrintPlan, PrintTarget, Record, Song, SongCommand, State, Value,
+};
 use vs_link::{Desk, Link, Options, RouteFiles, SongFiles, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
@@ -95,7 +97,7 @@ fn wait(link: &Link, what: &str, check: impl Fn(&State) -> bool) {
             s.setup(Setup::Sync),
             s.armed(),
             s.routes().is_some(),
-            PrintTarget::read(&s, 0, false, 44100)
+            PrintTarget::read(&s, PrintPlan::Individual { pair: 0, bank: 0 }, false, 44100)
         );
         sleep(Duration::from_millis(10));
     }
@@ -298,15 +300,25 @@ fn exercise(dir: &Path, digital: bool) {
         let input = if digital { 8 + track } else { track };
         link.send(Command::Set { strip: Strip::Input(input), param: Param::Route(track), value: 1 }).unwrap();
     }
-    wait(&link, "routes and arms", |s| PrintTarget::read(s, 0, digital, 44100).is_ok());
-    let target = PrintTarget::read(&link.state(), 0, digital, 44100).unwrap();
-    assert!(PrintTarget::read(&link.state(), 0, !digital, 44100).is_err());
-    assert!(PrintTarget::read(&link.state(), 1, digital, 44100).is_err());
-    assert!(PrintTarget::read(&link.state(), 0, digital, 48000).is_err());
+    wait(&link, "routes and arms", |s| {
+        PrintTarget::read(s, PrintPlan::Individual { pair: 0, bank: 0 }, digital, 44100).is_ok()
+    });
+    let target =
+        PrintTarget::read(&link.state(), PrintPlan::Individual { pair: 0, bank: 0 }, digital, 44100).unwrap();
+    assert!(
+        PrintTarget::read(&link.state(), PrintPlan::Individual { pair: 0, bank: 0 }, !digital, 44100)
+            .is_err()
+    );
+    assert!(
+        PrintTarget::read(&link.state(), PrintPlan::Individual { pair: 1, bank: 0 }, digital, 44100).is_err()
+    );
+    assert!(
+        PrintTarget::read(&link.state(), PrintPlan::Individual { pair: 0, bank: 0 }, digital, 48000).is_err()
+    );
     link.send(Command::Set { strip: Strip::Input(2), param: Param::Route(0), value: 1 }).unwrap();
     wait(&link, "additional source", |s| s.strip(Strip::Input(2))[Param::Route(0)] == Value::Reported(1));
     assert!(!target.matches(&link.state()));
-    assert!(link.record_stereo(target).is_err());
+    assert!(link.record_tracker(target).is_err());
     assert_eq!(link.state().record, Record::Off);
     link.send(Command::Set { strip: Strip::Input(2), param: Param::Route(0), value: 0 }).unwrap();
     wait(&link, "single source", |s| target.matches(s));
@@ -322,7 +334,7 @@ fn exercise(dir: &Path, digital: bool) {
         w.run_steps(6);
         assert!(w.query_by_label_contains("destination changed").is_some());
         assert!(w.query_by_label("Start recording").is_none());
-        assert!(link.record_stereo(target).is_err());
+        assert!(link.record_tracker(target).is_err());
         assert_eq!(link.state().record, Record::Off);
         press(&mut w, Key::Escape);
         press(&mut w, Key::R);
@@ -349,7 +361,9 @@ fn exercise(dir: &Path, digital: bool) {
     if digital {
         for (mode, fault) in [(1, "missing Start"), (2, "Continue"), (3, "repeated Start")] {
             link.send(Command::Transport { action: Mmc::LocateZero, confirmed: false }).unwrap();
-            wait(&link, "return to zero", |s| PrintTarget::read(s, 0, true, 44100).is_ok());
+            wait(&link, "return to zero", |s| {
+                PrintTarget::read(s, PrintPlan::Individual { pair: 0, bank: 0 }, true, 44100).is_ok()
+            });
             w.run_steps(5);
             click(&mut w, "Re-cue");
             sleep(Duration::from_millis(50));

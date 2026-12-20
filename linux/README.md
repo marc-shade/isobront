@@ -1,6 +1,6 @@
 # VS Studio for Linux
 
-Use `vs-studio --offline` to write music without opening the MIDI link. Choose **Jungle 172**, check **Stereo out → HDMI** for the display name and click **Play** or **Play mix**. **Space** toggles local playback. The [Tracker guide](../tracker/README.md) covers HDMI discovery, the Atari files, S/PDIF and analog outputs, the `vs-tracker` sampler and recording isolated pairs on the VS-1680.
+Use `vs-studio --offline` to write music without opening the MIDI link. Choose **Jungle 172**, check **Stereo out → HDMI** for the display name and click **Play** or **Play mix**. **Space** toggles local playback. The [Tracker guide](../tracker/README.md) covers HDMI discovery, the Atari files, S/PDIF and analog outputs, the `vs-tracker` sampler and recording a mono mix, a stereo mix or eight separate lanes on the VS-1680.
 
 Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
 with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
@@ -22,7 +22,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 
 | Control | Use |
 |---|---|
-| TRACKER, key `8` | Eight lanes, bar editing and stereo printing. The **Open Tracker offline** desktop action gives the top transport to the sampler. When connected, use **Play mix** to listen locally and the top transport to control the recorder. |
+| TRACKER, key `8` | Eight lanes, bar editing, mono or stereo mixdown and separate tracks. The **Open Tracker offline** desktop action gives the top transport to the sampler. When connected, use **Play mix** to listen locally and the top transport to control the recorder. |
 | Fader, pan | drag; Shift for fine; wheel or arrow keys for single steps; double-click for 0 dB or centre |
 | Number at the top of a strip, left and right arrow | select the strip for the panel below |
 | EQ / FX, key `E` | open or close that panel: phase, fader group, EQ, sends, inserts |
@@ -157,11 +157,16 @@ a beat. `song play` plays without the recorder, `transport play` plays both.
 `surface` needs the window too. Without a port it tells which tracks the
 MIDImix works and which of its controls have not taken over yet.
 
-Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
-object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
-`{"cmd":"set","strip":"t3","param":"level","value":100}`. A command is answered with
-its number; states whose `commands` is at least that number include it. Only your
-user can open the socket.
+Programs under the same user account can send one JSON object per line to
+`$XDG_RUNTIME_DIR/vs-studio/control.sock`. Use `{"ask":"state"}` for a snapshot
+or `{"ask":"watch"}` to follow changes. The request `{"ask":"show_tracker"}`
+brings up Tracker in the MIDI owner's window. The reply is `{"tracker":true}`
+when a window accepts the request. This leaves transport alone.
+
+A command such as `{"cmd":"set","strip":"t3","param":"level","value":100}`
+returns its number. States whose `commands` is at least that number include it.
+During a Tracker pass you can still adjust track levels, pan and FX send levels.
+The window that owns MIDI handles the synchronized recording confirmation.
 
 `vsctl status` waits up to 15 seconds for the recorder to answer and ends with
 code 1 when it does not. `vsctl status --now` prints at once what is known, and
@@ -176,6 +181,9 @@ added or that a song is too long for the Atari, goes to the error output.
 ## Without a recorder
 
 Run `vs-studio --offline` for the local Tracker with no MIDI connection.
+Stop playback and click **Connect VS-1680** to keep editing in the same window
+with live control. **Tracker with VS-1680** or `vs-studio --tracker` opens the
+connected Tracker, using the existing MIDI window when one is active.
 For the complete mixer against the virtual recorder, use two pipes.
 
     ../conformance/recorder_pipe.py --rx /tmp/vs-rx --tx /tmp/vs-tx &

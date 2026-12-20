@@ -9,7 +9,11 @@ Terminal=false
 Categories=AudioVideo;Audio;Mixer;Midi;
 Keywords=Roland;VS-1680;mixer;recorder;MIDI;tracker;sampler;
 StartupWMClass=vs-studio
-Actions=Tracker;
+Actions=ConnectedTracker;Tracker;
+
+[Desktop Action ConnectedTracker]
+Name=Tracker with VS-1680
+Exec=vs-studio --tracker
 
 [Desktop Action Tracker]
 Name=Open Tracker offline

@@ -31,8 +31,12 @@ pub trait Desk: Send + Sync {
     fn clock_origin(&self) -> Option<std::time::Instant> {
         None
     }
+    /// A route/arm confirmation is separate from the recording confirmation.
+    fn prepare_print(&self, _setup: vs_engine::PrintSetup) -> Result<u64, SendError> {
+        Err(SendError::Refused(vs_engine::Refusal::NotConnected))
+    }
     /// Only a local owner can couple a confirmed recording to the audio clock.
-    fn record_stereo(&self, _target: vs_engine::PrintTarget) -> Result<u64, SendError> {
+    fn record_tracker(&self, _target: vs_engine::PrintTarget) -> Result<u64, SendError> {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }
     fn state(&self) -> Arc<State>;
@@ -73,6 +77,8 @@ enum Question {
     State,
     /// The state now and after every change.
     Watch,
+    /// Show the existing owner's page. This never touches the transport.
+    ShowTracker,
 }
 
 /// One line of JSON from the socket.
@@ -81,6 +87,7 @@ enum Question {
 enum Response {
     /// The number of the accepted command.
     Ok(u64),
+    Tracker(bool),
     State(Box<State>),
     /// The song of the states that follow, which have only its size.
     Song(Arc<Song>),

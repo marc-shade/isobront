@@ -45,6 +45,22 @@ fn with_song(mut state: State, song: &Arc<Song>) -> State {
 }
 
 impl Client {
+    /// Ask the local MIDI owner to show Tracker, without enabling record
+    /// requests on the control socket or starting a second audio clock.
+    pub fn show_tracker(&self) -> Result<bool, LinkError> {
+        let mut commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        match ask(&mut commands, &Request::Ask { ask: Question::ShowTracker }) {
+            Ok(Response::Tracker(accepted)) => Ok(accepted),
+            Ok(Response::Error(why)) => Err(LinkError::Turned(why)),
+            Ok(other) => Err(LinkError::Turned(format!("Unexpected reply {other:?}"))),
+            Err(e) => {
+                let _ = commands.get_ref().shutdown(Shutdown::Both);
+                let _ = self.watcher.shutdown(Shutdown::Both);
+                Err(LinkError::Turned(e.to_string()))
+            }
+        }
+    }
+
     /// `None` when no program is connected to the recorder.
     pub fn connect(
         dir: Option<&Path>,

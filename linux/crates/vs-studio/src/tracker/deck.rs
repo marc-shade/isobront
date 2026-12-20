@@ -1,14 +1,17 @@
 //! The stereo output remains open across the MIDI Start edge. Only the
 //! normal VS Studio confirmation dialog can turn a cue into a recording.
-use super::outputs::Outputs;
+use super::{
+    outputs::Outputs,
+    transfer::{Transfer, heading},
+};
 use crate::theme;
 use egui::{Button, RichText, Ui};
 use std::time::Duration;
 use vs_engine::{
-    Command, PRINT_LEAD, PrintTarget, Session, SongCommand, State, TICKS_PER_BAR, TICKS_PER_BEAT,
+    Command, PRINT_LEAD, PrintPlan, PrintTarget, Session, SongCommand, State, TICKS_PER_BAR, TICKS_PER_BEAT,
 };
 use vs_link::Desk;
-use vs_proto::Mmc;
+use vs_proto::{Mmc, Setup};
 use vs_tracker::{Bus, Kit, LANES, Playback, Progress, Render, Result, Stage, Step, tick_frame};
 
 struct Stream {
@@ -20,6 +23,7 @@ struct Stream {
     single: bool,
     started: bool,
     number: Option<u64>,
+    completed: Option<PrintPlan>,
     frames: u64,
 }
 
@@ -36,7 +40,9 @@ impl Stream {
 pub(super) struct Deck {
     pub(super) offline: bool,
     pub(super) outputs: Outputs,
-    pair: u8,
+    transfer: Transfer,
+    read_epoch: Option<u64>,
+    pub(super) review: bool,
     stream: Option<Stream>,
     pub(super) message: String,
     pub(super) error: bool,
@@ -120,7 +126,7 @@ impl Deck {
         if desk.clock_origin().is_none() {
             return Err("Use the VS Studio window that owns the MIDI connection.".into());
         }
-        PrintTarget::read(state, self.pair, self.outputs.digital(), self.outputs.rate())
+        PrintTarget::read(state, self.transfer.plan(), self.outputs.digital(), self.outputs.rate())
             .map_err(str::to_owned)
     }
 
@@ -128,15 +134,15 @@ impl Deck {
         let stream = self.stream.as_ref()?;
         let active = stream.player.progress();
         Some(if !stream.cue {
-            Err("Stop local audio first. Cue a pair to record it.".into())
+            Err("Stop local audio first. Cue the intended transfer to record it.".into())
         } else if stream.revision != state.session.revision || stream.epoch != state.epoch {
             Err("The song or recorder changed. Release the output and cue again.".into())
         } else if stream.number.is_some() || active.stage != Stage::Ready {
-            Err("Wait for a fresh pair cue before recording.".into())
+            Err("Wait for a fresh cue before recording.".into())
         } else if active.stalled() {
             Err("Audio output stalled. Release it and cue again.".into())
-        } else if active.bus != Bus::Pair(self.pair) {
-            Err("The output pair changed. Release the output and cue again.".into())
+        } else if active.bus != Bus::from(self.transfer.plan()) {
+            Err("The Tracker output changed. Release the output and cue again.".into())
         } else {
             self.target(state, desk)
         })
@@ -145,10 +151,11 @@ impl Deck {
     pub(super) fn recorded(&mut self, number: u64) {
         if let Some(stream) = &mut self.stream {
             stream.number = Some(number);
+            stream.completed = None;
         }
     }
 
-    pub(super) fn stop_preview(&mut self) {
+    pub(super) fn stop_preview(&self) {
         if let Some(stream) = &self.stream
             && !stream.cue
         {
@@ -227,7 +234,8 @@ impl Deck {
         let Some(run) = running else {
             stream.number = None;
             let result = stream.player.hold();
-            if p.stage == Stage::Holding {
+            if p.stage == Stage::Holding && stream.started && p.elapsed == stream.frames {
+                stream.completed = Some(self.transfer.plan());
                 self.tell(result.map(|()| {
                     "Pass audio ended. Check the take before re-cueing or releasing the output.".into()
                 }));
@@ -283,6 +291,7 @@ impl Deck {
                 frames,
                 started: false,
                 number: None,
+                completed: None,
             });
             Ok(String::new())
         })();
@@ -296,7 +305,12 @@ impl Deck {
                 ("Play mix", None, Bus::Mix),
                 ("Loop bar", Some(bar), Bus::Mix),
                 ("Solo lane", Some(bar), Bus::Solo(lane as u8)),
-                ("Hear pair", None, Bus::Pair(self.pair)),
+                if self.offline {
+                    ("Hear pair", None, Bus::Pair(self.transfer.pair))
+                } else {
+                    let bus = Bus::from(self.transfer.plan());
+                    (if matches!(bus, Bus::Pair(_)) { "Hear pair" } else { "Hear output" }, None, bus)
+                },
             ] {
                 if ui.add_enabled(can_play, Button::new(label)).clicked() {
                     if bus == Bus::Mix && at.is_none() {
@@ -383,9 +397,27 @@ impl Deck {
         }
         self.meters(ui);
         ui.add_space(4.0);
-        let monitor = self.offline || self.outputs.hdmi();
-        let section = if monitor { "MONITOR PAIR" } else { "VS-1680    /    STEREO PASSES" };
-        ui.label(RichText::new(section).color(theme::LCD).strong());
+        let online = state.link == vs_engine::Link::Online;
+        if !self.offline && online && self.read_epoch != Some(state.epoch) && !state.record.is_on() {
+            self.read_epoch = Some(state.epoch);
+            if state.setup(Setup::Sync) == vs_engine::Value::Unknown {
+                cmd.push(Command::ReadSetup);
+            }
+        }
+        if self.offline {
+            ui.label(RichText::new("MONITOR PAIR").color(theme::LCD).strong());
+            ui.add_enabled_ui(!self.busy(), |ui| self.transfer.pairs(ui));
+            let i = self.transfer.pair as usize * 2;
+            ui.monospace(format!("L  {}    R  {}", LANES[i], LANES[i + 1]));
+            ui.colored_label(theme::DIM, "Hear pair plays these two lanes. Play mix plays all eight.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SEND TO VS-1680").color(theme::LCD).strong());
+            if ui.add_enabled(online && !state.record.is_on(), Button::new("Read VS")).clicked() {
+                cmd.extend([Command::ReadSetup, Command::ReadMixer, Command::ReadTracks]);
+            }
+        });
         let repeat = self.stream.as_ref().is_some_and(|s| {
             s.cue
                 && s.number.is_none()
@@ -394,58 +426,61 @@ impl Deck {
                 && s.player.progress().stage == Stage::Holding
         }) && state.print.is_none()
             && !state.record.is_on();
-        ui.add_enabled_ui(!self.busy() || repeat, |ui| {
-            ui.horizontal(|ui| {
-                for p in 0..4 {
-                    ui.selectable_value(&mut self.pair, p, format!("{} + {}", p * 2 + 1, p * 2 + 2));
-                }
-            });
-        });
-        let i = self.pair as usize * 2;
+        let digital = self.outputs.digital();
+        let monitor = self.outputs.hdmi();
+        self.transfer.choose(
+            ui,
+            state,
+            (!monitor).then_some(digital),
+            (!self.busy() || repeat) && !state.record.is_on(),
+        );
         if monitor {
-            ui.monospace(format!("L  {}    R  {}", LANES[i], LANES[i + 1]));
-            ui.colored_label(theme::DIM, if self.offline {
-                "Hear pair plays these two lanes. Play mix plays all eight."
-            } else {
-                "Play mix plays locally. Top Play controls the VS-1680. Choose S/PDIF or RCA line to record."
-            });
+            ui.colored_label(theme::DIM, "HDMI monitors the selection. Choose RCA line or S/PDIF to send audio to the VS. Top Play controls the recorder.");
             return;
         }
-        let source = if self.outputs.digital() { 9 } else { 1 };
-        for (side, tag) in ["L", "R"].iter().enumerate() {
-            ui.colored_label(
-                theme::TEXT,
-                RichText::new(format!(
-                    "{tag}   {:<6}   IN {:02}   >   T{:02}",
-                    LANES[i + side],
-                    source + side,
-                    i + side + 1
-                ))
-                .monospace(),
-            );
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    state.link == vs_engine::Link::Online && state.print.is_none(),
-                    Button::new("Read VS"),
-                )
-                .clicked()
-            {
-                cmd.extend([Command::ReadSetup, Command::ReadMixer, Command::ReadTracks]);
+        let plan = self.transfer.plan();
+        let individual = matches!(plan, PrintPlan::Individual { .. });
+        let ready = self.policy(state, desk).is_some_and(|target| target.is_ok());
+        ui.horizontal_wrapped(|ui| {
+            if online && desk.clock_origin().is_some() {
+                self.transfer.clock_control(ui, state, cmd);
             }
+            let selected = self.outputs.prompt().is_none();
+            ui.add_enabled_ui(selected && self.preview().is_none(), |ui| self.transfer.setup_button(ui, state, desk, digital));
             if let Some(stream) = &mut self.stream {
+                if repeat && stream.completed == Some(plan)
+                    && individual && state.at_rest()
+                    && let Some(next) = self.transfer.next_pair(state)
+                    && ui.button("Next pair + zero")
+                        .on_hover_text("Cue the next lanes and return the VS to zero. Review the new routing and arms before recording.")
+                        .clicked() {
+                    match stream.player.recue(Bus::Pair(next)) {
+                        Ok(()) => {
+                            stream.started = false;
+                            stream.completed = None;
+                            self.transfer.pair = next;
+                            cmd.push(Command::Transport { action: Mmc::LocateZero, confirmed: false });
+                            self.error = false;
+                            self.message = "Next pair requested. Check the takes, then use Route & arm.".into();
+                        }
+                        Err(why) => {
+                            self.error = true;
+                            self.message = why;
+                        }
+                    }
+                }
                 if repeat
                     && ui
                         .button("Re-cue")
-                        .on_hover_text("Reset the song and cue this pair without dropping digital lock.")
+                        .on_hover_text("Reset the song for this source without dropping digital lock.")
                         .clicked()
                 {
                     stream.started = false;
-                    let result = stream.player.recue(self.pair);
+                    stream.completed = None;
+                    let result = stream.player.recue(plan.into());
                     self.error = result.is_err();
                     self.message = result
-                        .map(|()| "Pair cued. Check routes and arms before each pass.".into())
+                        .map(|()| "Cue requested. Check the track selection and input routes.".into())
                         .unwrap_or_else(|why| why);
                 }
                 if stream.cue
@@ -459,28 +494,71 @@ impl Deck {
                     stream.player.stop();
                 }
             } else if ui
-                .add_enabled(!state.record.is_on(), Button::new("Cue pair"))
-                .on_hover_text("Start silent stereo output. Does not arm or start recording.")
+                .add_enabled(
+                    selected && !state.record.is_on() && desk.clock_origin().is_some(),
+                    Button::new(if individual { "Cue pair" } else { "Cue mix" }),
+                )
+                .on_hover_text("Open a silent output. The VS stays stopped.")
                 .clicked()
             {
-                self.play(state, kit, None, Bus::Pair(self.pair), true);
+                self.play(state, kit, None, plan.into(), true);
+            }
+            if ready && ui.button("Review…").on_hover_text("Review the take before recording (R)").clicked()
+            {
+                self.review = true;
+                ui.ctx().request_repaint();
             }
         });
+        if let Some(result) = self.transfer.review_setup(ui, state, desk, digital, cmd) {
+            self.tell(result);
+        }
         let info = if state.print.is_some() {
             ("Check REC on the VS. Stop ends the pass early.", theme::MUTE)
         } else if self.stream.as_ref().is_some_and(|s| s.cue && s.player.progress().stage == Stage::Holding) {
-            ("Choose a pair and re-cue to keep the clock. Release after Stop.", theme::MUTE)
+            ("Choose the next output and re-cue, or release after Stop.", theme::MUTE)
+        } else if let Some(why) = self.outputs.prompt() {
+            (why, theme::MUTE)
         } else if let Err(why) = self.target(state, desk) {
             ui.colored_label(theme::DIM, why);
             return;
         } else if self.stream.is_none() {
-            ("Cue the pair to open the output.", theme::DIM)
-        } else if self.outputs.digital() {
-            ("Confirm Digital In Lock, then R to review and record.", theme::MUTE)
+            ("Cue the output for this pass.", theme::DIM)
+        } else if digital {
+            ("Confirm Digital In Lock, then R to review.", theme::MUTE)
+        } else if self.outputs.default_line() {
+            ("Check the desktop output feeds the VS line inputs, then R to review.", theme::MUTE)
         } else {
-            ("Check line levels, then R to review and record.", theme::MUTE)
+            ("Check line levels, then R to review.", theme::MUTE)
         };
         ui.colored_label(info.1, info.0);
+    }
+
+    pub(super) fn status(&self, ui: &mut Ui, state: &State) {
+        let Some(s) = &self.stream else { return };
+        let p = s.player.progress();
+        let desc = if s.cue {
+            let plan = self.transfer.plan();
+            heading(plan, plan.destinations(&state.session.song))
+        } else {
+            format!("Preview on {}", self.outputs.label())
+        };
+        ui.label(desc);
+        let stage = match p.stage {
+            Stage::Opening => "Opening",
+            Stage::Ready if s.number.is_some() => "Waiting for MIDI Start",
+            Stage::Ready => "Cued",
+            Stage::Lead => "Lead-in",
+            Stage::Playing if s.cue => "Sending to VS",
+            Stage::Playing => "Playing",
+            Stage::Holding => "Holding silence",
+            Stage::Finished => "Stopped",
+            Stage::Failed => "Output failed",
+        };
+        ui.colored_label(if s.cue { theme::MUTE } else { theme::PLAY }, stage);
+        ui.monospace(format!("{:.1} s", p.elapsed as f64 / f64::from(p.rate)));
+        if !s.cue && ui.button("Stop audio").clicked() {
+            self.stop_preview();
+        }
     }
 }
 

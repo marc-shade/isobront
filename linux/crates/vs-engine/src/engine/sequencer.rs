@@ -911,6 +911,24 @@ impl Engine {
         self.move_releases(|song| moves.into_iter().for_each(|(old, new)| _ = song.move_event(old, new)));
     }
 
+    /// Move the stopped offline editor into a newly opened link, preserving
+    /// the undo stack, saved revision and ruler without copying any ports.
+    pub fn import_editor(&mut self, editor: &mut Self) -> Result<(), Refusal> {
+        if editor.state.link != crate::Link::Lost
+            || self.state.record.is_on()
+            || editor.state.session.playback != Playback::Stopped
+        {
+            return Err(Refusal::NotStopped);
+        }
+        if self.state.session != Session::default() || self.state.print.is_some() {
+            return Err(Refusal::SongUnsaved);
+        }
+        self.state.session = mem::take(&mut editor.state.session);
+        self.seq = mem::take(&mut editor.seq);
+        self.state.commands += 1;
+        Ok(())
+    }
+
     /// For a fresh engine after the recorder was lost: the song stays.
     pub(super) fn keep_song(&mut self, fresh: &mut Self) {
         fresh.state.session = mem::take(&mut self.state.session);

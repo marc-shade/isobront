@@ -1,6 +1,6 @@
 # VS Studio Tracker
 
-Write a pattern on the Atari or Linux. The same MIDI file opens on both. Linux plays the samples, and the VS-1680 records two separate tracks per pass. The Mac Pro target runs Linux. Use optical S/PDIF first, with stereo analog line out as the other option.
+Write a pattern on the Atari or Linux. The same MIDI file opens on both. Linux plays the samples. Send a mono mix, a stereo mix or all eight lanes separately to the VS-1680. The Mac Pro target runs Linux. Use optical S/PDIF first, with stereo analog line out as the other option.
 
 ## Start without touching the recorder
 
@@ -32,7 +32,7 @@ In a connected session, **Play mix** still previews the local sampler and **Esc*
 - **Linux to Atari**. An export contains a `SONG1.MID`. Place a copy under an unused `SONGn.MID` name on the working disk and load the matching number in Session. Check for existing songs and backups first. Never overwrite the only copy of a song. The two scores on the distributed disk have their own names, `JUNGLE.MID` and `TRIPHOP.MID`.
 - **Remote GEM control**. The separate `VSCTRL.ST` build expects the control bridge on drive C. With the existing authorized connection, `sidecart/control.py` accepts `page tracker`, `key j` or `key h` and the corresponding prompt name `load-jungle` or `load-triphop`. Check the reported prompt before answering. Both the standard and control builds use the same song format. No cartridge firmware update is part of this build.
 
-The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks per quarter note, up to 128 bars and 4,096 channel events. One bar is one editable pattern with 16 rows. Rolls are separate MIDI strikes and releases. Each lane plays one voice at a time. For chords and irregular figures, use the note editor. Tracker protects complex cells. Notes on channels 9 through 16 remain in the song but block a stereo print or export until moved into the eight lanes.
+The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks per quarter note, up to 128 bars and 4,096 channel events. One bar is one editable pattern with 16 rows. Rolls are separate MIDI strikes and releases. Each lane plays one voice at a time. For chords and irregular figures, use the note editor. Tracker protects complex cells. Notes on channels 9 through 16 remain in the song but block recording or export until moved into the eight lanes.
 
 | Action | Atari and Linux |
 |---|---|
@@ -56,7 +56,7 @@ The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks
 
 Select a lane and drop a WAV on Tracker. Or drop a folder containing any of `01.wav` through `08.wav`. Missing slots in a folder use the built-in sounds. **Factory** restores all eight. The sampler accepts mono or stereo PCM at 8, 16, 24 or 32 bits, or 32-bit float. Use 8 to 192 kHz, 32 to 8,000,000 frames per file. Stereo sources are averaged to mono for separate recorder tracks. Silent or invalid files are rejected.
 
-Trim a break to its exact endpoints before loading `04.wav`. Use at least 512 frames. Keys 60 through 75 pick the 16 equal slices in order. Keys 76 through 91 reverse the corresponding slices. Slices play at their original rate. The gate controls how long each can ring. The preview mix pans and soft-limits the parts. Each printed side carries only its own lane.
+Trim a break to its exact endpoints before loading `04.wav`. Use at least 512 frames. Keys 60 through 75 pick the 16 equal slices in order. Keys 76 through 91 reverse the corresponding slices. Slices play at their original rate. The gate controls how long each can ring. The preview mix pans and soft-limits the parts. In Individual mode each side carries only its own lane.
 
 **Save** in Arrange stores the MIDI song. **Export WAV + MIDI** also preserves the loaded custom sounds as mono float WAVs in `kit/`. Reopen the MIDI and drop that kit folder to restore them. MIDI alone carries no samples. With the factory kit, use **Factory** to reproduce the built-in sounds.
 
@@ -64,23 +64,38 @@ Linux stores songs and exports under `~/.local/share/vs-studio/songs` and `~/.lo
 
 ## Prepare the VS-1680
 
-Use a new test song or backed-up empty V-Tracks. Recording replaces audio from the current position. Verify the song title, input levels, available disk space and the two destination V-Tracks on the recorder before every pass. VS Studio cannot determine that the selected audio can safely be replaced.
+Use a new test song or backed-up empty V-Tracks. Recording replaces audio from the current position. Verify the song title, input levels, available disk space and every destination V-Track on the recorder before every pass. VS Studio cannot determine that the selected audio can safely be replaced.
 
 - **Song**. Choose the same rate on both devices. The supported choices are 44.1, 48 and 32 kHz. For eight playback tracks, the recorder's MAS mode fits tracks 1 through 8. See [Roland Owner's Manual, page 58](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=58).
-- **S/PDIF**. Select the actual IEC958 or S/PDIF PCM on Linux. For an optical output use DIGITAL IN 2 and `MasterClk DIGIN2`. For coaxial use DIGITAL IN 1 and `DIGIN1`. Keep only the intended digital source selected. **Cue pair** opens a silent stereo stream. Wait for **Digital In Lock** on the Roland. If it reports Unlock, stop and check the clock, rate and source. See [Roland, pages 74 and 75](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=74).
+- **S/PDIF**. Select the actual IEC958 or S/PDIF PCM on Linux. For an optical output use DIGITAL IN 2 and `MasterClk DIGIN2`. For coaxial use DIGITAL IN 1 and `DIGIN1`. Keep only the intended digital source selected. **Cue mix** or **Cue pair** opens a silent stereo stream. Wait for **Digital In Lock** on the Roland. If it reports Unlock, stop and check the clock, rate and source. See [Roland, pages 74 and 75](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=74).
 - **Analog stereo phono**. Here phono means left and right RCA connectors carrying line level. Use the compatible line output, suitable line cables or adapters and two line inputs on the VS. The app expects inputs 1 and 2 and `MasterClk INT`. Avoid a turntable phono preamp. Set gain on both sides using the recorder's meters. The Tracker meters show the source signal before the analog path.
 - **MIDI**. Use a two-way MIDI interface to the Roland for transport and feedback. Set MMC Slave, MIDI OUT/THRU to Out, SysEx transmit and receive on, and Sync Generator to MIDIClk. Match the Roland tempo map to the song for a useful beat display. The sampler uses MIDI Start for the start time and the audio device clock for the music. See [Roland, page 133](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=133).
 
 The two digital input channels appear as IN 09 and IN 10 in VS Studio and DIGITAL on the recorder. When using EZ Routing, stereo-link the intended recording pair on the Roland for DIGITAL. Assign it to just that pair. Check that the readback shows left only on the odd bus and right only on the even bus. Keep unintended sends, effects returns and processing out of the recording. If the hardware reports a different route, stop and inspect it. See [Roland User's Guide, page 69](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=69) and [EZ Routing, page 110](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=110).
 
-## Print four stereo passes
+## Send a mix or separate lanes to the VS-1680
 
-1. In the VS Studio window that owns the MIDI connection, press **8**. To start a connected session use `vs-studio --port "UM-ONE" --tracker` if that is the intended interface. A window sharing another session's socket cannot start a synchronized print. Turn **Moves** and **Capture** off in Arrange.
-2. Test the path with the supplied `CHECK.MID`, a factory kit and **Hear pair**. Expect one hit on the left followed by two on the right, repeated four times. Check channel isolation on the recorder. Stop preview, load the music and confirm the song rate.
-3. Select pair **1 + 2**. Use **V-Tracks** (**3**) to choose unused takes. Set **Routing** (**2**) for those two inputs only. In **Mixer** (**1**), arm just those two tracks. Return to zero with **Z**, wait for Stop and select **Read VS**. Resolve the specific message in Tracker before recording.
-4. **Cue pair** holds silence. Confirm the clock lock or analog levels. Press **R** to review the exact destination, then **Start recording** only when ready. Check the physical REC indicator. After MIDI Start the player allows two seconds before the music. Stop is sent after the tail and one extra second. **S** sends an early Stop. A missing Start times out in three seconds. Continue or a second Start aborts the pass.
-5. Confirm Stop on the VS. With the carrier still open, unarm the previous pair and check the take. Repeat from zero with **3 + 4**, **5 + 6**, then **7 + 8**, setting the new routes and arms each time. Choose the next pair and **Re-cue** without closing the digital output. Keep the song, kit, rate and master clock unchanged.
-6. Check the first and last transients of the passes against the reference mix. A common sample clock helps with drift, but MIDI and host latency can still shift starts. Verify the alignment before committing a mix. Return the VS to its internal clock if it no longer needs the external source. Use **Release output** after Stop and save the VS song on the recorder.
+Open **Tracker with VS-1680** from the desktop or run `vs-studio --tracker`. If VS Studio already owns MIDI this opens Tracker in that window. **8** does the same from any page. In an offline window, stop the preview and click **Connect VS-1680** to keep the song, edits, undo history and kit in the same window. If another window already has the connection, the offline editor keeps its song. Save it in Arrange (**6**) and open it in the connected window. Export and reload the kit too if you changed samples. A control socket can operate the mixer, but synchronized recording requires the window that owns MIDI and the local audio clock.
+
+Choose the output under **Stereo out** and a mode under **Send to VS-1680**. HDMI lets you hear the selection without a recording. Use **RCA line** or **S/PDIF** to send audio to the recorder. **Play mix** always previews the stereo master. **Hear output** or **Hear pair** previews the selected transfer.
+
+| Mode | Audio | VS destination |
+|---|---|---|
+| **Mono mix** | Average of the finished left and right mix on the left output. The right output is silent. | One unlinked track, T1 through T16. |
+| **Stereo mix** | Left and right master in a single pass. | Choose T1+2, T3+4 and so on through T15+16. |
+| **Individual** | Each lane stays separate. A two-channel connection carries up to two lanes per pass. | Choose T1 to T8 or T9 to T16. Lanes 1 and 2 go to the first two tracks of the bank, 3 and 4 to the next two, and so on. |
+
+In **Individual**, select the first pair that contains notes. Empty lanes are skipped. A right-only lane stays on the right input and records on the even track. Its partner stays unarmed. **Next pair + zero** skips empty pairs. On the VS, turn Link off for a single destination and for independent control of paired faders. With linked destinations, verify left/right separation and input panning. MAS songs can use only tracks 1 to 8. See the [Roland guide on recording modes](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=52), [input panning](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=57) and [Stereo Link](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=77).
+
+### Record a pass
+
+1. Check the physical audio connection, rate and master clock above. The MIDI interface carries commands and timing. Connect audio separately. For a channel check, load `CHECK.MID` with the factory kit. In **Individual** select **1 + 2** and **Hear pair**. Listen for one hit on the left followed by two on the right. Stop the preview, load the music and select the mode and destination.
+2. In Arrange (**6**) turn off **Moves** and **Capture**. In **V-Tracks** (**3**) choose empty or backed-up takes. Confirm the VS song and takes on the recorder. Return to zero with **Z**, wait for Stop and click **Read VS** in Tracker (**8**). If needed, **Set MIDI clock…** asks before changing the sync generator. This is separate from the audio master clock.
+3. **Route & arm…** shows exactly which inputs will feed the selected busses, which feeds will be removed and which other armed tracks will return to Play. **Apply routing and arms** saves the previous routing under **Before restore** in Routing (**2**) when it changes. The recorder stays stopped and the takes stay selected. If the setup already matches, continue to cue. You can also route and arm manually in Routing and Mixer.
+4. Choose **Cue mix** or **Cue pair**. The output opens with silence. Check analog levels or digital lock on the VS. Resolve any message in Tracker. **Review…** or **R** checks the arms and shows the exact track and V-Track for each input. Only click **Start recording** if those takes may be replaced. Check the physical REC indicator.
+5. After MIDI Start, the music begins with two seconds of lead-in. Switch to **Mixer** (**1**) and adjust track levels, pan or effects send levels while the pass runs. A second controller can also adjust those controls. Input changes, new routes, takes, arms and song edits are blocked during a pass. Click **Tracker (8)** to return. **S** stops early. A missing Start times out after three seconds. Continue or another Start interrupts the pass.
+6. The app requests Stop after the tails and an extra second. Confirm Stop and check the take. For individual lanes, **Next pair + zero** keeps the output open, cues the next occupied pair and returns the VS to zero. Repeat the routing and recording confirmations. For a retake use **Re-cue** and **Z**. Neither action starts recording.
+7. Verify the start and end of each take against the stereo mix. MIDI and host latency can shift starts. After the last Stop, disarm the tracks, restore any desired routing and sync settings, return to internal clock if appropriate, and use **Release output**. Save the song on the recorder. A routing backup contains routing switches only.
 
 If MIDI, audio, clock lock or the app fails, check the recorder immediately and use its physical Stop if necessary. A command sent over MIDI does not prove that the hardware recorded or stopped. Keep an interrupted take separate until checked.
 
@@ -128,16 +143,18 @@ python3 test_tracker_hatari.py --sidecart-control
 python3 test_tracker_audio.py
 python3 conformance/build.py --check
 z3 tracker/timing.smt2
+z3 tracker/destinations.smt2
 cd linux
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test -p vs-studio --bin vs-studio --locked offline_buttons_and_keys -- --nocapture
+cargo test -p vs-studio --bin vs-studio --locked connected_transfer -- --nocapture
 cargo test -p vs-tracker --test stall --locked -- --nocapture
 cargo test -p vs-tracker --test live --locked -- --ignored --nocapture
 ```
 
-To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the absolute path of `SONG2.MID` in the Hatari test's evidence directory. Then run `cargo test -p vs-studio --test tracker --locked -- --nocapture` from `linux`. The integration test compares the saved bytes and drops the Atari file back onto the grid. The existing project command `proofgate check` in the source root also checks the mixer and recording rules against their Lean models. The three Z3 checks negate the timestamp range, nearest-frame error bound and pair mapping. Each should return `unsat`.
+To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the absolute path of `SONG2.MID` in the Hatari test's evidence directory. Then run `cargo test -p vs-studio --test tracker --locked -- --nocapture` from `linux`. The integration test compares the saved bytes and drops the Atari file back onto the grid. The existing project command `proofgate check` in the source root also checks the mixer and recording rules against their Lean models. The Z3 checks cover timing, lane mapping, bank coverage and separation. Each file should return `unsat` three times. The connected UI test compares ALSA output with the renderer while operating the mixer and a second control client. It also replays the captured PCM and readbacks through the virtual VS-1680 to check its 16-bit V-Track contents.
 
 ## Gaps / not covered
 

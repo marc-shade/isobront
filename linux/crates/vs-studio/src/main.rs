@@ -1,6 +1,8 @@
 //! VS Studio for Linux.
 
 #[cfg(test)]
+mod connected_test;
+#[cfg(test)]
 mod offline_test;
 
 use clap::Parser;
@@ -22,7 +24,7 @@ const RETRY: Duration = Duration::from_secs(1);
 #[derive(Parser)]
 #[command(version, about = "Mixer and transport for the Roland VS-1680")]
 struct Args {
-    /// Open the eight-lane tracker.
+    /// Show Tracker on the active VS Studio connection or open it in a new window.
     #[arg(long)]
     tracker: bool,
     /// Edit and play tracker audio without opening MIDI ports or the control socket.
@@ -84,88 +86,140 @@ impl Failed {
     }
 }
 
-type Connection = (Box<dyn Desk>, bool);
+enum Connection {
+    Offline(Box<Offline>),
+    Owner(Link),
+    Shared(Box<dyn Desk>),
+}
+
+impl std::ops::Deref for Connection {
+    type Target = dyn Desk;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Offline(offline) => &**offline,
+            Self::Owner(link) => link,
+            Self::Shared(desk) => &**desk,
+        }
+    }
+}
 
 struct App {
     console: Console,
-    desk: Box<dyn Desk>,
-    /// Our own link looks for the recorder by itself. Anything else is replaced
-    /// when it ends.
-    own: bool,
+    desk: Connection,
     target: Target,
-    /// A connection being made. The other program can be slow to answer, and
-    /// the window must not wait for it.
-    next: Option<Receiver<Connection>>,
+    next: Option<Receiver<Result<Connection, LinkError>>>,
 }
 
 impl App {
     fn new(ctx: &egui::Context, target: Target, offline: bool, tracker: bool) -> Self {
-        let next = (!offline).then(|| reconnect(ctx, &target, Duration::ZERO));
-        let desk: Box<dyn Desk> = if offline {
+        let next = (!offline).then(|| reconnect(ctx, &target, Duration::ZERO, true));
+        let desk = if offline {
             let mut engine = Engine::new(0x10);
             engine.lost("Offline. Choose a song and output in Tracker (8).");
-            Box::new(Offline { engine: Mutex::new(engine), since: Instant::now(), ctx: ctx.clone() })
+            Connection::Offline(Box::new(Offline {
+                engine: Mutex::new(engine),
+                since: Instant::now(),
+                ctx: ctx.clone(),
+            }))
         } else {
-            Failed::new("Connecting.")
+            Connection::Shared(Failed::new("Connecting."))
         };
         let mut console = if offline { Console::offline_tracker() } else { Console::default() };
         if tracker && !offline {
             console.show_tracker();
         }
         console.wake(ctx);
-        Self { console, desk, own: offline, target, next }
+        Self { console, desk, target, next }
+    }
+
+    fn update_connection(&mut self, ctx: &egui::Context) {
+        if self.next.is_none() && self.console.request_connection() {
+            // A shared connection already has a song. Never replace it with
+            // the offline song or discard an editor when the lock is busy.
+            self.next = Some(reconnect(ctx, &self.target, Duration::ZERO, false));
+        }
+        if let Some(pending) = &self.next {
+            let opened = match pending.try_recv() {
+                Ok(opened) => opened,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err(LinkError::Midi("Connection worker ended.".into())),
+            };
+            self.next = None;
+            if let Connection::Offline(editor) = &self.desk {
+                let result = match opened {
+                    Ok(Connection::Owner(link)) => {
+                        let mut engine = editor.engine.lock().unwrap();
+                        let result = link.import_editor(&mut engine);
+                        drop(engine);
+                        result.map(|()| self.desk = Connection::Owner(link)).map_err(|e| e.to_string())
+                    }
+                    Err(LinkError::InUse) => Err(
+                        "The VS is already in use. Save in Arrange (6) and open the song in the connected Tracker (8).".into()
+                    ),
+                    Err(e) => Err(e.to_string()),
+                    Ok(_) => unreachable!("offline connection requested ownership"),
+                };
+                self.console.connection_result(result);
+            } else {
+                self.desk = opened.unwrap_or_else(|e| Connection::Shared(Failed::new(&e.to_string())));
+            }
+        }
+        match &self.desk {
+            Connection::Shared(desk) if desk.state().link == Status::Lost => {
+                self.next = Some(reconnect(ctx, &self.target, RETRY, true));
+            }
+            Connection::Owner(link) if link.take_tracker_request() => {
+                self.console.show_tracker();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            _ => {}
+        }
     }
 }
 
-fn reconnect(ctx: &egui::Context, target: &Target, after: Duration) -> Receiver<Connection> {
+fn reconnect(
+    ctx: &egui::Context,
+    target: &Target,
+    after: Duration,
+    share: bool,
+) -> Receiver<Result<Connection, LinkError>> {
     let (done, next) = mpsc::channel();
     let (ctx, target) = (ctx.clone(), target.clone());
     thread::spawn(move || {
         thread::sleep(after);
         // This fails only when the window has closed.
-        let _ = done.send(connect(&ctx, &target));
+        let _ = done.send(connect(&ctx, target, share));
         ctx.request_repaint();
     });
     next
 }
 
-/// Owns the recorder, or shares the connection of the program that does.
-fn connect(ctx: &egui::Context, target: &Target) -> Connection {
+fn connect(ctx: &egui::Context, target: Target, share: bool) -> Result<Connection, LinkError> {
     let repaint = || {
         let ctx = ctx.clone();
         move || ctx.request_repaint()
     };
     let options = Options {
-        target: target.clone(),
+        target,
         runtime_dir: None,
         settings: settings_file(),
         on_change: Some(Box::new(repaint())),
     };
-    let error = match Link::start(options) {
-        Ok(link) => return (Box::new(link), true),
-        Err(LinkError::InUse) => match Client::connect(None, Some(Box::new(repaint()))) {
-            Ok(Some(client)) => return (Box::new(client), false),
-            Ok(None) => LinkError::InUse,
-            Err(e) => e,
+    match Link::start(options) {
+        Ok(link) => Ok(Connection::Owner(link)),
+        Err(LinkError::InUse) if share => match Client::connect(None, Some(Box::new(repaint())))? {
+            Some(client) => Ok(Connection::Shared(Box::new(client))),
+            None => Err(LinkError::InUse),
         },
-        Err(e) => e,
-    };
-    (Failed::new(&error.to_string()), false)
+        Err(e) => Err(e),
+    }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        match self.next.as_ref().map(Receiver::try_recv) {
-            Some(Ok(connection)) => {
-                (self.desk, self.own) = connection;
-                self.next = None;
-            }
-            Some(Err(TryRecvError::Empty)) => return,
-            Some(Err(TryRecvError::Disconnected)) | None => {}
-        }
-        if !self.own && self.desk.state().link == Status::Lost {
-            self.next = Some(reconnect(ctx, &self.target, RETRY));
-        }
+        self.update_connection(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -180,6 +234,19 @@ fn main() -> eframe::Result {
         (_, Some([rx, tx])) => Target::Pipes { rx: rx.clone(), tx: tx.clone() },
         _ => Target::Auto,
     };
+    // The connected desktop action should use the MIDI owner's clock.
+    // A command line owner or older build may have no window to present.
+    if args.tracker
+        && !args.offline
+        && matches!(target, Target::Auto)
+        && let Ok(Some(client)) = Client::connect(None, None)
+    {
+        match client.show_tracker() {
+            Ok(true) => return Ok(()),
+            Ok(false) => eprintln!("The MIDI owner has no Tracker window. Opening shared controls."),
+            Err(why) => eprintln!("Could not show the owner's Tracker. {why}"),
+        }
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("VS Studio")
         .with_app_id("vs-studio")

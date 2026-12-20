@@ -34,6 +34,7 @@ pub struct Transport {
     /// While the audio deck is open, never fall through to a plain Record.
     pub(crate) print: Option<Result<vs_engine::PrintTarget, String>>,
     pub(crate) monitor_only: bool,
+    pub(crate) review_tracker: bool,
     pub(crate) confirmed_print: Option<vs_engine::PrintTarget>,
     asking_for_print: bool,
     reviewed: Option<vs_engine::PrintTarget>,
@@ -79,6 +80,13 @@ impl Transport {
         if self.asking.is_none() && keys_are_free(ui.ctx()) {
             let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
             wanted = wanted.or_else(|| pressed(ui, moving).filter(|action| enabled(*action)));
+        }
+        if std::mem::take(&mut self.review_tracker)
+            && wanted.is_none()
+            && enabled(Mmc::Record)
+            && matches!(self.print, Some(Ok(_)))
+        {
+            wanted = Some(Mmc::Record);
         }
         match wanted {
             Some(Mmc::Record) => {
@@ -140,21 +148,47 @@ impl Transport {
             match &self.print {
                 Some(Ok(target)) => {
                     ui.add_space(8.0);
-                    let first = 2 * target.pair;
-                    let label = format!(
-                        "Tracker   L  {} to T{} V{}   /   R  {} to T{} V{}",
-                        vs_tracker::LANES[first as usize],
-                        first + 1,
-                        target.takes[0] + 1,
-                        vs_tracker::LANES[first as usize + 1],
-                        first + 2,
-                        target.takes[1] + 1
+                    let plan = target.plan;
+                    ui.colored_label(
+                        theme::LCD,
+                        crate::tracker::transfer::heading(plan, target.destinations),
                     );
-                    ui.colored_label(theme::LCD, label);
+                    for (side, ((track, input), label)) in
+                        plan.feeds(target.digital).zip(crate::tracker::transfer::sources(plan)).enumerate()
+                    {
+                        if target.destinations & (1 << track) == 0 {
+                            continue;
+                        }
+                        let vs_proto::Strip::Input(n) = input else { unreachable!() };
+                        ui.monospace(format!(
+                            "{label:<8}  IN {:02}  >  T{} V{}",
+                            n + 1,
+                            track + 1,
+                            target.takes[side] + 1
+                        ));
+                    }
+                    ui.label(format!(
+                        "{}   {} Hz",
+                        if target.digital { "S/PDIF" } else { "RCA line" },
+                        target.rate
+                    ));
                     ui.label(
                         "Check levels and inputs on the VS. A two-second lead follows MIDI Start. \
                               Stop is sent after the tails or on a missing start.",
                     );
+                    if plan.tracks().start >= 8 {
+                        ui.colored_label(theme::MUTE, "Tracks 9 to 16 require a song outside MAS mode.");
+                    }
+                    if target.destinations.count_ones() == 2
+                        && plan.tracks().any(|t| {
+                            state.strip(vs_proto::Strip::Track(t))[vs_proto::Param::Link].get() == Some(1)
+                        })
+                    {
+                        ui.colored_label(
+                            theme::MUTE,
+                            "Linked tracks. Check left and right input panning for separation.",
+                        );
+                    }
                     if target.digital {
                         ui.colored_label(theme::MUTE, "Confirm Digital In Lock on the recorder first.");
                     }

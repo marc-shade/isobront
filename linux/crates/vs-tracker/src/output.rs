@@ -192,7 +192,7 @@ impl Sink {
 enum Cue {
     Play(Instant),
     Hold,
-    Reset(u8),
+    Reset(Bus),
     Arrange { frame: Option<u64>, looping: bool },
 }
 
@@ -228,6 +228,7 @@ enum Mode {
 }
 
 pub struct Playback {
+    mode: Mode,
     stop: Arc<AtomicBool>,
     cue: mpsc::Sender<Cue>,
     cued: AtomicBool,
@@ -252,8 +253,8 @@ impl Playback {
         bus: Bus,
         mode: Mode,
     ) -> Result<Self> {
-        if !bus.valid() || (mode == Mode::Cue && !matches!(bus, Bus::Pair(_))) {
-            return Err("Choose an output pair.".into());
+        if !bus.valid() || (mode == Mode::Cue && matches!(bus, Bus::Solo(_))) {
+            return Err("Choose a mix or two individual lanes.".into());
         }
         if !render.sounds(bus) {
             return Err("No notes on this output in the chosen bars.".into());
@@ -281,7 +282,7 @@ impl Playback {
                 last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { stop, cue, cued: AtomicBool::new(false), progress, worker: Some(worker) })
+        Ok(Self { mode, stop, cue, cued: AtomicBool::new(false), progress, worker: Some(worker) })
     }
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
@@ -292,18 +293,21 @@ impl Playback {
             return Err("Audio output stalled. Release it and cue again.".into());
         }
         if progress.stage != Stage::Ready || self.cued.swap(true, Ordering::AcqRel) {
-            return Err("The stereo pair is not ready.".into());
+            return Err("The Tracker output is not ready.".into());
         }
         self.cue.send(Cue::Play(at)).map_err(|e| e.to_string())
     }
     /// Keep the PCM open across successive takes, including a retake of the
-    /// same pair. The worker resets all voices before reporting Ready.
-    pub fn recue(&self, pair: u8) -> Result<()> {
-        if pair >= 4 || self.progress().stage != Stage::Holding {
+    /// same source. The worker resets all voices before reporting Ready.
+    pub fn recue(&self, bus: Bus) -> Result<()> {
+        if self.mode != Mode::Cue || !bus.valid() || matches!(bus, Bus::Solo(_)) {
+            return Err("Choose a mix or two individual lanes on a cued output.".into());
+        }
+        if self.progress().stage != Stage::Holding {
             return Err("Wait for the previous pass to end.".into());
         }
         self.cued.store(false, Ordering::Release);
-        self.cue.send(Cue::Reset(pair)).map_err(|e| e.to_string())
+        self.cue.send(Cue::Reset(bus)).map_err(|e| e.to_string())
     }
     /// Mute a stopped pass without dropping the digital carrier.
     pub fn hold(&self) -> Result<()> {
@@ -317,10 +321,13 @@ impl Playback {
         self.stop.load(Ordering::Acquire)
     }
     /// Change a live song preview without closing and reopening its PCM.
-    /// Recorder passes always use a pair and never accept these messages.
+    /// A cued mix follows the VS MIDI clock and cannot be moved from Arrange.
     pub fn arrange(&self, frame: Option<u64>, looping: bool) -> Result<()> {
         let progress = self.progress();
-        if progress.bus != Bus::Mix || !matches!(progress.stage, Stage::Opening | Stage::Playing) {
+        if self.mode == Mode::Cue
+            || progress.bus != Bus::Mix
+            || !matches!(progress.stage, Stage::Opening | Stage::Playing)
+        {
             return Err("Start a song preview first.".into());
         }
         self.cue.send(Cue::Arrange { frame, looping }).map_err(|e| e.to_string())
@@ -374,10 +381,10 @@ fn play(
                     clock = None;
                     stage = Stage::Holding;
                 }
-                Cue::Reset(pair) => {
+                Cue::Reset(output) => {
                     render.rewind();
                     clock = None;
-                    bus = Bus::Pair(pair);
+                    bus = output;
                     stage = Stage::Ready;
                 }
                 Cue::Arrange { frame, looping } => {

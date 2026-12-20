@@ -77,6 +77,8 @@ struct Published {
     state: Arc<State>,
     version: u64,
     closing: bool,
+    /// Only a window can accept a request to show its Tracker page.
+    tracker: Option<bool>,
 }
 
 /// A panic elsewhere must not take the MIDI connection with it.
@@ -133,6 +135,19 @@ impl Shared {
         (!published.closing).then(|| (published.version, published.state.clone()))
     }
 
+    pub fn show_tracker(&self) -> bool {
+        let mut published = lock(&self.published);
+        if published.closing || published.tracker.is_none() {
+            return false;
+        }
+        published.tracker = Some(true);
+        drop(published);
+        if let Some(wake) = &self.on_change {
+            wake();
+        }
+        true
+    }
+
     pub fn closing(&self) -> bool {
         lock(&self.published).closing
     }
@@ -147,6 +162,24 @@ pub struct Link {
 }
 
 impl Link {
+    /// Called only on the fresh owner. If another window has already
+    /// edited its song, neither song is replaced.
+    pub fn import_editor(&self, editor: &mut Engine) -> Result<(), SendError> {
+        let mut engine = lock(&self.shared.engine);
+        if self.shared.closing() {
+            return Err(SendError::Disconnected("MIDI owner is closing.".into()));
+        }
+        engine.import_editor(editor)?;
+        self.shared.publish(&engine);
+        Ok(())
+    }
+
+    /// Register this link as a window. Returning true consumes a pending
+    /// page request. Command line owners never register.
+    pub fn take_tracker_request(&self) -> bool {
+        lock(&self.shared.published).tracker.replace(false).unwrap_or(false)
+    }
+
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
         let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
@@ -171,6 +204,7 @@ impl Link {
                 state: Arc::new(engine.state().clone()),
                 version: 1,
                 closing: false,
+                tracker: None,
             }),
             engine: Mutex::new(engine),
             changed: Condvar::new(),
@@ -211,8 +245,12 @@ impl Link {
 }
 
 impl Desk for Link {
-    fn record_stereo(&self, target: vs_engine::PrintTarget) -> Result<u64, SendError> {
-        self.shared.update(|engine, now| engine.record_stereo(target, now))
+    fn prepare_print(&self, setup: vs_engine::PrintSetup) -> Result<u64, SendError> {
+        self.shared.update(|engine, now| engine.prepare_print(setup, now))
+    }
+
+    fn record_tracker(&self, target: vs_engine::PrintTarget) -> Result<u64, SendError> {
+        self.shared.update(|engine, now| engine.record_tracker(target, now))
     }
 
     fn clock_origin(&self) -> Option<Instant> {
@@ -379,7 +417,7 @@ impl Worker {
                                 self.shared.now(),
                             );
                             if let Err(error) = result {
-                                eprintln!("Could not stop the stereo pass on exit: {error}");
+                                eprintln!("Could not stop the Tracker pass on exit: {error}");
                             }
                         }
                         engine.silence();
@@ -672,6 +710,7 @@ mod tests {
                 state: Arc::new(engine.state().clone()),
                 version: 1,
                 closing: false,
+                tracker: None,
             }),
             engine: Mutex::new(engine),
             changed: Condvar::new(),

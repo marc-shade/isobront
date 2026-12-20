@@ -47,11 +47,14 @@ impl Default for Outputs {
 
 impl Outputs {
     pub(super) fn init(&mut self, offline: bool) -> Result<()> {
-        if offline {
+        self.scan_pcms()?;
+        // When there is no optical PCM, let a connected window monitor
+        // the same named display as the offline editor. Never cue HDMI.
+        if offline || (self.optical.is_empty() && self.names.iter().any(|s| s == "pipewire")) {
             self.route = Route::Hdmi;
             self.scan_displays();
         }
-        self.scan_pcms()
+        Ok(())
     }
 
     pub(super) fn hdmi(&self) -> bool {
@@ -60,6 +63,10 @@ impl Outputs {
 
     pub(super) fn digital(&self) -> bool {
         self.route == Route::Optical
+    }
+
+    pub(super) fn default_line(&self) -> bool {
+        self.route == Route::Line && self.line.trim() == "default"
     }
 
     pub(super) fn rate(&self) -> u32 {
@@ -79,6 +86,9 @@ impl Outputs {
             Route::Hdmi if self.scan.is_some() => Some("Scanning for HDMI…"),
             Route::Hdmi if self.display.is_none() => Some("Select a display under Stereo out"),
             Route::Optical if self.optical.trim().is_empty() => Some("Choose an S/PDIF device"),
+            Route::Optical if !Device::is_digital_name(self.optical.trim()) => {
+                Some("Choose an IEC958, S/PDIF or hw: output")
+            }
             Route::Line if self.line.trim().is_empty() => Some("Choose a line output"),
             _ => None,
         }
