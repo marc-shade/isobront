@@ -4,7 +4,7 @@ use super::{Bus, HdmiOutput, Kit, Player, Render, Result};
 use alsa::{
     Direction, ValueOr,
     device_name::HintIter,
-    pcm::{Access, Format, HwParams, PCM},
+    pcm::{Access, Format, HwParams, PCM, State},
 };
 use midir::{Ignore, MidiInput};
 use std::{
@@ -122,6 +122,39 @@ impl Device {
 }
 
 impl Sink {
+    /// Some devices consume a whole period on their first callback. ALSA's
+    /// default start threshold can be one frame, even when a single period
+    /// is larger than our write block. Queue silence before starting the PCM.
+    fn cue_threshold(&self) -> Result<usize> {
+        let params = audio(self.pcm.hw_params_current())?;
+        let buffer = audio(params.get_buffer_size())?;
+        let period = audio(params.get_period_size())?;
+        let threshold = (buffer - period).max(period).min(buffer);
+        if threshold <= 0 {
+            return Err("The audio device has no room for a silent cue.".into());
+        }
+        let sw = audio(self.pcm.sw_params_current())?;
+        audio(sw.set_start_threshold(threshold))?;
+        audio(self.pcm.sw_params(&sw))?;
+        let applied = audio(self.pcm.sw_params_current())?;
+        if audio(applied.get_start_threshold())? != threshold {
+            return Err("The audio device did not accept a buffered start. Check the PCM.".into());
+        }
+        Ok(threshold as usize)
+    }
+
+    fn start_cue(&self) -> Result<()> {
+        // A plugin can consume the prefill immediately without reaching
+        // its automatic start threshold. Never advertise a stopped PCM.
+        if self.pcm.state() == State::Prepared {
+            audio(self.pcm.start())?;
+        }
+        if self.pcm.state() != State::Running {
+            return Err("The silent cue did not start. Check the audio output.".into());
+        }
+        Ok(())
+    }
+
     fn write(&self, samples: &[[f32; 2]], mut monitor: Option<&mut u8>) -> Result<()> {
         let hdmi = monitor.is_some();
         let mut bytes = [0u8; 8192];
@@ -363,7 +396,8 @@ fn play(
     let sink = device.open(render.rate())?;
     let wait = mode == Mode::Cue;
     let mut underruns = 0;
-    let mut stage = if wait { Stage::Ready } else { Stage::Playing };
+    let mut priming = if wait { sink.cue_threshold()? } else { 0 };
+    let mut stage = if wait { Stage::Opening } else { Stage::Playing };
     let mut block = vec![[0.0; 2]; sink.frames];
     let mut remaining = 0;
     let mut clock = None;
@@ -432,6 +466,13 @@ fn play(
             sink.write(&block[..n], (mode == Mode::Hdmi).then_some(&mut underruns))?;
         }
         let written = Instant::now();
+        if stage == Stage::Opening {
+            priming = priming.saturating_sub(n);
+            if priming == 0 {
+                sink.start_cue()?;
+                stage = Stage::Ready;
+            }
+        }
         if let Some(pass) = &mut clock {
             pass.written(n, sink.rate, written)?;
             if stage == Stage::Holding {
@@ -518,5 +559,38 @@ pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Resu
             *f = bus.stereo(player.parts());
         }
         sink.write(&block, None)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cue_buffers_whole_periods_even_when_writes_are_smaller() {
+        // Same ALSA negotiation as a 2048-frame PipeWire period, with no
+        // physical output. The app's largest write is only 1024 frames.
+        let pcm = PCM::new("null", Direction::Playback, false).unwrap();
+        let hw = HwParams::any(&pcm).unwrap();
+        hw.set_access(Access::RWInterleaved).unwrap();
+        hw.set_channels(2).unwrap();
+        hw.set_format(Format::s32()).unwrap();
+        hw.set_rate(44100, ValueOr::Nearest).unwrap();
+        hw.set_period_size(2048, ValueOr::Nearest).unwrap();
+        hw.set_buffer_size(10240).unwrap();
+        pcm.hw_params(&hw).unwrap();
+        drop(hw);
+        let sink = Sink { pcm, format: Format::s32(), frames: 1024, rate: 44100 };
+        assert_eq!(sink.cue_threshold().unwrap(), 8192);
+        let applied = sink.pcm.sw_params_current().unwrap();
+        assert_eq!(applied.get_start_threshold().unwrap(), 8192);
+        let silence = [[0.0; 2]; 1024];
+        for _ in 0..7 {
+            sink.write(&silence, None).unwrap();
+            assert_eq!(sink.pcm.state(), State::Prepared);
+        }
+        sink.write(&silence, None).unwrap();
+        sink.start_cue().unwrap();
+        assert_eq!(sink.pcm.state(), State::Running);
     }
 }
