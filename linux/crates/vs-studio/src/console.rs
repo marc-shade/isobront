@@ -51,6 +51,8 @@ const PAGES: [(Page, &str, Key); 8] = [
 
 #[derive(Default)]
 pub struct Console {
+    /// Only an explicitly offline window can repurpose the recorder buttons.
+    offline: bool,
     page: Page,
     routing: Routing,
     effects: Effects,
@@ -70,6 +72,12 @@ pub struct Console {
 }
 
 impl Console {
+    pub fn offline_tracker() -> Self {
+        let mut console = Self { offline: true, page: Page::Tracker, ..Self::default() };
+        console.tracker.init(true);
+        console
+    }
+
     pub fn show_tracker(&mut self) {
         self.page = Page::Tracker;
     }
@@ -297,7 +305,12 @@ impl Console {
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
         Panel::top("transport").exact_size(76.0).frame(frame(Margin::symmetric(10, 8))).show(ui, |ui| {
-            commands.extend(self.transport.ui(ui, &state, &mut open));
+            if self.offline && (self.page == Page::Tracker || self.tracker.previewing()) {
+                self.tracker.local_transport(ui, &state);
+            } else {
+                self.transport.monitor_only = self.page == Page::Tracker && self.tracker.monitoring_hdmi();
+                commands.extend(self.transport.ui(ui, &state, &mut open));
+            }
         });
         if open != before {
             self.show_detail(open);

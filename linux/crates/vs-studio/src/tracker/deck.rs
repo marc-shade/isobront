@@ -1,12 +1,13 @@
 //! The stereo output remains open across the MIDI Start edge. Only the
 //! normal VS Studio confirmation dialog can turn a cue into a recording.
+use super::outputs::Outputs;
 use crate::theme;
-use egui::{Button, ComboBox, RichText, TextEdit, Ui};
+use egui::{Button, RichText, Ui};
 use std::time::Duration;
 use vs_engine::{Command, PRINT_LEAD, PrintTarget, State};
 use vs_link::Desk;
 use vs_proto::Mmc;
-use vs_tracker::{Bus, Device, Kit, LANES, Playback, RATES, Render, Result, Stage, Step, devices};
+use vs_tracker::{Bus, Kit, LANES, Playback, Render, Result, Stage, Step};
 
 struct Stream {
     player: Playback,
@@ -20,32 +21,14 @@ struct Stream {
     frames: u64,
 }
 
+#[derive(Default)]
 pub(super) struct Deck {
-    names: Vec<String>,
-    pub(super) rate: u32,
-    digital: bool,
-    device: String,
-    other_device: String,
+    pub(super) offline: bool,
+    pub(super) outputs: Outputs,
     pair: u8,
     stream: Option<Stream>,
     pub(super) message: String,
     pub(super) error: bool,
-}
-
-impl Default for Deck {
-    fn default() -> Self {
-        Self {
-            names: Vec::new(),
-            rate: RATES[0],
-            digital: true,
-            device: String::new(),
-            other_device: "default".into(),
-            pair: 0,
-            stream: None,
-            message: String::new(),
-            error: false,
-        }
-    }
 }
 
 impl Deck {
@@ -58,34 +41,28 @@ impl Deck {
         self.stream.is_some()
     }
 
-    fn scan(&mut self) {
-        match devices() {
-            Ok(names) => {
-                self.names = names;
-                let digital = if self.digital { &mut self.device } else { &mut self.other_device };
-                // Never replace an explicit selection by scanning, or guess
-                // between two different optical interfaces.
-                let mut choices =
-                    self.names.iter().filter(|n| !n.starts_with("hw:") && Device::is_digital_name(n));
-                if digital.is_empty()
-                    && let Some(first) = choices.next()
-                    && choices.next().is_none()
-                {
-                    digital.clone_from(first);
-                }
-            }
-            Err(e) => self.tell(Err(e)),
-        }
+    pub(super) fn preview_time(&self) -> Option<Duration> {
+        let stream = self.stream.as_ref().filter(|s| !s.cue)?;
+        let p = stream.player.progress();
+        Some(Duration::from_secs_f64(p.elapsed as f64 / f64::from(p.rate)))
+    }
+
+    pub(super) fn mix(&mut self, state: &State, kit: &Kit) {
+        self.play(state, kit, None, Bus::Mix, false);
     }
 
     fn target(&self, state: &State, desk: &dyn Desk) -> Result<PrintTarget> {
+        if self.outputs.hdmi() {
+            return Err("HDMI is for listening. Choose S/PDIF or RCA line to record.".into());
+        }
         if state.link != vs_engine::Link::Online {
             return Err("Local playback and export available. Connect the VS-1680 to record.".into());
         }
         if desk.clock_origin().is_none() {
             return Err("Use the VS Studio window that owns the MIDI connection.".into());
         }
-        PrintTarget::read(state, self.pair, self.digital, self.rate).map_err(str::to_owned)
+        PrintTarget::read(state, self.pair, self.outputs.digital(), self.outputs.rate())
+            .map_err(str::to_owned)
     }
 
     pub(super) fn policy(&self, state: &State, desk: &dyn Desk) -> Option<Result<PrintTarget>> {
@@ -194,27 +171,24 @@ impl Deck {
     }
 
     fn play(&mut self, state: &State, kit: &Kit, bar: Option<u16>, bus: Bus, cue: bool) {
-        let render = Render::new(&state.session.song, kit.clone(), self.rate, bar, bar.is_some());
+        let render = Render::new(&state.session.song, kit.clone(), self.outputs.rate(), bar, bar.is_some());
         self.begin(state, render, bar, bus, cue);
     }
 
     pub(super) fn audition(&mut self, state: &State, kit: &Kit, lane: usize, step: Step) {
-        let render = Render::audition(kit.clone(), self.rate, lane as u8, step, state.session.song.bpm());
+        let render =
+            Render::audition(kit.clone(), self.outputs.rate(), lane as u8, step, state.session.song.bpm());
         self.begin(state, render, None, Bus::Solo(lane as u8), false);
     }
 
     fn begin(&mut self, state: &State, render: Result<Render>, bar: Option<u16>, bus: Bus, cue: bool) {
-        let device = Device { name: self.device.trim().to_owned(), digital: self.digital };
         let result = (|| {
-            if device.name.is_empty() {
-                return Err("Choose the Linux output in Stereo out first.".into());
-            }
             if self.busy() || state.record.is_on() {
                 return Err("Stop the current pass first.".into());
             }
             let render = render?;
             let frames = render.frames();
-            let player = Playback::start(device, render, bus, cue)?;
+            let player = self.outputs.play(render, bus, cue)?;
             self.stream = Some(Stream {
                 player,
                 epoch: state.epoch,
@@ -307,51 +281,20 @@ impl Deck {
         kit: &Kit,
         cmd: &mut Vec<Command>,
     ) {
-        ui.add_enabled_ui(!self.busy(), |ui| {
-            ui.horizontal(|ui| {
-                let was = self.digital;
-                ui.selectable_value(&mut self.digital, true, "S/PDIF");
-                ui.selectable_value(&mut self.digital, false, "RCA line");
-                if was != self.digital {
-                    std::mem::swap(&mut self.device, &mut self.other_device);
-                }
-                let rates = ComboBox::from_id_salt("sampling")
-                    .width(92.0)
-                    .selected_text(format!("{} Hz", self.rate))
-                    .show_ui(ui, |ui| {
-                        for rate in RATES {
-                            ui.selectable_value(&mut self.rate, rate, format!("{rate} Hz"));
-                        }
-                    });
-                ui.ctx().accesskit_node_builder(rates.response.id, |node| node.set_label("Sample rate"));
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Scan").on_hover_text("Refresh ALSA playback devices").clicked() {
-                    self.scan();
-                }
-                let outputs = ComboBox::from_id_salt("outputs")
-                    .width((ui.available_width() - 4.0).max(96.0))
-                    .truncate()
-                    .selected_text(if self.device.is_empty() { "Select ALSA output" } else { &self.device })
-                    .show_ui(ui, |ui| {
-                        for name in &self.names {
-                            if !self.digital || Device::is_digital_name(name) {
-                                ui.selectable_value(&mut self.device, name.clone(), name);
-                            }
-                        }
-                    });
-                ui.ctx().accesskit_node_builder(outputs.response.id, |node| node.set_label("ALSA output"));
-            });
-            let field = ui.add(
-                TextEdit::singleline(&mut self.device)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(if self.digital { "iec958:CARD=...,DEV=..." } else { "ALSA line output" }),
-            );
-            ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("PCM name"));
-        });
+        let missing = self.outputs.prompt().is_some();
+        if let Err(why) = ui.add_enabled_ui(!self.busy(), |ui| self.outputs.ui(ui)).inner {
+            self.tell(Err(why));
+        } else if missing && self.outputs.prompt().is_none() && self.error {
+            self.tell(Ok(String::new()));
+        }
+        if missing != self.outputs.prompt().is_some() {
+            ui.ctx().request_repaint();
+        }
         self.meters(ui);
         ui.add_space(4.0);
-        ui.label(RichText::new("VS-1680    /    STEREO PASSES").color(theme::LCD).strong());
+        let monitor = self.offline || self.outputs.hdmi();
+        let section = if monitor { "MONITOR PAIR" } else { "VS-1680    /    STEREO PASSES" };
+        ui.label(RichText::new(section).color(theme::LCD).strong());
         let repeat = self.stream.as_ref().is_some_and(|s| {
             s.cue
                 && s.number.is_none()
@@ -368,7 +311,16 @@ impl Deck {
             });
         });
         let i = self.pair as usize * 2;
-        let source = if self.digital { 9 } else { 1 };
+        if monitor {
+            ui.monospace(format!("L  {}    R  {}", LANES[i], LANES[i + 1]));
+            ui.colored_label(theme::DIM, if self.offline {
+                "Hear pair plays these two lanes. Play mix plays all eight."
+            } else {
+                "Play mix plays locally. Top Play controls the VS-1680. Choose S/PDIF or RCA line to record."
+            });
+            return;
+        }
+        let source = if self.outputs.digital() { 9 } else { 1 };
         for (side, tag) in ["L", "R"].iter().enumerate() {
             ui.colored_label(
                 theme::TEXT,
@@ -432,18 +384,12 @@ impl Deck {
             return;
         } else if self.stream.is_none() {
             ("Cue the pair to open the output.", theme::DIM)
-        } else if self.digital {
+        } else if self.outputs.digital() {
             ("Confirm Digital In Lock, then R to review and record.", theme::MUTE)
         } else {
             ("Check line levels, then R to review and record.", theme::MUTE)
         };
         ui.colored_label(info.1, info.0);
-    }
-
-    pub(super) fn init(&mut self) {
-        if self.names.is_empty() && self.device.is_empty() {
-            self.scan();
-        }
     }
 }
 

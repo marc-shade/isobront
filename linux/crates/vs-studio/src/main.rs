@@ -1,5 +1,8 @@
 //! VS Studio for Linux.
 
+#[cfg(test)]
+mod offline_test;
+
 use clap::Parser;
 use std::{
     path::PathBuf,
@@ -105,8 +108,8 @@ impl App {
         } else {
             Failed::new("Connecting.")
         };
-        let mut console = Console::default();
-        if tracker || offline {
+        let mut console = if offline { Console::offline_tracker() } else { Console::default() };
+        if tracker && !offline {
             console.show_tracker();
         }
         console.wake(ctx);

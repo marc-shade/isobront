@@ -33,6 +33,7 @@ pub struct Transport {
     asking: Option<f64>,
     /// While the audio deck is open, never fall through to a plain Record.
     pub(crate) print: Option<Result<vs_engine::PrintTarget, String>>,
+    pub(crate) monitor_only: bool,
     pub(crate) confirmed_print: Option<vs_engine::PrintTarget>,
     asking_for_print: bool,
     reviewed: Option<vs_engine::PrintTarget>,
@@ -47,13 +48,14 @@ impl Transport {
     pub fn ui(&mut self, ui: &mut Ui, state: &State, detail: &mut bool) -> Vec<Command> {
         let mut commands = Vec::new();
         let online = state.link == Link::Online;
+        let enabled = |action| takes(state, action) && !(self.monitor_only && action == Mmc::Record);
         let mut wanted = None;
         let narrow = ui.max_rect().width() < NARROW;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (action, name, key) in BUTTONS {
                 let hint = format!("{name} ({})", key.name());
-                ui.add_enabled_ui(takes(state, action), |ui| {
+                ui.add_enabled_ui(enabled(action), |ui| {
                     if button(ui, action, name, lit(action, state)).on_hover_text(hint).clicked() {
                         wanted = Some(action);
                     }
@@ -75,7 +77,8 @@ impl Transport {
             });
         });
         if self.asking.is_none() && keys_are_free(ui.ctx()) {
-            wanted = wanted.or_else(|| pressed(ui, state).filter(|action| takes(state, *action)));
+            let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
+            wanted = wanted.or_else(|| pressed(ui, moving).filter(|action| enabled(*action)));
         }
         match wanted {
             Some(Mmc::Record) => {
@@ -192,8 +195,7 @@ fn takes(state: &State, action: Mmc) -> bool {
 }
 
 /// The transport key that went down. Holding it does not repeat it.
-fn pressed(ui: &Ui, state: &State) -> Option<Mmc> {
-    let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
+fn pressed(ui: &Ui, moving: bool) -> Option<Mmc> {
     ui.input(|i| {
         i.events.iter().find_map(|event| match event {
             Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
@@ -207,6 +209,85 @@ fn pressed(ui: &Ui, state: &State) -> Option<Mmc> {
             _ => None,
         })
     })
+}
+
+pub(crate) enum LocalAction {
+    Play,
+    Stop,
+}
+
+/// Offline controls intentionally produce no recorder commands. Both the
+/// upper transport and the tracker grid use the same sampler and playhead.
+pub(crate) fn local_controls(
+    ui: &mut Ui,
+    elapsed: Option<Duration>,
+    output: &str,
+    hint: Option<&str>,
+) -> Option<LocalAction> {
+    let playing = elapsed.is_some();
+    let mut wanted = None;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.allocate_ui(vec2(152.0, 48.0), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("TRACKER").font(theme::text(18.0)).color(theme::LCD));
+                ui.colored_label(theme::DIM, "Local playback");
+            });
+        });
+        for (action, label, hint, active, color) in [
+            (Mmc::Stop, "Stop", "Stop local audio (S)", !playing, theme::DIM),
+            (Mmc::Play, "Play", "Play the full mix (P)", playing, theme::PLAY),
+        ] {
+            ui.add_enabled_ui(!active, |ui| {
+                if button(ui, action, label, active.then_some(color)).on_hover_text(hint).clicked() {
+                    wanted = Some(action);
+                }
+            });
+        }
+        ui.add_space(12.0);
+        let tenths = elapsed.unwrap_or_default().as_millis() / 100;
+        let clock = format!("{:02}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10);
+        Frame::new().fill(theme::GLASS).corner_radius(4).inner_margin(Margin::symmetric(16, 8)).show(
+            ui,
+            |ui| {
+                ui.set_height(44.0);
+                ui.set_width((ui.available_width() - 228.0).clamp(330.0, 450.0));
+                ui.label(RichText::new(clock).font(theme::digits(32.0)).color(theme::LCD));
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(output).font(theme::text(16.0)).color(theme::LCD))
+                            .truncate(),
+                    );
+                    if elapsed == Some(Duration::ZERO) {
+                        ui.colored_label(theme::LCD, "Opening…");
+                    } else if playing {
+                        ui.colored_label(theme::PLAY, "Playing");
+                    } else if let Some(hint) = hint {
+                        ui.add(egui::Label::new(RichText::new(hint).color(theme::MUTE)).truncate())
+                            .on_hover_text(hint);
+                    } else {
+                        ui.colored_label(theme::DIM, "Stopped");
+                    }
+                });
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.colored_label(theme::DIM, "Space    Play / Stop");
+        });
+    });
+    if wanted.is_none() && keys_are_free(ui.ctx()) {
+        wanted = pressed(ui, playing);
+        if wanted.is_some() {
+            // Arrange also handles Space when the user changes pages mid-preview.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space));
+        }
+    }
+    match wanted {
+        Some(Mmc::Play) if !playing => Some(LocalAction::Play),
+        Some(Mmc::Stop) if playing => Some(LocalAction::Stop),
+        _ => None,
+    }
 }
 
 /// The light of a button, weaker until the recorder shows what it stands for.

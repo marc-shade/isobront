@@ -1,10 +1,12 @@
 //! Eight tracker lanes. A pattern is one 4/4 bar in VS Studio's actual MIDI song.
+mod hdmi;
 mod kit;
 mod output;
 mod render;
 
 use vs_engine::{Note, Song, SongCommand, TICKS_PER_BAR};
 
+pub use hdmi::{HdmiOutput, hdmi_outputs};
 pub use kit::Kit;
 pub use output::{Device, Playback, Progress, Stage, devices, listen};
 pub use render::{Bus, Player, Render, export, tick_frame};

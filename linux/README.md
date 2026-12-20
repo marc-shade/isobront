@@ -1,6 +1,6 @@
 # VS Studio for Linux
 
-Use `vs-studio --offline` to write music without opening the MIDI link. **8** opens Tracker in a connected session. The [Tracker guide](../tracker/README.md) covers the Atari files, stereo S/PDIF and analog outputs, the `vs-tracker` sampler, and how to record isolated pairs on the VS-1680.
+Use `vs-studio --offline` to write music without opening the MIDI link. Choose **Jungle 172**, check **Stereo out → HDMI** for the display name and click **Play** or **Play mix**. **Space** toggles local playback. The [Tracker guide](../tracker/README.md) covers HDMI discovery, the Atari files, S/PDIF and analog outputs, the `vs-tracker` sampler and recording isolated pairs on the VS-1680.
 
 Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
 with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
@@ -22,7 +22,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 
 | Control | Use |
 |---|---|
-| TRACKER, key `8` | eight lanes, bar editing and stereo printing. Use the **Open Tracker offline** desktop action for the local sampler without MIDI. |
+| TRACKER, key `8` | Eight lanes, bar editing and stereo printing. The **Open Tracker offline** desktop action gives the top transport to the sampler. When connected, use **Play mix** to listen locally and the top transport to control the recorder. |
 | Fader, pan | drag; Shift for fine; wheel or arrow keys for single steps; double-click for 0 dB or centre |
 | Number at the top of a strip, left and right arrow | select the strip for the panel below |
 | EQ / FX, key `E` | open or close that panel: phase, fader group, EQ, sends, inserts |

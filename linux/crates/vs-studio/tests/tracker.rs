@@ -273,6 +273,15 @@ fn exercise(dir: &Path, digital: bool) {
     } else {
         click(&mut w, "RCA line");
     }
+    click(&mut w, "HDMI");
+    assert!(w.query_by_label("HDMI output").is_some());
+    assert!(w.query_by_label("Cue pair").is_none());
+    press(&mut w, Key::R);
+    assert!(w.query_by_label("No track is armed").is_none());
+    assert!(w.query_by_label("Start recording").is_none());
+    assert_eq!(link.state().record, Record::Off);
+    assert!(link.state().print.is_none());
+    click(&mut w, if digital { "S/PDIF" } else { "RCA line" });
     click(&mut w, "Cue pair");
     for _ in 0..8 {
         w.step();

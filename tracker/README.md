@@ -7,9 +7,20 @@ Write a pattern on the Atari or Linux. The same MIDI file opens on both. Linux p
 From a local release folder, run `bin/vs-studio --offline`. This opens Tracker without connecting to MIDI or the VS Studio control socket. With a user installation, use `vs-studio --offline` or the desktop action **Open Tracker offline**.
 
 1. Choose **Jungle 172** and go to bar 5 for the break, or **Trip hop 84** for a slower groove. These are original arrangements of 32 and 16 bars. Both use the built-in sounds.
-2. Under **Stereo out** choose the output you mean to hear. Select **RCA line** and the correct analog PCM for local monitoring. Tracker remembers the analog and digital choices separately until you close the app. Check the destination and start at a low monitor level. **Play mix** previews the full song. **Loop bar** and **Solo lane** repeat the selected bar. **Hear pair** plays only the two isolated lanes. **Esc** or **Stop audio** ends preview. The top transport controls the recorder when connected.
-3. Select a cell. Try **Break**, click a section in the waveform to audition it, or right-click a section to hear it backwards. Press **Enter** to put the selection in the song. On the grid, right-click clears a cell.
-4. Press **6** for Arrange. Give the song a new name and use **Save**. Press **8** to come back. **Export WAV + MIDI** works even with no audio device. It writes a new folder and shows its location.
+2. Under **Stereo out**, select **HDMI** for a display or TV. Check its name and start at a low volume. For speakers connected to the computer, select **RCA line** and the desired PCM.
+3. Click the top **Play** triangle or **Play mix** to hear the full song. Use **Space** to toggle playback, **P** to play and **S** to stop. The top square and **Stop audio** end the same preview. **Loop bar** and **Solo lane** repeat the selected bar. **Hear pair** plays the two selected lanes.
+4. Select a cell. Try **Break**, click a section in the waveform to audition it, or right-click a section to hear it backwards. Press **Enter** to put the selection in the song. On the grid, right-click clears a cell.
+5. Press **6** for Arrange. Give the song a new name and use **Save**. Press **8** to come back. **Export WAV + MIDI** works even with no audio device. It writes a new folder and shows its location.
+
+## Listen over HDMI
+
+The offline window selects the only HDMI output when PipeWire reports exactly one. For multiple displays, choose one in the list. After connecting or changing a display, click **Scan**. A missing selection requires a new choice. The app leaves the desktop default output and volume alone.
+
+Named display playback uses the PipeWire ALSA plug-in, `pw-dump` and `timeout`. On systems with direct ALSA HDMI ports, select the specific port by hand and check the TV volume first. Direct ALSA can bypass desktop volume controls. Some advertised ports may be unplugged.
+
+HDMI starts at 48 kHz. The sample rate selector also sets the WAV export rate. The window remembers the HDMI rate separately from the recorder rate and keeps a separate device selection for each output until you close it.
+
+In a connected session, **Play mix** still previews the local sampler and **Esc** or **Stop audio** ends the preview. The top transport and **Space** operate the VS-1680. HDMI is for monitoring only. Select **S/PDIF** or **RCA line** for a synchronized recording pass.
 
 ## Move a song between machines
 
@@ -117,6 +128,7 @@ cd linux
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test -p vs-studio --bin vs-studio --locked offline_buttons_and_keys -- --nocapture
 cargo test -p vs-tracker --test stall --locked -- --nocapture
 cargo test -p vs-tracker --test live --locked -- --ignored --nocapture
 ```

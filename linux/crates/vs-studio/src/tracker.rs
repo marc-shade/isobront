@@ -1,6 +1,7 @@
 //! The same bars as Arrange, with eight channels laid out as tracker lanes.
 mod deck;
 mod grid;
+mod outputs;
 
 use self::deck::Deck;
 use crate::{adjust::presses, theme};
@@ -245,6 +246,39 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    pub(super) fn init(&mut self, offline: bool) {
+        if self.kit.is_none() {
+            self.kit = Some(Kit::default());
+            self.deck.offline = offline;
+            if let Err(why) = self.deck.outputs.init(offline) {
+                self.deck.tell(Err(why));
+            }
+        }
+    }
+
+    pub(super) fn previewing(&self) -> bool {
+        self.deck.preview_time().is_some()
+    }
+
+    pub(super) fn local_transport(&mut self, ui: &mut Ui, state: &State) {
+        use crate::transport::{LocalAction, local_controls};
+        let elapsed = self.deck.preview_time();
+        let hint = if state.session.song.events().is_empty() {
+            Some("Choose Jungle, Trip hop or your own song")
+        } else {
+            self.deck.outputs.prompt().or_else(|| self.deck.error.then_some(self.deck.message.as_str()))
+        };
+        match local_controls(ui, elapsed, self.deck.outputs.label(), hint) {
+            Some(LocalAction::Play) => self.deck.mix(state, self.kit.as_ref().unwrap()),
+            Some(LocalAction::Stop) => self.deck.stop_preview(),
+            None => {}
+        }
+    }
+
+    pub(super) fn monitoring_hdmi(&self) -> bool {
+        self.deck.outputs.hdmi()
+    }
+
     pub(super) fn policy(&self, state: &State, desk: &dyn Desk) -> Option<Result<PrintTarget>> {
         self.deck.policy(state, desk)
     }
@@ -276,7 +310,7 @@ impl Tracker {
         let folder = base.join(format!("{}bpm-{stamp}", session.song.bpm()));
         let song = session.song.clone();
         let kit = self.kit.clone().unwrap_or_default();
-        let rate = self.deck.rate;
+        let rate = self.deck.outputs.rate();
         self.export = Some(
             thread::Builder::new()
                 .name("tracker-export".into())
@@ -448,10 +482,7 @@ impl Tracker {
 
     pub(super) fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, free: bool) -> Vec<Command> {
         let mut cmd = Vec::new();
-        if self.kit.is_none() {
-            self.kit = Some(Kit::default());
-            self.deck.init();
-        }
+        self.init(false);
         let session = &state.session;
         let edit = !self.deck.busy() && session.playback == Playback::Stopped && !state.record.is_on();
         self.edit.bar = self.edit.bar.min(session.song.bars() - 1);
@@ -530,7 +561,6 @@ impl Tracker {
                             self.samples(ui, state);
                         });
                         ui.separator();
-                        ui.label(RichText::new("STEREO OUT").color(theme::LCD).strong());
                         self.deck.output(ui, state, desk, self.kit.as_ref().unwrap(), &mut cmd);
                     });
                 });

@@ -1,6 +1,6 @@
 //! ALSA stereo playback. A cued pass streams digital silence before and after
 //! its audio so the VS can lock to the source and stay locked until Stop.
-use super::{Bus, Kit, Player, Render, Result};
+use super::{Bus, HdmiOutput, Kit, Player, Render, Result};
 use alsa::{
     Direction, ValueOr,
     device_name::HintIter,
@@ -208,6 +208,21 @@ pub struct Playback {
 }
 impl Playback {
     pub fn start(device: Device, render: Render, bus: Bus, wait_for_start: bool) -> Result<Self> {
+        Self::launch(move || Ok(device), render, bus, wait_for_start)
+    }
+
+    /// A display has no corresponding input on the recorder. Only local
+    /// playback can use this path, even for an isolated stereo pair.
+    pub fn preview_hdmi(display: HdmiOutput, render: Render, bus: Bus) -> Result<Self> {
+        Self::launch(move || display.device(), render, bus, false)
+    }
+
+    fn launch(
+        device: impl FnOnce() -> Result<Device> + Send + 'static,
+        render: Render,
+        bus: Bus,
+        wait_for_start: bool,
+    ) -> Result<Self> {
         if !bus.valid() || (wait_for_start && !matches!(bus, Bus::Pair(_))) {
             return Err("Choose an output pair.".into());
         }
@@ -230,7 +245,8 @@ impl Playback {
         let worker = thread::Builder::new()
             .name("tracker-output".into())
             .spawn(move || {
-                let outcome = play(device, render, bus, wait_for_start, receive, &quit, &report);
+                let outcome =
+                    device().and_then(|pcm| play(pcm, render, bus, wait_for_start, receive, &quit, &report));
                 let mut last = report.lock().unwrap();
                 last.error = outcome.err();
                 last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
@@ -293,6 +309,9 @@ fn play(
     stop: &AtomicBool,
     progress: &Mutex<Progress>,
 ) -> Result<()> {
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let sink = device.open(render.rate())?;
     let mut stage = if wait { Stage::Ready } else { Stage::Playing };
     let mut block = vec![[0.0; 2]; sink.frames];

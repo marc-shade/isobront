@@ -20,9 +20,14 @@ says what to check, and it connects by itself when the recorder is back.
 
 - Use the bottom buttons or keys `1` through `8` for MIXER, ROUTING,
   V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION and TRACKER in that order.
-- Start `vs-studio --offline` to compose without opening a MIDI connection.
-  In [Tracker](../tracker/README.md), **Play mix** plays the local sampler.
-  **R** requires a cued stereo pair and a review of the armed V-Tracks.
+- Start `vs-studio --offline` or choose **Open Tracker offline**. Select
+  **Jungle 172** or **Trip hop 84**. Under **Stereo out** choose **HDMI** and
+  check the display name. Use **Scan** after connecting a display.
+  The top **Play** triangle and **Play mix** both start the local sampler.
+  Use **Space** to toggle playback, or **Stop audio** to stop.
+- In a connected [Tracker](../tracker/README.md) session, **Play mix** plays
+  locally and the top transport controls the VS-1680. HDMI is for monitoring.
+  **R** requires S/PDIF or RCA line, a cued stereo pair and a review of the armed V-Tracks.
   Use MIDI clock for a stereo pass. Use **S** to interrupt recording.
 - While the recorder plays, the time at the top is dim: the VS-1680 does not
   say where it is then, so the computer counts on from where it started. When
