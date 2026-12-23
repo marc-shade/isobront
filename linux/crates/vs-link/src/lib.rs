@@ -16,7 +16,7 @@ mod worker;
 
 pub use client::Client;
 pub use error::{LinkError, SendError};
-pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles};
+pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles, recordings_folder};
 pub use port::{PortInfo, Target, ports};
 pub use settings::settings_file;
 pub use worker::{Link, Options};

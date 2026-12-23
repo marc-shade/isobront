@@ -4,7 +4,9 @@
 //!
 //! Ends with 0 when the recorder confirmed the change, with 3 when the command
 //! was sent and the recorder has no way to confirm it, and with 1 otherwise.
+//! `capture` ends with 0 when a take has no fault.
 
+mod capture;
 mod recorder;
 mod song;
 
@@ -141,6 +143,11 @@ enum Action {
         /// Its port, or `none`.
         port: Option<String>,
     },
+    /// Record an audio input of this computer into WAV files.
+    ///
+    /// The recorder is not asked and need not be connected.
+    #[command(subcommand)]
+    Capture(capture::CaptureAction),
     /// List the effects that can be loaded, or the fields of one.
     Effects { number: Option<u8> },
     /// Show, change and play the sequencer's song, which the window keeps.
@@ -457,6 +464,10 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
         print(&mut out, song::run(action, args.json)?)?;
         return Ok(None);
     }
+    if let Action::Capture(action) = args.action {
+        print(&mut out, capture::run(action, args.json)?)?;
+        return Ok(None);
+    }
     if let Action::Surface { port } = args.action {
         print(&mut out, surface(port, args.json)?)?;
         return Ok(None);
@@ -572,6 +583,7 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
         | Action::Sync { .. }
         | Action::Mix(_)
         | Action::Surface { .. }
+        | Action::Capture(_)
         | Action::Song { .. } => {
             unreachable!("handled above")
         }

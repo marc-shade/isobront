@@ -37,8 +37,8 @@
 
 **Interfaces:** `Wave::create(media, rate, &Bext) -> io::Result<Wave>`, `write(&[i32])`, `silence(u64)`, `renew(frames)` (sync, then a header for `frames`), `close(frames)`. `Media` is `Write + Seek + Send` with `sync` and `cut`. `Disk` creates media and tells free space, so that tests can be slow or full.
 
-- [ ] Test: exact header bytes (`RIFF`, `bext` of 602 bytes with version 1 and the time reference in two halves, `fmt ` tag 1 with 24 bits, `data`), samples read back with `hound`, an odd byte count is padded, a file cut off after `renew` opens with the renewed length.
-- [ ] Build, break (padding, order of the halves), commit.
+- [x] Test: exact header bytes (`RIFF`, `bext` of 602 bytes with version 1 and the time reference in two halves, `fmt ` tag 1 with 24 bits, `data`), samples read back with `hound`, an odd byte count is padded, a file cut off after `renew` opens with the renewed length.
+- [x] Build, break (padding, order of the halves), commit.
 
 ### Task 2: takes on disk
 
@@ -46,8 +46,8 @@
 
 **Interfaces:** `Take` (serde: song, number, started in UTC, input, rate, frames, place, gaps, channels with name, file and peak, measured rate, `closed`, `ended`), `takes(&Path) -> Result<Vec<(PathBuf, Take)>>`, `Gap { frame, frames, cause: Cause::{Input, Disk} }`.
 
-- [ ] Tests: numbers go up and never fill holes, an existing folder is left alone, names are made safe, a damaged `take.json` is listed as damaged and hides no other take.
-- [ ] Build, break, commit.
+- [x] Tests: numbers go up and never fill holes, an existing folder is left alone, names are made safe, a damaged `take.json` is listed as damaged and hides no other take.
+- [x] Build, break, commit.
 
 ### Task 3: reader, writer, gaps, start
 
@@ -55,21 +55,31 @@
 
 **Interfaces:** `trait Source { fn read(&mut self, &mut Vec<i32>) -> Result<Heard> }` with `Heard::{Sound, Restarted}`; `InputClock::{note(frame, Instant), frame_at(Instant), measured()}`; `Capture::{start(Setup), begin(Begin { at, before, place }), stop(), progress(), finish() -> Result<Take>}`. After an overrun the reader restarts the input and continues at the frame number that the clock gives for that moment. The clock uses the earliest of the observations of each second, because a late thread can only make them late.
 
-- [ ] Tests with a made-up source and disk: counted signal exact on all chosen channels; an overrun of a known length gives that gap at that frame and the sound after it is in its place; a disk that sleeps shorter than the queue makes no gap, longer makes one with the cause `Disk` and the right length; a full disk closes the take with equal lengths; begin with 100 ms before; stop before begin leaves nothing; unplugged; asleep; the clock under jitter, and 44.1 kHz found on an input set to 48 kHz.
-- [ ] Build, break each, commit.
+- [x] Tests with a made-up source and disk: counted signal exact on all chosen channels; an overrun of a known length gives that gap at that frame and the sound after it is in its place; a disk that sleeps shorter than the queue makes no gap, longer makes one with the cause `Disk` and the right length; a full disk closes the take with equal lengths; begin with 100 ms before; stop before begin leaves nothing; unplugged; asleep; the clock under jitter, and 44.1 kHz found on an input set to 48 kHz.
+- [x] Build, break each, commit.
 
 ### Task 4: ALSA and the command
 
-**Files:** extend `input.rs`; modify `vsctl/{Cargo.toml,src/main.rs}`, `vs-link/src/{files,lib}.rs` (`recordings_folder()`); create `vsctl/src/capture.rs`, `vs-tracker/tests/capture.rs`, `vsctl/tests/capture.rs`.
+**Files:** extend `input.rs`; modify `vsctl/{Cargo.toml,src/main.rs}`, `vs-link/src/{files,lib}.rs` (`recordings_folder()`); create `vsctl/src/capture.rs`, `vsctl/tests/capture.rs`, `vsctl/tests/loopback.rs`.
 
 **Interfaces:** `inputs() -> Result<Vec<Input>>` (name `hw:CARD=ID,DEV=N`, card, channels, rates, digital, busy). `vsctl capture inputs`, `vsctl capture take --input NAME [--rate 44100] [--channels 1,2] [--names Kick,Snare] [--song NAME] [--seconds N]`, `vsctl capture list [SONG]`. Exit 0 for a take without a fault, 1 otherwise. Ctrl+C ends the take properly.
 
-- [ ] Tests through ALSA's own file input in a private configuration: every sample at 44.1 and 48 kHz with 2, 8 and 18 channels in 16, 24 and 32 bits; `kill -9` leaves files that open and hold all but the last second; Ctrl+C closes the take; a file size limit of the system closes it with a reason; bad channels are refused.
-- [ ] An ignored test on the kernel's loopback device in real time, with a reader stopped (`SIGSTOP`) longer than the buffer. Run by hand on ai-lab.
-- [ ] README part, full gates (`cargo test --workspace`, clippy, fmt, conformance, proofgate), commit.
+- [x] Tests through ALSA's own file input in a private configuration: every sample at 44.1 and 48 kHz with 2, 8 and 18 channels; `kill -9` leaves files that open and hold all but the last second; Ctrl+C closes the take; a file size limit of the system closes it with a reason; bad channels are refused.
+- [x] An ignored test on the kernel's loopback device in real time, with a reader stopped (`SIGSTOP`) longer than the buffer. Run by hand on ai-lab.
+- [x] README part, full gates (`cargo test --workspace`, clippy, fmt, conformance, proofgate), commit.
+
+## What came out otherwise
+
+- ALSA's file input always takes 32 bits. So 16 and 24 bits are tried in the unit test `every_format_gives_the_same_samples` and not through ALSA.
+- The command starts a take with the first sound the input gives, not with the moment it was typed.
+- With `--json`, a take also has its `folder` and its `faults`, and a take whose note is damaged is in the list with these two alone.
+- 60 changes were made to the final code on purpose, and a test notices each one. One more changed nothing, and the superfluous code it was in is gone. Two were missed at first, and the tests for the clock's drift and for a start inside a block were made better for them.
+- Codex read the code and found 12 faults, 11 of which are fixed here: lost sound that nobody was told of when an overrun came before the clock's first reading; an input held up, and so overrun, after an hour when its clock is a little fast; a new start whose moment was taken too late; a gap that a killed program had not told yet; a file that did not close and was called closed; an input that starts again for ever; the silence for a long gap eating the reserve; a system limit for files that killed the program; an odd last byte that was not there yet; a note with rate 0 that stopped the list; a wrong rate in a take under 10 s. The twelfth is a folder that is moved, with another put in its place, while a take is recorded. The README asks not to.
+- In real time on the loopback card: 12 s complete, measured at 48000.006 Hz. After a stop of 1.5 s, 72481 frames were lost, and the sound after them was 1 frame from its place. After an overrun the first reading gives the place and not the moment of the new start, because a device can take some milliseconds to start.
 
 ## Gaps / not covered
 
 - Start with the recorder, the song's place and the accuracy measurement are step 2 and need the VS-1680. The parts they use (`Begin`, `InputClock`) are built and tested here.
 - No real audio interface, no S/PDIF signal and no Mac Pro is used in this step.
 - A power cut is not tried, only a killed program.
+- The design wants the files' place checked in Ardour in this step. A take has no place before it starts with the recorder, so that belongs to step 2.

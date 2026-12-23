@@ -1,4 +1,5 @@
 //! Eight tracker lanes. A pattern is one 4/4 bar in VS Studio's actual MIDI song.
+pub mod capture;
 mod hdmi;
 mod kit;
 mod output;
