@@ -1,4 +1,5 @@
 //! Eight tracker lanes. A pattern is one 4/4 bar in VS Studio's actual MIDI song.
+mod clock;
 mod hdmi;
 mod kit;
 mod output;
@@ -8,7 +9,7 @@ pub use vs_engine::pattern::{Cell, LANES, Pattern, ROOTS, Step, edit};
 
 pub use hdmi::{HdmiOutput, hdmi_outputs};
 pub use kit::Kit;
-pub use output::{Device, Playback, Progress, Stage, devices, listen};
+pub use output::{Device, Live, Playback, Progress, Stage, devices, listen};
 pub use render::{Bus, Player, Render, export, tick_frame};
 
 pub const JUNGLE: &[u8] = include_bytes!("../../../../tracker/JUNGLE.MID");

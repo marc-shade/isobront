@@ -1,6 +1,7 @@
 //! ALSA stereo playback. A cued pass streams digital silence before and after
 //! its audio so the VS can lock to the source and stay locked until Stop.
 use super::{Bus, HdmiOutput, Kit, Player, Render, Result};
+use crate::clock::{Mark, Pace, Round};
 use alsa::{
     Direction, ValueOr,
     device_name::HintIter,
@@ -54,8 +55,13 @@ pub struct Progress {
     pub peaks: [f32; 2],
     /// Only a local HDMI preview can resume after a buffer underrun.
     pub underruns: u8,
+    /// What the device gave, in frames.
+    pub period: u64,
+    pub buffer: u64,
     pub error: Option<String>,
     written: Option<Instant>,
+    mark: Option<Mark>,
+    delay: Option<Duration>,
 }
 
 impl Progress {
@@ -85,6 +91,11 @@ impl Device {
     }
 
     fn open(&self, rate: u32) -> Result<Sink> {
+        self.open_with(rate, 256, 5)
+    }
+
+    /// `period`: the frames of a period. `periods`: how many of them the device holds.
+    fn open_with(&self, rate: u32, period: i64, periods: i64) -> Result<Sink> {
         if self.name.is_empty() || self.name.contains('\0') {
             return Err("Choose an ALSA PCM.".into());
         }
@@ -104,8 +115,8 @@ impl Device {
             .find(|&f| hw.test_format(f).is_ok())
             .ok_or("Device has no supported stereo integer PCM format.")?;
         audio(hw.set_format(format))?;
-        let frames = audio(hw.set_period_size_near(256, ValueOr::Nearest))?;
-        audio(hw.set_buffer_size_near(frames * 5))?;
+        let frames = audio(hw.set_period_size_near(period, ValueOr::Nearest))?;
+        audio(hw.set_buffer_size_near(frames * periods))?;
         audio(pcm.hw_params(&hw))?;
         let actual = audio(pcm.hw_params_current())?;
         if audio(actual.get_rate())? != rate
@@ -155,9 +166,8 @@ impl Sink {
         Ok(())
     }
 
-    fn write(&self, samples: &[[f32; 2]], mut monitor: Option<&mut u8>) -> Result<()> {
-        let hdmi = monitor.is_some();
-        let mut bytes = [0u8; 8192];
+    /// The samples in the device's format. Returns how many bytes they are.
+    fn pack(&self, samples: &[[f32; 2]], bytes: &mut [u8; 8192]) -> usize {
         let mut offset = 0;
         for &x in samples.iter().flatten() {
             if self.format == Format::s16() {
@@ -180,6 +190,27 @@ impl Sink {
                 }
             }
         }
+        offset
+    }
+
+    /// The period and the buffer that the device gave, in frames.
+    fn sizes(&self) -> Result<(u64, u64)> {
+        let params = audio(self.pcm.hw_params_current())?;
+        Ok((audio(params.get_period_size())?.max(0) as u64, audio(params.get_buffer_size())?.max(0) as u64))
+    }
+
+    /// A block of a stream that stays open. Returns how often the pipe broke.
+    fn write_live(&self, samples: &[[f32; 2]]) -> Result<u8> {
+        let mut bytes = [0u8; 8192];
+        let length = self.pack(samples, &mut bytes);
+        let io = self.pcm.io_bytes();
+        keep_writing(&bytes[..length], length / samples.len(), |rest| io.writei(rest), || self.pcm.prepare())
+    }
+
+    fn write(&self, samples: &[[f32; 2]], mut monitor: Option<&mut u8>) -> Result<()> {
+        let hdmi = monitor.is_some();
+        let mut bytes = [0u8; 8192];
+        let offset = self.pack(samples, &mut bytes);
         let bytes_per_frame = offset / samples.len();
         let io = self.pcm.io_bytes();
         let mut start = 0;
@@ -191,8 +222,7 @@ impl Sink {
                     // Never retry a take, switch devices, or hide persistent loss.
                     if let Some(count) = monitor.take()
                         && *count < 3
-                        && std::io::Error::from_raw_os_error(e.errno()).kind()
-                            == std::io::ErrorKind::BrokenPipe
+                        && broken(&e)
                     {
                         self.pcm.prepare().map_err(|why| format!("HDMI interrupted. {e}. {why}"))?;
                         *count += 1;
@@ -222,11 +252,31 @@ impl Sink {
     }
 }
 
+fn broken(pipe: &alsa::Error) -> bool {
+    std::io::Error::from_raw_os_error(pipe.errno()).kind() == std::io::ErrorKind::BrokenPipe
+}
+
 enum Cue {
     Play(Instant),
     Hold,
     Reset(Bus),
-    Arrange { frame: Option<u64>, looping: bool },
+    Arrange {
+        frame: Option<u64>,
+        looping: bool,
+    },
+    /// A strike, or with velocity 0 a release, and when it was.
+    Blow {
+        lane: u8,
+        key: u8,
+        velocity: u8,
+        at: Instant,
+    },
+    /// The song begins at its first step, or rests.
+    Song(bool),
+    /// Other notes for the round that plays.
+    Change(Box<Render>),
+    /// Another song. True: it plays at once.
+    Load(Box<Render>, bool),
 }
 
 /// Earliest time the last frame submitted to ALSA could reach the recorder.
@@ -258,6 +308,8 @@ enum Mode {
     Play,
     Hdmi,
     Cue,
+    /// It stays open for the pads, on an ALSA device or a display.
+    Live,
 }
 
 pub struct Playback {
@@ -266,6 +318,8 @@ pub struct Playback {
     cue: mpsc::Sender<Cue>,
     cued: AtomicBool,
     progress: Arc<Mutex<Progress>>,
+    /// The round of the song that the stream has.
+    round: Mutex<Round>,
     worker: Option<JoinHandle<()>>,
 }
 impl Playback {
@@ -280,6 +334,53 @@ impl Playback {
         Self::launch(move || display.device(), render, bus, Mode::Hdmi)
     }
 
+    /// An output that stays open for the pads. It rests until the song is
+    /// started, and never ends by itself.
+    pub fn live(device: Device, render: Render, bus: Bus) -> Result<Self> {
+        Self::launch(move || Ok(device), render, bus, Mode::Live)
+    }
+
+    /// The same on a display.
+    pub fn live_hdmi(display: HdmiOutput, render: Render, bus: Bus) -> Result<Self> {
+        Self::launch(move || display.live_device(), render, bus, Mode::Live)
+    }
+
+    /// What plays strikes on this stream. A recording pass has none.
+    pub fn handle(&self) -> Option<Live> {
+        (self.mode != Mode::Cue).then(|| Live {
+            cue: self.cue.clone(),
+            stop: self.stop.clone(),
+            progress: self.progress.clone(),
+            live: self.mode == Mode::Live,
+        })
+    }
+
+    /// Other notes for the round that plays.
+    pub fn take_over(&self, render: Render) -> Result<()> {
+        if self.mode == Mode::Cue {
+            return Err("A recording pass keeps its song.".into());
+        }
+        if render.round() != *self.round.lock().unwrap() {
+            return Err("The song has another tempo or length now.".into());
+        }
+        self.cue.send(Cue::Change(Box::new(render))).map_err(|e| e.to_string())
+    }
+
+    /// Another song on a stream that stays open. `play`: it begins at once.
+    pub fn load(&self, render: Render, play: bool) -> Result<()> {
+        if self.mode != Mode::Live {
+            return Err("Only an output that stays open takes another song.".into());
+        }
+        if render.rate() != self.progress().rate {
+            return Err("The output is open at another rate.".into());
+        }
+        let mut round = self.round.lock().unwrap();
+        let other = render.round();
+        self.cue.send(Cue::Load(Box::new(render), play)).map_err(|e| e.to_string())?;
+        *round = other;
+        Ok(())
+    }
+
     fn launch(
         device: impl FnOnce() -> Result<Device> + Send + 'static,
         render: Render,
@@ -289,7 +390,8 @@ impl Playback {
         if !bus.valid() || (mode == Mode::Cue && matches!(bus, Bus::Solo(_))) {
             return Err("Choose a mix or two individual lanes.".into());
         }
-        if !render.sounds(bus) {
+        // A stream that stays open plays strikes, also on a song without a note.
+        if mode != Mode::Live && !render.sounds(bus) {
             return Err("No notes on this output in the chosen bars.".into());
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -301,9 +403,14 @@ impl Playback {
             format: String::new(),
             peaks: [0.0; 2],
             underruns: 0,
+            period: 0,
+            buffer: 0,
             error: None,
             written: None,
+            mark: None,
+            delay: None,
         }));
+        let round = Mutex::new(render.round());
         let (cue, receive) = mpsc::channel();
         let (quit, report) = (stop.clone(), progress.clone());
         let worker = thread::Builder::new()
@@ -312,10 +419,12 @@ impl Playback {
                 let outcome = device().and_then(|pcm| play(pcm, render, bus, mode, receive, &quit, &report));
                 let mut last = report.lock().unwrap();
                 last.error = outcome.err();
+                last.mark = None;
+                last.delay = None;
                 last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { mode, stop, cue, cued: AtomicBool::new(false), progress, worker: Some(worker) })
+        Ok(Self { mode, stop, cue, cued: AtomicBool::new(false), progress, round, worker: Some(worker) })
     }
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
@@ -375,6 +484,87 @@ impl Playback {
         }
     }
 }
+/// Plays strikes and the song on a stream, from any thread. Nothing here waits.
+#[derive(Clone)]
+pub struct Live {
+    cue: mpsc::Sender<Cue>,
+    stop: Arc<AtomicBool>,
+    progress: Arc<Mutex<Progress>>,
+    /// It stays open, so the song can be started and stopped on it.
+    live: bool,
+}
+
+impl Live {
+    /// A strike on this lane and key. Velocity 0 lets the note go. False if
+    /// the stream did not take it.
+    pub fn play(&self, lane: u8, key: u8, velocity: u8) -> bool {
+        // A release is always sent, so that no note hangs.
+        (velocity == 0 || self.up())
+            && self.cue.send(Cue::Blow { lane, key, velocity, at: Instant::now() }).is_ok()
+    }
+
+    /// The stream writes, and nobody asked it to stop.
+    fn up(&self) -> bool {
+        let progress = self.progress.lock().unwrap();
+        matches!(progress.stage, Stage::Playing | Stage::Holding)
+            && !progress.stalled()
+            && !self.stop.load(Ordering::Acquire)
+    }
+
+    /// The song from its first step, round and round, or its end.
+    pub fn song(&self, play: bool) -> bool {
+        self.live && (!play || self.up()) && self.cue.send(Cue::Song(play)).is_ok()
+    }
+
+    /// The tick of the song that was heard at this time.
+    pub fn heard(&self, at: Instant) -> Option<u32> {
+        self.progress.lock().unwrap().mark?.heard(at)
+    }
+
+    /// The first tick and the end of what plays.
+    pub fn span(&self) -> Option<(u32, u32)> {
+        let mark = self.progress.lock().unwrap().mark?;
+        Some((mark.round.begin, mark.round.end))
+    }
+
+    /// How long a frame waits in the device.
+    pub fn delay(&self) -> Option<Duration> {
+        self.progress.lock().unwrap().delay
+    }
+}
+
+/// Writes a whole block and goes on after a broken pipe. `write` takes bytes
+/// and says how many frames it took. Returns how often the pipe broke.
+fn keep_writing(
+    block: &[u8],
+    frame: usize,
+    mut write: impl FnMut(&[u8]) -> alsa::Result<usize>,
+    mut recover: impl FnMut() -> alsa::Result<()>,
+) -> Result<u8> {
+    let stopped = |why: alsa::Error| format!("The output stopped. Check it and open it again. {why}");
+    // `row`: how often it broke since it last took something.
+    let (mut start, mut broke, mut row) = (0, 0u8, 0);
+    while start < block.len() {
+        match write(&block[start..]) {
+            Ok(0) => return Err("ALSA accepted no audio.".into()),
+            Ok(frames) => {
+                start += frames * frame;
+                row = 0;
+            }
+            Err(pipe) if broken(&pipe) && row < MENDS => {
+                recover().map_err(stopped)?;
+                broke = broke.saturating_add(1);
+                row += 1;
+            }
+            Err(why) => return Err(stopped(why)),
+        }
+    }
+    Ok(broke)
+}
+
+/// A device that breaks this often in a row without taking a frame is gone.
+const MENDS: u8 = 8;
+
 impl Drop for Playback {
     fn drop(&mut self) {
         self.stop();
@@ -393,16 +583,33 @@ fn play(
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
-    let sink = device.open(render.rate())?;
-    let wait = mode == Mode::Cue;
-    let mut underruns = 0;
+    let (wait, live) = (mode == Mode::Cue, mode == Mode::Live);
+    // A strike must not wait long in the device.
+    let sink = if live { device.open_with(render.rate(), 128, 3)? } else { device.open(render.rate())? };
+    let mut underruns: u8 = 0;
     let mut priming = if wait { sink.cue_threshold()? } else { 0 };
-    let mut stage = if wait { Stage::Opening } else { Stage::Playing };
+    let mut stage = match mode {
+        Mode::Cue => Stage::Opening,
+        Mode::Live => Stage::Holding,
+        Mode::Play | Mode::Hdmi => Stage::Playing,
+    };
+    let mut pace = Pace::new(Instant::now());
+    // The frames of the song since it began at its place.
+    let mut since = 0;
     let mut block = vec![[0.0; 2]; sink.frames];
     let mut remaining = 0;
     let mut clock = None;
-    progress.lock().unwrap().format = sink.format.to_string();
+    {
+        let (period, buffer) = sink.sizes()?;
+        let mut p = progress.lock().unwrap();
+        p.format = sink.format.to_string();
+        (p.period, p.buffer) = (period, buffer);
+    }
     while !stop.load(Ordering::Acquire) {
+        if live {
+            // A strike that comes during the wait goes into this block.
+            thread::sleep(pace.wait(Instant::now()));
+        }
         while let Ok(cue) = trigger.try_recv() {
             match cue {
                 Cue::Play(at) => {
@@ -427,8 +634,27 @@ fn play(
                     }
                     if let Some(at) = frame {
                         render.locate(at)?;
+                        since = 0;
                     }
                     render.set_looping(looping);
+                }
+                Cue::Blow { lane, key, velocity, at } => {
+                    render.blow(lane, key, velocity, at.elapsed());
+                }
+                Cue::Song(true) => {
+                    render.restart();
+                    since = 0;
+                    stage = Stage::Playing;
+                }
+                Cue::Song(false) => {
+                    render.rest();
+                    stage = Stage::Holding;
+                }
+                Cue::Change(other) => render.take_over(*other)?,
+                Cue::Load(other, play) => {
+                    render = *other;
+                    since = 0;
+                    stage = if play { Stage::Playing } else { Stage::Holding };
                 }
             }
         }
@@ -441,10 +667,18 @@ fn play(
             }
             *frame = match stage {
                 Stage::Playing => match render.next_parts() {
-                    Some(x) => bus.stereo(x),
+                    Some(x) => {
+                        since += 1;
+                        bus.stereo(x)
+                    }
                     None if wait => {
                         stage = Stage::Holding;
                         [0.0; 2]
+                    }
+                    // The song ended. The stream stays open for the pads.
+                    None if live => {
+                        stage = Stage::Holding;
+                        bus.stereo(render.rest_parts())
                     }
                     None => {
                         stage = Stage::Finished;
@@ -455,6 +689,7 @@ fn play(
                     remaining -= 1;
                     [0.0; 2]
                 }
+                _ if live => bus.stereo(render.rest_parts()),
                 _ => [0.0; 2],
             };
             for ch in 0..2 {
@@ -462,10 +697,17 @@ fn play(
             }
             n += 1;
         }
-        if n > 0 {
+        if n > 0 && live {
+            underruns = underruns.saturating_add(sink.write_live(&block[..n])?);
+        } else if n > 0 {
             sink.write(&block[..n], (mode == Mode::Hdmi).then_some(&mut underruns))?;
         }
         let written = Instant::now();
+        // What the device still holds. One that cannot say holds nothing.
+        let waits = if wait { 0 } else { sink.pcm.delay().map_or(0, |frames| frames.max(0) as u64) };
+        if live {
+            pace.wrote(Duration::from_secs_f64(n as f64 / f64::from(sink.rate)), waits, written);
+        }
         if stage == Stage::Opening {
             priming = priming.saturating_sub(n);
             if priming == 0 {
@@ -489,6 +731,15 @@ fn play(
             p.bus = bus;
             p.elapsed = render.elapsed();
             p.underruns = underruns;
+            p.mark = (!wait && stage == Stage::Playing).then(|| Mark {
+                round: render.round(),
+                looping: render.looping(),
+                at: written,
+                frame: render.elapsed(),
+                waits,
+                since,
+            });
+            p.delay = (!wait).then(|| Duration::from_secs_f64(waits as f64 / f64::from(sink.rate)));
             let decay = (-10.0 * n as f32 / sink.rate as f32).exp();
             for (old, current) in p.peaks.iter_mut().zip(peak) {
                 *old = (*old * decay).max(current);
@@ -565,6 +816,149 @@ pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EPIPE: i32 = 32;
+    const EIO: i32 = 5;
+
+    /// A device that takes at most `most` frames of 8 bytes at a time and
+    /// fails at these calls with these errors. The crate keeps them positive.
+    fn written(most: usize, fails: &[(usize, i32)], mends: bool) -> (Result<u8>, Vec<u8>, usize) {
+        let block: Vec<u8> = (0..=255).collect();
+        let (mut taken, mut calls, mut mended) = (Vec::new(), 0, 0);
+        let outcome = keep_writing(
+            &block,
+            8,
+            |bytes| {
+                calls += 1;
+                if let Some(&(_, errno)) = fails.iter().find(|(call, _)| *call == calls) {
+                    return Err(alsa::Error::new("snd_pcm_writei", errno));
+                }
+                let frames = (bytes.len() / 8).min(most);
+                taken.extend(&bytes[..frames * 8]);
+                Ok(frames)
+            },
+            || {
+                mended += 1;
+                if mends { Ok(()) } else { Err(alsa::Error::new("snd_pcm_prepare", EIO)) }
+            },
+        );
+        (outcome, taken, mended)
+    }
+
+    #[test]
+    fn a_block_is_written_whole_and_goes_on_after_a_broken_pipe() {
+        let block: Vec<u8> = (0..=255).collect();
+        // The device takes all of it at once, or in pieces.
+        assert_eq!(written(64, &[], true), (Ok(0), block.clone(), 0));
+        assert_eq!(written(5, &[], true), (Ok(0), block.clone(), 0));
+        // The pipe breaks at the first call, in the middle, and twice in a row.
+        // Each time the device is made ready, and the rest follows: nothing
+        // twice, nothing left out.
+        assert_eq!(written(5, &[(1, EPIPE)], true), (Ok(1), block.clone(), 1));
+        assert_eq!(written(5, &[(3, EPIPE), (4, EPIPE), (6, EPIPE)], true), (Ok(3), block.clone(), 3));
+        // It breaks before each piece: that is often, but never twice in a row.
+        let each: Vec<_> = (0..12).map(|piece| (2 * piece + 1, EPIPE)).collect();
+        assert_eq!(written(3, &each, true), (Ok(11), block, 11));
+    }
+
+    /// A handle on a stream in this state, what the stream is sent, and its stop.
+    fn handle(stage: Stage, written: Option<Instant>, live: bool) -> (Live, Receiver<Cue>, Arc<AtomicBool>) {
+        let progress = Progress {
+            stage,
+            bus: Bus::Mix,
+            elapsed: 0,
+            rate: 44100,
+            format: String::new(),
+            peaks: [0.0; 2],
+            underruns: 0,
+            period: 0,
+            buffer: 0,
+            error: None,
+            written,
+            mark: None,
+            delay: None,
+        };
+        let (cue, sent) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        (Live { cue, stop: stop.clone(), progress: Arc::new(Mutex::new(progress)), live }, sent, stop)
+    }
+
+    /// What was sent: a strike with its lane, key and velocity, or the song.
+    fn sent(cues: &Receiver<Cue>) -> Vec<(u8, u8, u8)> {
+        let told = |cue| match cue {
+            Cue::Blow { lane, key, velocity, at } => {
+                assert!(at.elapsed() < Duration::from_secs(1));
+                (lane, key, velocity)
+            }
+            Cue::Song(play) => (255, 255, u8::from(play)),
+            _ => panic!("another cue"),
+        };
+        cues.try_iter().map(told).collect()
+    }
+
+    /// A strike, the start of the song, a release and the end of the song.
+    /// Returns which of them the stream was sent.
+    fn tried(live: &Live, cues: &Receiver<Cue>) -> Vec<(u8, u8, u8)> {
+        let taken = [live.play(3, 61, 90), live.song(true), live.play(3, 61, 0), live.song(false)];
+        let all = [(3, 61, 90), (255, 255, 1), (3, 61, 0), (255, 255, 0)];
+        let due: Vec<_> =
+            all.into_iter().zip(taken).filter_map(|(cue, taken)| taken.then_some(cue)).collect();
+        assert_eq!(sent(cues), due);
+        due
+    }
+
+    #[test]
+    fn a_strike_goes_only_to_a_stream_that_is_up_and_a_release_always() {
+        let now = Some(Instant::now());
+        let (strike, start, release, end) = ((3, 61, 90), (255, 255, 1), (3, 61, 0), (255, 255, 0));
+        for stage in [Stage::Opening, Stage::Ready, Stage::Lead, Stage::Finished, Stage::Failed] {
+            let (live, cues, _) = handle(stage, now, true);
+            assert_eq!(tried(&live, &cues), [release, end], "{stage:?}");
+        }
+        for stage in [Stage::Playing, Stage::Holding] {
+            let (live, cues, _) = handle(stage, now, true);
+            assert_eq!(tried(&live, &cues), [strike, start, release, end], "{stage:?}");
+            // The stream wrote nothing for too long.
+            let late = Instant::now().checked_sub(Duration::from_millis(300));
+            assert!(late.is_some());
+            let (live, cues, _) = handle(stage, late, true);
+            assert_eq!(tried(&live, &cues), [release, end], "{stage:?}");
+            // It was asked to stop.
+            let (live, cues, stop) = handle(stage, now, true);
+            stop.store(true, Ordering::Release);
+            assert_eq!(tried(&live, &cues), [release, end], "{stage:?}");
+        }
+        // A preview plays strikes. The song is not started or stopped on it.
+        let (live, cues, _) = handle(Stage::Playing, now, false);
+        assert_eq!(tried(&live, &cues), [strike, release]);
+        // The stream is gone.
+        let (live, cues, _) = handle(Stage::Holding, now, true);
+        drop(cues);
+        assert_eq!(
+            [live.play(3, 61, 90), live.song(true), live.play(3, 61, 0), live.song(false)],
+            [false; 4]
+        );
+    }
+
+    #[test]
+    fn a_device_that_is_gone_ends_the_writing() {
+        // Another error than a broken pipe is not mended.
+        let (outcome, taken, mended) = written(5, &[(3, EIO)], true);
+        assert!(outcome.unwrap_err().starts_with("The output stopped."));
+        assert_eq!((taken.len(), mended), (80, 0));
+        // The device cannot be made ready again.
+        let (outcome, taken, mended) = written(5, &[(2, EPIPE)], false);
+        assert!(outcome.unwrap_err().starts_with("The output stopped."));
+        assert_eq!((taken.len(), mended), (40, 1));
+        // It takes nothing.
+        let (outcome, _, mended) = written(0, &[], true);
+        assert_eq!((outcome, mended), (Err("ALSA accepted no audio.".into()), 0));
+        // The pipe breaks at every call: this ends, and nothing was taken.
+        let always: Vec<_> = (1..=1000).map(|call| (call, EPIPE)).collect();
+        let (outcome, taken, mended) = written(5, &always, true);
+        assert!(outcome.unwrap_err().starts_with("The output stopped."));
+        assert_eq!((taken.len(), mended), (0, 8));
+    }
 
     #[test]
     fn cue_buffers_whole_periods_even_when_writes_are_smaller() {

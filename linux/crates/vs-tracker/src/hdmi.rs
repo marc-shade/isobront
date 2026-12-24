@@ -23,6 +23,17 @@ impl HdmiOutput {
         }
         Ok(Device { name: self.pcm.clone(), digital: false })
     }
+
+    /// The device for a stream that stays open: it waits as little as it can.
+    pub(crate) fn live_device(&self) -> Result<Device> {
+        let Device { name, digital } = self.device()?;
+        Ok(Device { name: quick(&name), digital })
+    }
+}
+
+/// The name of the PCM with the small buffer of a stream that stays open.
+fn quick(pcm: &str) -> String {
+    pcm.replace("PERIOD_BYTES=16384,BUFFER_BYTES=81920", "PERIOD_BYTES=1024,BUFFER_BYTES=3072")
 }
 
 fn desktop_sinks(data: &[u8]) -> Result<Vec<HdmiOutput>> {
@@ -83,4 +94,22 @@ pub fn hdmi_outputs() -> Result<Vec<HdmiOutput>> {
         .filter(|pcm| pcm == "hdmi" || pcm.starts_with("hdmi:"))
         .map(|pcm| HdmiOutput { label: format!("ALSA  {pcm}"), pcm })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_stays_open_asks_for_a_small_buffer() {
+        // 128 frames of two 32-bit samples are 1024 bytes.
+        assert_eq!(
+            quick(
+                "pipewire:NODE=alsa_output.pci-0000_05_00.1.hdmi-stereo,PERIOD_BYTES=16384,BUFFER_BYTES=81920"
+            ),
+            "pipewire:NODE=alsa_output.pci-0000_05_00.1.hdmi-stereo,PERIOD_BYTES=1024,BUFFER_BYTES=3072"
+        );
+        // A direct ALSA name has no sizes in it.
+        assert_eq!(quick("hdmi:CARD=NVidia,DEV=0"), "hdmi:CARD=NVidia,DEV=0");
+    }
 }
