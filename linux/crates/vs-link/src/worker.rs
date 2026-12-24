@@ -1,8 +1,9 @@
 use crate::{
     Desk, LOCK, LinkError, SOCKET, SendError, Target,
+    mikro::{Mikro, MikroAt, Said},
     port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
-    settings::{Keeper, Settings},
+    settings::{Keeper, MikroChoice, Settings},
     surface::Surface,
     synths::{Present, Synths},
 };
@@ -39,6 +40,9 @@ pub(crate) enum Event {
     Ended(Source, u64),
     /// The settings were written, or could not be.
     Settings(Option<String>),
+    /// From now on a Mikro is used.
+    UseMikro(MikroAt),
+    Mikro(u64, Said),
     /// A command is waiting in the engine.
     Wake,
     Stop,
@@ -184,6 +188,13 @@ impl Link {
         lock(&self.shared.published).tracker.replace(false).unwrap_or(false)
     }
 
+    /// Lets a Maschine Mikro control the recorder. Only a program with a
+    /// window asks for that, so that no other one takes it away.
+    pub fn use_mikro(&self, at: MikroAt) {
+        // The worker is gone only while the program is closing.
+        let _ = self.shared.events.send(Event::UseMikro(at));
+    }
+
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
         let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
@@ -202,6 +213,7 @@ impl Link {
         engine.ports().keyboard.clone_from(&chosen.keyboard);
         engine.ports().surface.clone_from(&chosen.surface);
         engine.ports().synths.clone_from(&chosen.synths);
+        engine.mikro_chosen(chosen.mikro.on, chosen.mikro.mode);
         engine.ports().troubles.extend(broken.clone());
         let shared = Arc::new(Shared {
             published: Mutex::new(Published {
@@ -234,6 +246,7 @@ impl Link {
             turn: 0,
             synths: Synths::default(),
             surface: Surface::default(),
+            mikro: Mikro::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: keeper.transpose()?,
@@ -369,6 +382,7 @@ struct Worker {
     turn: usize,
     synths: Synths,
     surface: Surface,
+    mikro: Mikro,
     present: Present,
     /// Keys of the song that sound at the recorder's port.
     recorder_keys: Keys,
@@ -421,7 +435,14 @@ impl Worker {
                         self.unsaved = trouble;
                         self.look_after_synths();
                     }
-                    Event::Bytes(..) | Event::Closed(..) => {}
+                    Event::UseMikro(at) => {
+                        self.mikro.use_it(at);
+                        self.look_after_synths();
+                    }
+                    Event::Mikro(generation, said) if generation == self.mikro.generation() => {
+                        self.mikro_said(said);
+                    }
+                    Event::Bytes(..) | Event::Closed(..) | Event::Mikro(..) => {}
                     Event::Heard(..) | Event::Ended(..) | Event::Wake => {}
                     Event::Stop => {
                         let mut engine = lock(&self.shared.engine);
@@ -434,6 +455,8 @@ impl Worker {
                                 eprintln!("Could not stop the Tracker pass on exit: {error}");
                             }
                         }
+                        // Nothing that is held there winds on.
+                        engine.mikro_open(false, self.shared.now());
                         engine.silence();
                         drop(engine);
                         self.transmit();
@@ -448,6 +471,19 @@ impl Worker {
         }
     }
 
+    fn mikro_said(&mut self, said: Said) {
+        let now = self.shared.now();
+        let mut engine = lock(&self.shared.engine);
+        match said {
+            Said::Touched(touch) => engine.mikro_touched(touch, now),
+            Said::Drawn(page) => engine.mikro_drawn(&page, now),
+            Said::Gone(why) => {
+                self.mikro.gone(&why);
+                engine.mikro_open(false, now);
+            }
+        }
+    }
+
     fn transmit(&mut self) {
         let mut engine = lock(&self.shared.engine);
         let messages = engine.poll(self.shared.now());
@@ -455,19 +491,30 @@ impl Worker {
         self.due = engine.next_due();
         let online = engine.state().link == Status::Online;
         let ports = &engine.state().ports;
+        let mikro = MikroChoice { on: engine.state().mikro.on, mode: engine.state().mikro.mode };
         let old = &self.chosen;
-        let same =
-            ports.keyboard == old.keyboard && ports.surface == old.surface && ports.synths == old.synths;
+        let same = ports.keyboard == old.keyboard
+            && ports.surface == old.surface
+            && ports.synths == old.synths
+            && mikro == old.mikro;
         let chosen = (!same).then(|| Settings {
             keyboard: ports.keyboard.clone(),
             surface: ports.surface.clone(),
             synths: ports.synths.clone(),
+            mikro,
         });
         if same && engine.state().surface.open != self.surface.is_open() {
             // It ended, or was chosen away and back before anybody looked.
             engine.surface_open(self.surface.is_open());
         }
+        if same && engine.state().mikro.open != self.mikro.is_open() {
+            // It was switched off and on before anybody looked.
+            engine.mikro_open(self.mikro.is_open(), self.shared.now());
+        }
         let lamps = engine.lamps();
+        if self.mikro.is_open() {
+            self.mikro.show(engine.mikro_lamps(), engine.state().page());
+        }
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
         drop(engine);
@@ -549,12 +596,18 @@ impl Worker {
         let chosen = self.chosen.surface.as_deref();
         troubles.extend(self.surface.look_after(chosen, &self.present, recorder, &self.shared.events));
         let surface = (self.surface.generation() != before).then(|| self.surface.is_open());
+        let mikro = self.mikro.generation();
+        troubles.extend(self.mikro.look_after(self.chosen.mikro.on, &self.shared.events));
+        let mikro = (self.mikro.generation() != mikro).then(|| self.mikro.is_open());
         troubles.extend(self.unsaved.clone());
         let names = |list: &[PortInfo]| list.iter().map(|p| p.name.clone()).collect();
         let mut engine = lock(&self.shared.engine);
         engine.keyboard_apart(self.synths.has_keyboard());
         if let Some(open) = surface {
             engine.surface_open(open);
+        }
+        if let Some(open) = mikro {
+            engine.mikro_open(open, self.shared.now());
         }
         let ports = engine.ports();
         ports.inputs = names(&self.present.inputs);
@@ -743,6 +796,7 @@ mod tests {
             turn: 0,
             synths: Synths::default(),
             surface: Surface::default(),
+            mikro: Mikro::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: None,

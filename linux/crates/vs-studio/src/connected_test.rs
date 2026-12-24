@@ -25,6 +25,35 @@ impl Drop for Model {
     }
 }
 
+/// Buttons of a Maschine Mikro, as bits of its first report.
+const ENTER: u32 = 1 << 7;
+const REC: u32 = 1 << 17;
+
+/// A Mikro that holds the buttons it is told to.
+struct Fingers(Receiver<u32>);
+
+impl vs_link::Wire for Fingers {
+    fn read(&mut self, report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+        let Ok(held) = self.0.recv_timeout(limit) else { return Ok(0) };
+        report[0] = 1;
+        report[1..5].copy_from_slice(&held.to_le_bytes());
+        report[5] = 0;
+        Ok(6)
+    }
+    fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn light(&mut self, _: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn tap(mikro: &mpsc::Sender<u32>, button: u32) {
+    for held in [button, 0] {
+        mikro.send(held).unwrap();
+    }
+}
+
 type Window<'a> = Harness<'a, App>;
 
 fn click(w: &mut Window, name: &str) {
@@ -135,7 +164,13 @@ fn connected_transfer() {
     assert_eq!(ready, "ready\n");
 
     let target = Target::Pipes { rx, tx };
-    let app = App::new(&egui::Context::default(), target.clone(), true, true);
+    let mut app = App::new(&egui::Context::default(), target.clone(), true, true);
+    let (mikro, held) = mpsc::channel();
+    let mut held = Some(held);
+    app.mikro = Some(Box::new(move || {
+        let mut held = held.take();
+        MikroAt::Model(Box::new(move || Some(Box::new(Fingers(held.take()?)))))
+    }));
     let mut w =
         Harness::builder().with_size(vec2(1600.0, 900.0)).with_context_setup(theme::install).build_ui_state(
             move |ui, app: &mut App| {
@@ -218,17 +253,25 @@ fn connected_transfer() {
     wait(&mut w, "pre-existing route", |_, s| s.routes().is_some_and(|r| r.get(4, Strip::Input(2))));
     let backups = vs_link::RouteFiles::open().unwrap();
     assert!(backups.names().unwrap().is_empty());
-    transfer_passes(&mut w, &client, &dir, digital, false);
+    wait(&mut w, "Mikro", |_, s| s.mikro.open);
+    transfer_passes(&mut w, &client, &mikro, &dir, digital, false);
     // Keep just the Snare and Keys. This needs a right-only pass, a jump
     // over two empty pairs and a left-only pass, with no partner erased.
     let remove =
         [0, 2, 3, 4, 5, 7].into_iter().flat_map(|i| before.song.notes(i, 0, before.song.end())).collect();
     w.state().desk.send(Command::Song(SongCommand::Notes { remove, add: vec![] })).unwrap();
     w.run_steps(4);
-    transfer_passes(&mut w, &client, &dir, digital, true);
+    transfer_passes(&mut w, &client, &mikro, &dir, digital, true);
 }
 
-fn transfer_passes(w: &mut Window, client: &Client, dir: &Path, digital: bool, sparse: bool) {
+fn transfer_passes(
+    w: &mut Window,
+    client: &Client,
+    mikro: &mpsc::Sender<u32>,
+    dir: &Path,
+    digital: bool,
+    sparse: bool,
+) {
     let song = w.state().desk.state().session.song.clone();
     let backups = vs_link::RouteFiles::open().unwrap();
     let mut passes = Vec::new();
@@ -360,8 +403,19 @@ fn transfer_passes(w: &mut Window, client: &Client, dir: &Path, digital: bool, s
             _ => {}
         }
         wait(w, "output ready", |w, _| w.query_by_label("Review…").is_some());
-        click(w, "Review…");
+        // One pass is asked for and started on the Mikro.
+        let there = !sparse && n == 3;
+        if there {
+            tap(mikro, REC);
+        } else {
+            click(w, "Review…");
+        }
         wait(w, "fresh arm check", |w, _| w.query_by_label("Start recording").is_some());
+        if there {
+            let state = w.state().desk.state();
+            let pass = state.question.as_ref().and_then(|question| question.pass.clone());
+            assert!(pass.is_some_and(|pass| state.page().text().contains(&pass[..4])));
+        }
         if sparse {
             let track = [2, 7][n];
             assert!(w.query_by_label(&format!("Record on track {track}?")).is_some());
@@ -384,8 +438,19 @@ fn transfer_passes(w: &mut Window, client: &Client, dir: &Path, digital: bool, s
             });
         }
         assert_eq!(w.state().desk.state().record, Record::Off);
-        click(w, "Start recording");
-        wait(w, "MIDI Start", |_, s| s.print.is_some_and(|run| run.started.is_some()));
+        if there {
+            // Its display has to name the tracks for a moment.
+            let named = Instant::now();
+            wait(w, "time to read", |_, _| named.elapsed() > Duration::from_millis(800));
+            tap(mikro, ENTER);
+        } else {
+            click(w, "Start recording");
+        }
+        // The window takes the question away in the frame after the state has none.
+        wait(w, "MIDI Start", |w, s| {
+            s.print.is_some_and(|run| run.started.is_some()) && w.query_by_label("Start recording").is_none()
+        });
+        assert!(w.state().desk.state().question.is_none());
         assert_eq!(w.state().desk.state().print.unwrap().target, reviewed);
         w.key_press(Key::Num1);
         w.run_steps(4);

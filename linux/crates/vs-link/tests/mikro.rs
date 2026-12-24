@@ -1,0 +1,303 @@
+//! A model of the Maschine Mikro at one end and the recorder model from
+//! `virtual_vs_midi.py` at the other. The real Mikro is never opened here.
+use std::{
+    fs,
+    io::{self, BufRead, BufReader},
+    path::PathBuf,
+    process::{Child, Command as Process, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use vs_engine::{Control, Link as Status, MikroMode, Motion, Record, State, Value};
+use vs_link::{Desk, Link, MikroAt, Options, Target, Wire};
+use vs_proto::{Param, Strip};
+
+/// Bits in its first report.
+const ENTER: u32 = 1 << 7;
+const AHEAD: u32 = 1 << 14;
+const PLAY: u32 = 1 << 16;
+const REC: u32 = 1 << 17;
+const MUTE: u32 = 1 << 27;
+/// Its own number of pad 3.
+const THIRD: u16 = 2;
+/// Places of lamps in the report with all of them.
+const PLAY_LAMP: usize = 1 + 10;
+const REC_LAMP: usize = 1 + 9;
+const THIRD_LAMP: usize = 1 + 21;
+const BRIGHT: u8 = 31;
+
+#[derive(Default)]
+struct Shown {
+    lamps: Vec<u8>,
+    pictures: usize,
+    light: bool,
+}
+
+struct Model {
+    reports: Receiver<Vec<u8>>,
+    shown: Arc<Mutex<Shown>>,
+}
+
+impl Wire for Model {
+    fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
+        match self.reports.recv_timeout(limit) {
+            Ok(sent) => {
+                report[..sent.len()].copy_from_slice(&sent);
+                Ok(sent.len())
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(0),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("unplugged")),
+        }
+    }
+    fn write(&mut self, report: &[u8]) -> io::Result<()> {
+        let mut shown = self.shown.lock().unwrap();
+        match report[0] {
+            0x80 => shown.lamps = report.into(),
+            _ => shown.pictures += 1,
+        }
+        Ok(())
+    }
+    fn light(&mut self, on: bool) -> io::Result<()> {
+        self.shown.lock().unwrap().light = on;
+        Ok(())
+    }
+}
+
+/// The hands on it. It is plugged in again each time after it was pulled out.
+struct Hands {
+    cable: Arc<Mutex<Option<Sender<Vec<u8>>>>>,
+    shown: Arc<Mutex<Shown>>,
+}
+
+impl Hands {
+    fn new() -> (Self, MikroAt) {
+        let hands = Self { cable: Arc::default(), shown: Arc::default() };
+        let (cable, shown) = (hands.cable.clone(), hands.shown.clone());
+        let next = move || {
+            let (sender, reports) = mpsc::channel();
+            *cable.lock().unwrap() = Some(sender);
+            Some(Box::new(Model { reports, shown: shown.clone() }) as Box<dyn Wire>)
+        };
+        (hands, MikroAt::Model(Box::new(next)))
+    }
+
+    fn send(&self, report: Vec<u8>) {
+        self.cable.lock().unwrap().as_ref().unwrap().send(report).unwrap();
+    }
+
+    /// These are held from now on, and no others.
+    fn hold(&self, buttons: u32) {
+        self.send([&[1][..], &buttons.to_le_bytes(), &[0]].concat());
+    }
+
+    fn tap(&self, button: u32) {
+        self.hold(button);
+        self.hold(0);
+    }
+
+    /// One pad goes down and comes up again.
+    fn strike(&self, index: u16) {
+        for pressure in std::iter::repeat_n(1500, 3).chain(std::iter::repeat_n(0, 60)) {
+            let words = (0..32).map(|i| (i % 16) << 12 | if i % 16 == index { pressure } else { 0 });
+            self.send(std::iter::once(0x20).chain(words.flat_map(u16::to_le_bytes)).collect());
+        }
+    }
+
+    fn pull_out(&self) {
+        *self.cable.lock().unwrap() = None;
+    }
+
+    fn lamp(&self, at: usize) -> u8 {
+        self.shown.lock().unwrap().lamps[at]
+    }
+}
+
+struct Bench {
+    dir: PathBuf,
+    recorder: Child,
+}
+
+impl Bench {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vs-mikro-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/recorder_pipe.py");
+        let mut recorder = Process::new("python3")
+            .args(["-B", script, "--rx"])
+            .arg(dir.join("rx"))
+            .arg("--tx")
+            .arg(dir.join("tx"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(recorder.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        Self { dir, recorder }
+    }
+
+    fn online(&self) -> Link {
+        let link = Link::start(Options {
+            target: Target::Pipes { rx: self.dir.join("tx"), tx: self.dir.join("rx") },
+            runtime_dir: Some(self.dir.join("runtime")),
+            settings: Some(self.dir.join("settings.json")),
+            on_change: None,
+        })
+        .unwrap();
+        until(&link, "all strips", |s| {
+            s.link == Status::Online && s.strips.iter().all(|s| s[Param::FaderGroup] != Value::Unknown)
+        });
+        link
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        self.recorder.kill().unwrap();
+        self.recorder.wait().unwrap();
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+fn until(link: &Link, what: &str, check: impl Fn(&State) -> bool) {
+    let start = Instant::now();
+    while !check(&link.state()) {
+        let state = link.state();
+        assert!(start.elapsed() < Duration::from_secs(8), "no {what}: {} {:?}", state.notice, state.mikro);
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// The recorder's part of the state is there at once, the lamp a moment later.
+fn soon(what: &str, check: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < Duration::from_secs(2), "no {what}");
+        sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_press_reaches_the_recorder_and_its_answer_lights_the_lamp() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    assert!(!link.state().mikro.open, "nobody uses it before a window asks for it");
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open);
+    soon("light", || hands.shown.lock().unwrap().light);
+    soon("glow", || !hands.shown.lock().unwrap().lamps.is_empty() && hands.lamp(PLAY_LAMP) != 0);
+    assert_ne!(hands.lamp(PLAY_LAMP), BRIGHT);
+
+    hands.tap(PLAY);
+    until(&link, "play", |s| s.motion == Motion::Playing && s.motion_reported);
+    soon("PLAY", || hands.lamp(PLAY_LAMP) == BRIGHT);
+    let pictures = hands.shown.lock().unwrap().pictures;
+    soon("time that runs", || hands.shown.lock().unwrap().pictures > pictures + 3);
+    hands.tap(PLAY);
+    until(&link, "stop", |s| s.motion == Motion::Stopped && s.motion_reported);
+    soon("PLAY dark again", || hands.lamp(PLAY_LAMP) != BRIGHT);
+
+    // A pad in MUTE. It is lit while its track sounds.
+    hands.tap(MUTE);
+    soon("pads", || hands.lamp(THIRD_LAMP) == BRIGHT);
+    hands.strike(THIRD);
+    until(&link, "mute", |s| {
+        s.strip(Strip::Track(2)).muted(Strip::Track(2)) == Value::Reported(true)
+            && s.strip(Strip::Track(1)).muted(Strip::Track(1)) == Value::Reported(false)
+    });
+    soon("pad 3 dark", || hands.lamp(THIRD_LAMP) != BRIGHT);
+}
+
+#[test]
+fn it_records_after_its_display_asked_and_enter_was_pressed() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open);
+    hands.hold(REC);
+    hands.strike(THIRD);
+    until(&link, "arm", |s| s.armed() == 0b100);
+    hands.hold(0);
+    sleep(Duration::from_millis(100));
+    assert!(link.state().question.is_none(), "it was held to arm a track");
+
+    hands.tap(REC);
+    until(&link, "question", |s| s.question.is_some() && s.tracks_checked);
+    assert!(link.state().page().text().starts_with("Record on track 3?"));
+    // The display has to name the track for a moment.
+    sleep(Duration::from_millis(600));
+    assert_eq!(link.state().record, Record::Off);
+    hands.tap(ENTER);
+    // The recorder says that it runs. That it writes can only be seen on it.
+    until(&link, "recording", |s| {
+        s.record == Record::Sent && s.motion == Motion::Playing && s.motion_reported
+    });
+    assert!(link.state().question.is_none());
+    soon("REC", || hands.lamp(REC_LAMP) == BRIGHT);
+    hands.tap(PLAY);
+    until(&link, "stop", |s| s.motion == Motion::Stopped && s.record == Record::Off);
+}
+
+#[test]
+fn it_can_be_pulled_out_in_the_middle_of_a_press_and_comes_back() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open);
+    hands.hold(AHEAD);
+    until(&link, "winding", |s| s.motion == Motion::Shuttling);
+    hands.pull_out();
+    until(&link, "stop", |s| !s.mikro.open && s.motion == Motion::Stopped);
+    // It is looked for once a second.
+    until(&link, "Mikro again", |s| s.mikro.open);
+    soon("lamps", || hands.lamp(PLAY_LAMP) != 0);
+    assert_eq!(link.state().motion, Motion::Stopped);
+    // The end of the program winds on neither, and leaves nothing lit.
+    hands.hold(AHEAD);
+    until(&link, "winding", |s| s.motion == Motion::Shuttling);
+    drop(link);
+    let shown = hands.shown.lock().unwrap();
+    assert!(!shown.light && shown.lamps[1..].iter().all(|lamp| *lamp == 0));
+    drop(shown);
+    let link = bench.online();
+    until(&link, "a recorder at rest", |s| s.motion == Motion::Stopped && s.motion_reported);
+    let place = link.state().position;
+    sleep(Duration::from_millis(400));
+    assert_eq!(link.state().position, place);
+}
+
+#[test]
+fn whether_it_is_used_and_its_mode_are_remembered() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open);
+    hands.tap(MUTE);
+    until(&link, "mode", |s| s.mikro.mode == MikroMode::Mute);
+    link.control(Control::Mikro { on: false }).unwrap();
+    until(&link, "end", |s| !s.mikro.open);
+    soon("dark", || !hands.shown.lock().unwrap().light);
+    sleep(Duration::from_millis(1200));
+    assert!(!link.state().mikro.open, "it is left alone");
+    drop(link);
+
+    let link = bench.online();
+    let (_hands, at) = Hands::new();
+    link.use_mikro(at);
+    sleep(Duration::from_millis(1200));
+    let mikro = link.state().mikro.clone();
+    assert_eq!((mikro.on, mikro.open, mikro.mode), (false, false, MikroMode::Mute));
+    link.control(Control::Mikro { on: true }).unwrap();
+    until(&link, "Mikro", |s| s.mikro.open);
+}

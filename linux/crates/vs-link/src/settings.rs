@@ -1,4 +1,5 @@
-//! Which MIDI ports belong to the keyboard, the mixer and the synthesizers.
+//! Which MIDI ports belong to the keyboard, the mixer and the synthesizers,
+//! and how the Mikro is used.
 
 use crate::files::{place, replace, told};
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,21 @@ use std::{
     sync::mpsc::{self, Sender},
     thread::{self, JoinHandle},
 };
+use vs_engine::MikroMode;
+
+/// Whether the Mikro is used, and what its pads did last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct MikroChoice {
+    pub on: bool,
+    pub mode: MikroMode,
+}
+
+impl Default for MikroChoice {
+    fn default() -> Self {
+        Self { on: true, mode: MikroMode::default() }
+    }
+}
 
 /// What the user chose, kept between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +33,7 @@ pub(crate) struct Settings {
     pub surface: Option<String>,
     /// For MIDI channels 1 to 16.
     pub synths: [Option<String>; 16],
+    pub mikro: MikroChoice,
 }
 
 /// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.

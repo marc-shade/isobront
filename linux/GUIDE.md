@@ -185,10 +185,50 @@ A send knob changes the send level. The send itself is switched on in the
 EQ / FX panel.
 
 The lamps show what the recorder has: MUTE is lit for a muted track and REC ARM
-for an armed one. Record is asked about in the window. With Capture on, what
-you move while the song plays goes into the song.
+for an armed one. The MIDImix does not record. With Capture on, what you move
+while the song plays goes into the song.
 
-## 10. Files
+## 10. Maschine Mikro
+
+The first Maschine Mikro is a remote control for the recorder, with a display.
+Plug it in with USB. There is nothing to choose: the SESSION page says
+"connected", and it works while the window is hidden.
+
+| On the Mikro | Does |
+|---|---|
+| PLAY | plays; stops what plays, winds or records |
+| RESTART | returns to zero |
+| Arrows beside RESTART | wind while you hold them, then the recorder goes on as before |
+| SELECT, MUTE, SOLO | what the pads do: choose, mute or solo track 1 to 16. Pad 1 is at the lower left |
+| Arrows beside NAV | the track before, the next track |
+| F1, F2, F3 | the knob turns level, pan, the send to FX1. F3 again: the send to FX2 |
+| Knob | moves that value of the chosen track. With SHIFT always in single steps |
+| REC held, and pads | arm and disarm these tracks |
+| REC | asks before it records. While it records: punches out |
+| ENTER | yes, to the question on the display |
+| MAIN | takes a question or a message away |
+
+A bright button is on. One that glows does something when you press it now. A
+dark one does nothing.
+
+To record with it:
+
+1. Hold REC, press the pads of the tracks, and let go. In SELECT the pads of
+   armed tracks blink.
+2. Press REC. The display names the armed tracks, as the recorder reports them.
+3. Press ENTER. Any other button or pad starts nothing.
+
+The window shows the same question, and you can answer it there. A Tracker pass
+that is cued in the window is asked about with its name, and ENTER starts that
+pass.
+
+While the recorder records, only PLAY, REC, the choice of a track and the knob
+work, so that a finger beside the button changes nothing.
+
+"Use it" on the SESSION page switches it off, for example to use it with another
+program.
+
+## 11. Files
 
 | What | Where | Atari file |
 |---|---|---|
@@ -196,17 +236,20 @@ you move while the song plays goes into the song.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix, and how the Mikro is used | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 
-## 11. From a terminal
+## 12. From a terminal
 
 `vsctl` does most things without the window, and uses the window's connection
 when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 `vsctl mix save rough`, `vsctl recorder`. The full list is in `README.md`.
 
 ## Gaps / not covered
+
+- Section 10 describes the Maschine Mikro as it is built. This build still
+  refuses the real one, because its buttons are not measured yet.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
 

@@ -13,7 +13,7 @@ use crate::{
 use egui::{
     Align2, Button, Color32, Key, Popup, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, vec2,
 };
-use vs_engine::{Command, Link, Playback, State, Task, TaskKind, TaskStatus, Value};
+use vs_engine::{Command, Control, Link, Playback, State, Task, TaskKind, TaskStatus, Value};
 use vs_link::{Desk, MixFiles};
 use vs_proto::{Mix, Mmc, Param, Setup, Strip, SyncGen, TITLE_LEN, title_bytes};
 
@@ -56,6 +56,7 @@ enum Block {
     Locators,
     Mixes,
     Surface,
+    Mikro,
     Gamepad,
 }
 
@@ -191,11 +192,11 @@ impl Session {
         let room = ui.available_width();
         let count = (((room + GAP) / (NARROW + 12.0 + GAP)).floor() as usize).clamp(1, 3);
         let width = ((room + GAP) / count as f32 - GAP - 12.0).clamp(NARROW, WIDE);
-        use Block::{Gamepad as Pad, Locators, Mixes, Recorder, Settings, Song, Surface};
+        use Block::{Gamepad as Pad, Locators, Mikro, Mixes, Recorder, Settings, Song, Surface};
         let columns: &[&[Block]] = match count {
-            1 => &[&[Recorder, Settings, Song, Locators, Mixes, Surface, Pad]],
-            2 => &[&[Recorder, Settings, Locators, Surface], &[Song, Mixes, Pad]],
-            _ => &[&[Recorder, Settings, Surface], &[Song, Locators, Mixes], &[Pad]],
+            1 => &[&[Recorder, Settings, Song, Locators, Mixes, Surface, Mikro, Pad]],
+            2 => &[&[Recorder, Settings, Locators, Surface, Mikro], &[Song, Mixes, Pad]],
+            _ => &[&[Recorder, Settings, Surface], &[Song, Locators, Mixes, Mikro], &[Pad]],
         };
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -210,6 +211,13 @@ impl Session {
                                 Block::Locators => self.locators(ui, width, &mut commands),
                                 Block::Mixes => self.mixes(ui, width, state, &mut commands),
                                 Block::Surface => surface(ui, width, state, &mut commands),
+                                Block::Mikro => {
+                                    if let Some(on) = mikro(ui, width, state)
+                                        && let Err(why) = desk.control(Control::Mikro { on })
+                                    {
+                                        self.told = Some((false, why.to_string()));
+                                    }
+                                }
                                 Block::Gamepad => pad.ui(ui, width),
                             }
                         }
@@ -607,6 +615,28 @@ fn surface(ui: &mut Ui, width: f32, state: &State, commands: &mut Vec<Command>) 
         );
         hint(ui, "Press SEND ALL on the mixer once to see where all of them are.");
     });
+}
+
+/// The Maschine Mikro. Returns whether it is to be used, when that was chosen.
+fn mikro(ui: &mut Ui, width: f32, state: &State) -> Option<bool> {
+    let mikro = &state.mikro;
+    let mut chosen = None;
+    widgets::group(ui, "MASCHINE MIKRO: CONTROLS THE RECORDER", width, 0.0, |ui| {
+        row(ui, "Mikro", state.mikro_text());
+        row(ui, "Its pads", if mikro.open { mikro.mode.text() } else { "--" });
+        row(ui, "Its knob", if mikro.open { mikro.turns.param().name() } else { "--" });
+        if let Some(trouble) = state.mikro_trouble() {
+            ui.label(RichText::new(trouble).color(theme::RECORD).font(theme::text(12.0)));
+        }
+        ui.add_space(2.0);
+        let size = vec2(132.0, 22.0);
+        if widgets::lamp(ui, size, "Use it", "Use the Mikro", Lit::Shown(mikro.on), theme::PLAY).clicked() {
+            chosen = Some(!mikro.on);
+        }
+        hint(ui, "It works while this window is hidden. F1, F2 and F3 choose what the knob turns.");
+        hint(ui, "REC asks on its display first, and ENTER starts. Hold REC and press a pad to arm a track.");
+    });
+    chosen
 }
 
 /// What answers on the port.

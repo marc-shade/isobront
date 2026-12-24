@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use vs_engine::{COLUMN, Command, EditStatus, Link as Status, Motion, Record, State, Value};
+use vs_engine::{COLUMN, Command, Control, EditStatus, Link as Status, Motion, Record, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports, settings_file};
 use vs_proto::{
     Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, MAX_BLOCK, MAX_STEP, Mmc, Param, Routes, Span, Strip,
@@ -30,6 +30,8 @@ const RESTORE: Duration = Duration::from_secs(40);
 const EDIT: Duration = Duration::from_secs(20);
 /// Exit code for a command that the recorder cannot confirm.
 const UNCONFIRMED: u8 = 3;
+/// The window looks for the Mikro once a second.
+const MIKRO: Duration = Duration::from_secs(3);
 
 #[derive(Parser)]
 #[command(version, about = "Control a Roland VS-1680 over MIDI")]
@@ -141,6 +143,10 @@ enum Action {
         /// Its port, or `none`.
         port: Option<String>,
     },
+    /// Show what the Maschine Mikro shows, or choose whether it is used: `mikro off`.
+    ///
+    /// The window uses it, so it has to be open.
+    Mikro { switch: Option<Switch> },
     /// List the effects that can be loaded, or the fields of one.
     Effects { number: Option<u8> },
     /// Show, change and play the sequencer's song, which the window keeps.
@@ -436,6 +442,30 @@ fn surface(port: Option<String>, as_json: bool) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+/// Chooses whether the Mikro is used, and tells what it does and shows.
+fn mikro(switch: Option<Switch>, as_json: bool) -> Result<String, String> {
+    let session = Session::of_window()?.ok_or("VS Studio is not open. Its window uses the Mikro.")?;
+    if let Some(on) = switch.map(|switch| switch == Switch::On) {
+        session.desk.control(Control::Mikro { on }).map_err(|e| e.to_string())?;
+        let settled = |s: &State| s.mikro.on == on && (s.mikro.open || !on || s.mikro_trouble().is_some());
+        // One that is not plugged in is used when it comes, and that is no failure.
+        _ = session.until(MIKRO, settled);
+    }
+    let state = session.desk.state();
+    if as_json {
+        return json(&state);
+    }
+    let mut lines = vec![format!("Maschine Mikro  {}", state.mikro_text())];
+    lines.extend(state.mikro_trouble().map(str::to_owned));
+    if state.mikro.open {
+        lines.push(format!("Pads            {}", state.mikro.mode.text()));
+        lines.push(format!("Knob            {}", state.mikro.turns.param().name()));
+        lines.push(String::new());
+        lines.push(state.page().text());
+    }
+    Ok(lines.join("\n"))
+}
+
 /// Returns a note when the recorder cannot confirm what was sent.
 fn run(mut args: Args) -> Result<Option<&'static str>, String> {
     let mut out = io::stdout().lock();
@@ -459,6 +489,10 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
     }
     if let Action::Surface { port } = args.action {
         print(&mut out, surface(port, args.json)?)?;
+        return Ok(None);
+    }
+    if let Action::Mikro { switch } = args.action {
+        print(&mut out, mikro(switch, args.json)?)?;
         return Ok(None);
     }
     let mut restore = None;
@@ -572,6 +606,7 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
         | Action::Sync { .. }
         | Action::Mix(_)
         | Action::Surface { .. }
+        | Action::Mikro { .. }
         | Action::Song { .. } => {
             unreachable!("handled above")
         }

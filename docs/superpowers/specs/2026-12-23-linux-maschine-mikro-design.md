@@ -90,7 +90,7 @@ T5 Snare 2         ARM
 ##############----  100
 ```
 
-Position in large figures; song and transport; the chosen track, its V-Track's name if the recorder told it, and its status; the value on the knob as a bar and a number, with its level meter under it. An unknown value is `--`. A refusal ("Not connected", "Recording") takes the lowest line for two seconds. Without a recorder the first line says what is wrong, in the window's words. PATTERN shows the sound, the bar and the step; SCENE the locator that is stored or recalled.
+Position in large figures; song and transport; the chosen track, its V-Track's name if the recorder told it, and its status; the value on the knob as a bar and a number, with its level meter under it. An unknown value is `--`. A refusal ("Not connected", "Recording") takes the whole display for two and a half seconds, because most of them are longer than a line; the next press takes it away and does its work. Without a recorder the first line says what is wrong, in the window's words. PATTERN shows the sound, the bar and the step; SCENE the locator that is stored or recalled.
 
 It is redrawn at most 20 times a second, and only the quarters that changed are sent.
 
@@ -113,7 +113,7 @@ vs-engine/src/engine/mikro.rs
                           all from State. No I/O, no clock of its own
 vs-engine State           selected strip, the open question, the Mikro as it stands
 vs-studio                 uses the shared selection and question; SESSION group; drum voices
-vsctl                     `mikro`: the mode, the page as text, what is lit; `mikro on|off`
+vsctl                     `mikro`: the mode, the knob, the page as text; `mikro on|off`
 ```
 
 - **Finding it.** By USB number 17CC:1110 in `/sys/class/hidraw`, once a second as for the MIDI ports, never by device number. Fedora gives the person at the desk access by itself; if not, the SESSION page says what is missing. It is used when it is there, and can be switched off on the SESSION page. Setting and last mode are kept in `settings.json`.
@@ -167,5 +167,5 @@ The font; brightness levels and blink rates; when quick turns count for more; ho
 
 - No public description of this protocol was found. It is measured on one device; another firmware can differ.
 - The effect of the last byte of report 0xF8 is not known. It is written back as it was read.
-- The time that a full picture takes to send, and so the delay of a pad while the display changes, is not measured yet. Goal 5 depends on it.
+- A quarter of the picture takes 5.0 ms to send (at most 8.7 of 160), all lamps 1.0 ms. The thread sends one of them between two looks at the pads, so the display delays a strike by up to 9 ms. The rest of goal 5, from the strike to the sound, is not measured.
 - Whether the recorder answers now on the UM-ONE was not checked for this design.

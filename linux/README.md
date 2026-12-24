@@ -35,7 +35,8 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | ARRANGE, key `6` | the sequencer's song: 16 channels by bars, each cell with its number of notes. Arrow keys, Home and End move; Enter opens the bar's notes; `C` copies the bar and `V` pastes it into an empty one; Delete clears it; `L` moves the song there; Ctrl+Z and Ctrl+Y undo and redo; Ctrl+S saves; Shift+Space plays the song without the recorder |
 | SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
 | Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first two buttons are Fire (A and B on a pad that has those). The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either |
-| Akai MIDImix | a USB mixer whose faders move the recorder's. Choose its port once on the SESSION page. The eight columns are tracks 1 to 8, or 9 to 16 after BANK RIGHT: fader level, knobs from the top FX1 send level, FX2 send level and pan, MUTE and REC ARM as the window's M and ARM. These two do nothing to a track's status while the recorder records. The lamps show what the recorder has. A fader or knob moves nothing until it passes the recorder's value, which is read again first if it was not heard in the last quarter of a second; until then a pink outline on the mixer page shows where it stands and which way to go. A pink line marks the eight tracks it works now. SEND ALL tells the window where all controls stand. Recording is asked about in the window only. MASTER and SOLO do nothing |
+| Akai MIDImix | a USB mixer whose faders move the recorder's. Choose its port once on the SESSION page. The eight columns are tracks 1 to 8, or 9 to 16 after BANK RIGHT: fader level, knobs from the top FX1 send level, FX2 send level and pan, MUTE and REC ARM as the window's M and ARM. These two do nothing to a track's status while the recorder records. The lamps show what the recorder has. A fader or knob moves nothing until it passes the recorder's value, which is read again first if it was not heard in the last quarter of a second; until then a pink outline on the mixer page shows where it stands and which way to go. A pink line marks the eight tracks it works now. SEND ALL tells the window where all controls stand. It does not record. MASTER and SOLO do nothing |
+| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes. RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. The window shows the same question, and either can answer. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work. A lit button is on, a glowing one does something now, a dark one does nothing |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
@@ -150,12 +151,14 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl song play              vsctl song port 2 "D-20 MIDI 1"
     vsctl song save              vsctl song keyboard recorder
     vsctl surface "MIDI Mix MIDI 1"    vsctl surface none
+    vsctl mikro                  vsctl mikro off
 
 The `song` commands need the window to be open: it keeps the song. Places are
 bar, beat and tick, `3`, `3.2` or `3.2.12`; a note's length is in ticks, 24 to
 a beat. `song play` plays without the recorder, `transport play` plays both.
 `surface` needs the window too. Without a port it tells which tracks the
-MIDImix works and which of its controls have not taken over yet.
+MIDImix works and which of its controls have not taken over yet. `mikro` tells
+whether the Maschine Mikro is used, and prints what its display shows.
 
 Programs under the same user account can send one JSON object per line to
 `$XDG_RUNTIME_DIR/vs-studio/control.sock`. Use `{"ask":"state"}` for a snapshot
@@ -195,7 +198,7 @@ For the complete mixer against the virtual recorder, use two pipes.
 |---|---|
 | `vs-proto` | messages and registers; no I/O |
 | `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
-| `vs-link` | MIDI port, control socket, the thread that runs the engine |
+| `vs-link` | MIDI port, the Mikro's USB device, control socket, the thread that runs the engine |
 | `vsctl`, `vs-studio` | command line and window |
 | `vs-tracker` | tracker steps, sample playback, ALSA output and WAV export |
 
@@ -274,6 +277,20 @@ Known limits:
   they were until it starts again.
 - A MIDImix whose numbers were changed with Akai's editor does other things
   than its labels say, or nothing.
+- The Maschine Mikro is not usable yet: which bit each of its buttons has, the
+  order of its pads and their pressure are not measured, so this build refuses
+  the real one and says so on the SESSION page. Everything written about it
+  here was tried with a model of it.
+- Of the Maschines, only the first Maschine Mikro is known. Its reports were
+  measured on one of them, because no description was found. Its drum pads,
+  steps, locators and effects are not there yet: BROWSE, SAMPLING, GROUP, NOTE
+  REPEAT, GRID, ERASE, SCENE, PATTERN, PAD MODE, NAV, VIEW and DUPLICATE do
+  nothing.
+- The knob of the Mikro asks for a value that was not heard for a quarter of a
+  second before it moves it. While the recorder records it cannot ask, so the
+  limit of the MIDImix's faders above holds here too.
+- A Mikro is used by the window that has the recorder's connection. The offline
+  window and `vsctl` without a window leave it alone.
 - One direction of the gamepad counts at a time. Up or down that comes while
   left or right is held, or the other way round, counts for nothing until it
   is let go, because a real d-pad gave "up" by itself while "left" was

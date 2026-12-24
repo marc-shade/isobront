@@ -795,6 +795,34 @@ fn the_mixers_port_is_chosen_on_the_session_page() {
 }
 
 #[test]
+fn the_session_page_tells_what_the_mikro_does_and_switches_it() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    assert!(shown(&w, "Mikro: not found") && shown(&w, "Its pads: --") && shown(&w, "Its knob: --"));
+    fake.change(|s| {
+        s.mikro.open = true;
+        (s.mikro.mode, s.mikro.turns) = (vs_engine::MikroMode::Mute, vs_engine::Turns::Pan);
+    });
+    w.run();
+    assert!(shown(&w, "Mikro: connected"));
+    assert!(shown(&w, "Its pads: mute tracks") && shown(&w, "Its knob: pan"));
+    let why = "The Maschine Mikro cannot be used: /dev/hidraw0: Permission denied.";
+    fake.change(|s| {
+        s.mikro.open = false;
+        s.ports.troubles = vec!["Juno-60 is not plugged in.".into(), why.into()];
+    });
+    w.run();
+    assert!(shown(&w, "Mikro: does not work") && shown(&w, why) && !shown(&w, "Juno-60 is not plugged in."));
+    w.get_by_label("Use the Mikro").click();
+    w.run();
+    assert!(!fake.state().mikro.on && shown(&w, "Mikro: not used"));
+    w.get_by_label("Use the Mikro").click();
+    w.run();
+    assert!(fake.state().mikro.on);
+    assert_eq!(fake.take(), [], "none of this is for the recorder");
+}
+
+#[test]
 fn every_control_of_the_panel_sends_its_setting() {
     let fake = Fake::online();
     let mut w = window(&fake, 1600.0, 1.0);

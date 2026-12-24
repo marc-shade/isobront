@@ -15,7 +15,7 @@ pub use engine::{
     Engine,
     audio::WAVE_POINTS,
     mikro::{Button, Lamps, Mikro, MikroMode, Touch, Turns},
-    page::{Desk, Page, ends},
+    page::{Desk, Page, ends, wrap},
     question::{Pass, Question},
     sequencer::Played,
     surface::{COLUMN, Surface, dark, takes_over},

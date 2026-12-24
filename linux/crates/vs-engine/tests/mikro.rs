@@ -4,8 +4,8 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{
-    Button, Command, Control, Link, MikroMode, Motion, Page, Pass, Record, SongCommand, Touch, Turns, Value,
-    ends,
+    Button, Command, Control, Link, MikroMode, Motion, Page, Pass, Record, SongCommand, State, Touch, Turns,
+    Value, ends,
 };
 use vs_proto::*;
 
@@ -26,10 +26,16 @@ fn bench() -> Bench {
     b
 }
 
+/// The display shows the page of this moment.
+fn draw(b: &mut Bench) {
+    let page = b.engine.state().page();
+    b.engine.mikro_drawn(&page, b.now);
+}
+
 /// Time passes, and the display is drawn as often as the real one.
 fn wait(b: &mut Bench, ms: u32) {
     for _ in 0..ms / 10 {
-        b.engine.mikro_drawn();
+        draw(b);
         b.run(10);
     }
 }
@@ -237,18 +243,26 @@ fn a_yes_counts_only_for_the_tracks_that_the_display_named() {
     assert!(page(&b).starts_with("Record on track 3?"));
     // Someone arms another one on the recorder.
     change(&mut b, track(5), Param::Status, 2);
-    b.engine.mikro_drawn();
+    draw(&mut b);
+    let old = b.engine.state().page();
     while b.engine.state().armed() != 0b10100 {
         b.run(1);
     }
-    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
-    b.run(50);
-    assert_eq!(told(&mut b), [""; 0], "the display still named track 3 alone");
-    b.engine.mikro_drawn();
+    let enter = |b: &mut Bench, why: &str| {
+        b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+        assert_eq!(b.engine.state().mikro.message, None, "{why}");
+        b.run(50);
+        assert_eq!(told(b), [""; 0], "{why}");
+        assert!(page(b).starts_with("Record on tracks 3\nand 5?"), "{why}: {}", page(b));
+    };
+    enter(&mut b, "the display still named track 3 alone");
+    // The old page was on its way while the state changed.
+    b.engine.mikro_drawn(&old, b.now);
+    b.run(400);
+    enter(&mut b, "nobody saw track 5 yet");
+    draw(&mut b);
     b.run(100);
-    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
-    b.run(50);
-    assert_eq!(told(&mut b), [""; 0], "nobody reads that fast");
+    enter(&mut b, "nobody reads that fast");
     wait(&mut b, 400);
     tap(&mut b, Button::Enter);
     assert_eq!(told(&mut b), ["record"]);
@@ -633,6 +647,9 @@ fn the_display_shows_the_chosen_track() {
     assert_eq!(desk.tabs, [("LEVEL", false), ("PAN", true), ("FX1", false)]);
     b.engine.control(Control::Select { strip: Strip::Input(1) }, b.now).unwrap();
     assert!(page(&b).contains("\nInput 2"), "{}", page(&b));
+    let new = State { link: Link::Online, ..State::default() };
+    let lines: Vec<_> = new.page().text().lines().map(|line| line.trim_end().to_owned()).collect();
+    assert_eq!(lines, ["[LEVEL]  PAN  FX1", "--:--:--", "--", "Track 1            --", "--"]);
     for text in ["", "one", "a recorder that was not given a very short name at all"] {
         assert_eq!(ends(text, "Playing").chars().count(), 21, "{text}");
     }

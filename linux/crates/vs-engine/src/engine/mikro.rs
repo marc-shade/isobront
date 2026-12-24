@@ -2,8 +2,8 @@
 //! and knob do, and what its lamps show. How it is reached is not known here.
 //! What its display shows is in `page.rs`.
 
-use super::{Engine, ms, question::Pass, read_group};
-use crate::{Command, Control, Link, Motion, Playback, Refusal};
+use super::{Engine, ms, page::Page, question::Pass, read_group};
+use crate::{Command, Control, Link, Motion, Playback, Refusal, State};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use vs_proto::{Bus, Mmc, Param, SendPart, Strip, TrackStatus, Unit};
@@ -127,6 +127,16 @@ pub enum MikroMode {
     Solo,
 }
 
+impl MikroMode {
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Select => "choose a track",
+            Self::Mute => "mute tracks",
+            Self::Solo => "solo tracks",
+        }
+    }
+}
+
 /// Which setting of the chosen strip the knob turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,6 +175,27 @@ pub struct Mikro {
     pub arming: bool,
     /// A sentence that its display shows for a moment instead of the page.
     pub message: Option<String>,
+}
+
+impl Mikro {
+    /// What is wrong with it begins with this in [`Ports::troubles`](crate::Ports).
+    pub const NAME: &str = "The Maschine Mikro";
+}
+
+impl State {
+    pub fn mikro_trouble(&self) -> Option<&str> {
+        self.ports.troubles.iter().find(|trouble| trouble.starts_with(Mikro::NAME)).map(String::as_str)
+    }
+
+    /// Whether the Mikro is there and used.
+    pub fn mikro_text(&self) -> &'static str {
+        match (self.mikro.on, self.mikro.open) {
+            (false, _) => "not used",
+            (_, true) => "connected",
+            _ if self.mikro_trouble().is_some() => "does not work",
+            _ => "not found",
+        }
+    }
 }
 
 impl Default for Mikro {
@@ -251,6 +282,11 @@ impl Engine {
         Ok(())
     }
 
+    /// As it was used the last time.
+    pub fn mikro_chosen(&mut self, on: bool, mode: MikroMode) {
+        (self.state.mikro.on, self.state.mikro.mode) = (on, mode);
+    }
+
     /// What is held says nothing about another recorder or song.
     pub(super) fn mikro_forgets(&mut self) {
         self.player = Player { message_ends: self.player.message_ends, ..Player::default() };
@@ -283,8 +319,12 @@ impl Engine {
         }
     }
 
-    /// The page of the state as it is now went to the display.
-    pub fn mikro_drawn(&mut self) {
+    /// This page went to the display. Only what the state still says was read there.
+    pub fn mikro_drawn(&mut self, page: &Page, now: Duration) {
+        self.now = now;
+        if *page != self.state.page() {
+            return;
+        }
         let question = self.state.question.as_ref().filter(|_| self.state.tracks_checked);
         let question = question.filter(|_| self.state.mikro.message.is_none()).map(|q| q.number);
         let tracks = self.state.armed();
@@ -428,7 +468,9 @@ impl Engine {
             self.state.question = None;
             return;
         }
-        let named = self.player.named.filter(|n| n.question == question.number);
+        // Other tracks than those are on the display in a moment.
+        let now = (question.number, self.state.armed());
+        let named = self.player.named.filter(|n| (n.question, n.tracks) == now);
         let Some(named) = named.filter(|n| self.now - n.since >= READ) else { return };
         match self.asked.pass.clone() {
             Pass::Held(why) => self.mikro_says(why),

@@ -226,7 +226,30 @@ of VS Studio were written down with their times.
 | Its USB device switched off in the kernel, and on again | "MIDI Mix MIDI 1 is not plugged in."; the recorder stayed connected; back within 5 s with the lamps right and nothing known of where its controls stand |
 | Afterwards | pan and FX1 send of track 1 put back with `vsctl`; all 1540 values of the 26 strips are those from before |
 
+## 2026-12-23, a Maschine Mikro of the first generation
+
+USB 17CC:1110. Interface 0 is HID and is used here. Interface 1 is for firmware
+and was never opened. No description of its reports was found; these were read
+from the device and tried on it, with a camera on its lamps and its display.
+
+| Report | Content |
+|---|---|
+| 0x01 from it, 6 bytes with the number | four bytes with a bit for each of the 29 buttons, then two 4-bit numbers from the knob. Sent when something changes |
+| 0x20 from it, 65 bytes | the 16 pads, twice: 16-bit words, low byte first, with the pad in the upper 4 bits and its pressure in the lower 12. About 750 a second, touched or not |
+| 0x80 to it, 61 bytes | 60 lamps, each 0 to 31. Which one is where was found by lighting one after another; the numbers are in `vs-link/src/mikro.rs` |
+| 0xE0 to it, 265 bytes | a part of the picture: four 16-bit words with column, row of eight dots, columns (128) and rows (2), then 256 bytes. A byte is eight dots below each other, the lowest bit on top; a set bit is dark |
+| 0xF8, a feature, 11 bytes | size of the display, then its light and its contrast, 0 to 100. The light is off until this is written |
+
+| Check | Result |
+|---|---|
+| All 52 lamps of buttons and pads | each one lit alone. All pads have a warm light, pads 9 to 16 a blue one too |
+| Time of a write | a quarter of the picture 5.0 ms (at most 8.7), all lamps 1.0 ms (at most 3.8) |
+| VS Studio with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
+
 ## Gaps / not covered
+
+Of the Mikro: the bits of the buttons, the knob, the order of the pads and their
+pressure, and the look of the pages. The real VS-1680 was not used with it.
 
 Of the MIDImix on the real recorder: the columns 2 to 8 except REC ARM 2, the
 middle knobs, a control that moved something on tracks 9 to 16, and moves

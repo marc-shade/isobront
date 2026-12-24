@@ -7,8 +7,8 @@ use std::{
     process::{Child, Command, Output, Stdio},
     time::Duration,
 };
-use vs_engine::{Link as Status, Motion, Value};
-use vs_link::{Desk, Link, Options, Target};
+use vs_engine::{Control, Link as Status, Motion, Value};
+use vs_link::{Desk, Link, MikroAt, Options, Target, Wire};
 use vs_proto::Param;
 
 struct Bench {
@@ -573,4 +573,65 @@ fn a_mixer_that_is_not_there_is_never_reported_as_open() {
         let (code, said) = bench.run("surface Nothing");
         assert!(code != 0 && said.contains("Nothing is not plugged in."), "{code} {said}");
     }
+}
+
+/// A Mikro that nobody touches.
+struct Quiet;
+
+impl Wire for Quiet {
+    fn read(&mut self, _: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+        std::thread::sleep(limit);
+        Ok(0)
+    }
+    fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn light(&mut self, _: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_mikro_is_switched_and_its_page_is_shown() {
+    let bench = Bench::new("mikro");
+    bench.check(&[("mikro", 0, "Maschine Mikro not found"), ("mikro off", 0, "Maschine Mikro not used")]);
+    let link = bench.link.as_ref().unwrap();
+    link.use_mikro(MikroAt::Model(Box::new(|| Some(Box::new(Quiet)))));
+    bench.check(&[
+        ("mikro", 0, "Maschine Mikro not used"),
+        ("mikro on", 0, "Maschine Mikro connected"),
+        ("mikro", 0, "Pads choose a track"),
+        ("mikro", 0, "Knob level"),
+        ("mikro", 0, "[LEVEL] PAN FX1"),
+        ("mikro", 0, "Track 1 PLAY"),
+        ("mikro perhaps", 2, "invalid value 'perhaps'"),
+    ]);
+    let (code, output) = bench.run("--json mikro off");
+    let state: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!((code, &state["mikro"]["on"], &state["mikro"]["open"]), (0, &false.into(), &false.into()));
+    let (_, said) = bench.run("mikro");
+    assert_eq!(said, "Maschine Mikro  not used\n");
+}
+
+#[test]
+fn a_mikro_that_cannot_be_used_says_why() {
+    struct Broken;
+    impl Wire for Broken {
+        fn read(&mut self, _: &mut [u8], _: Duration) -> std::io::Result<usize> {
+            Err(std::io::Error::other("it is broken"))
+        }
+        fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, _: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let bench = Bench::new("broken-mikro");
+    let link = bench.link.as_ref().unwrap();
+    link.control(Control::Mikro { on: false }).unwrap();
+    link.use_mikro(MikroAt::Model(Box::new(|| Some(Box::new(Broken)))));
+    let (code, said) = bench.run("mikro on");
+    assert_eq!(code, 0);
+    assert!(said.contains("The Maschine Mikro stopped working: it is broken."), "{said}");
 }

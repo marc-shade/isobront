@@ -77,6 +77,16 @@ trait Desk { fn select(&self, strip: Strip) {} fn pass(&self, pass: Pass) {} }  
 - **Settings:** `mikro: { "on": true, "mode": "select" }`, kept with the ports. What the knob turns is not kept.
 - `State::time_text()` and `State::motion_text()` move from the window's transport into the engine, for both.
 
+## What became different while it was built
+
+- `Command` is matched in full by the proof's own test (`tests/model.rs`), which is not changed. So choosing a strip, the question and switching the Mikro on and off are an enum of their own, `Control { Ask, Select, Mikro }`, with `Desk::control` and `Engine::control`. None of them can record: a test tries each.
+- `Page` has no `Dark`: the device's thread puts the display out by itself.
+- `Engine::mikro_drawn` takes the page that was drawn and ignores one that the state no longer has, so that ENTER counts only for tracks that were really on the display.
+- `MikroAt::Model` makes a new `Wire` each time, because a Mikro can be pulled out and plugged in again.
+- Only the program with the real window calls `Link::use_mikro(MikroAt::Usb)`. The tests that start the whole window give it a model.
+- `vsctl mikro` prints the mode, the knob and the page. It does not list the lamps.
+- The lock file for an offline window comes with part 2, the first part that such a window has a use for.
+
 ## Tasks
 
 - [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.

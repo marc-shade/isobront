@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{Command, Engine, Link as Status, State};
-use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target, settings_file};
+use vs_link::{Client, Desk, Link, LinkError, MikroAt, Options, SendError, Target, settings_file};
 use vs_studio::{console::Console, theme};
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -109,6 +109,8 @@ struct App {
     desk: Connection,
     target: Target,
     next: Option<Receiver<Result<Connection, LinkError>>>,
+    /// Where the Maschine Mikro is, for each connection that this window owns.
+    mikro: Option<Box<dyn FnMut() -> MikroAt>>,
 }
 
 impl App {
@@ -130,7 +132,7 @@ impl App {
             console.show_tracker();
         }
         console.wake(ctx);
-        Self { console, desk, target, next }
+        Self { console, desk, target, next, mikro: None }
     }
 
     fn update_connection(&mut self, ctx: &egui::Context) {
@@ -163,6 +165,9 @@ impl App {
                 self.console.connection_result(result);
             } else {
                 self.desk = opened.unwrap_or_else(|e| Connection::Shared(Failed::new(&e.to_string())));
+            }
+            if let (Connection::Owner(link), Some(mikro)) = (&self.desk, &mut self.mikro) {
+                link.use_mikro(mikro());
             }
         }
         match &self.desk {
@@ -258,7 +263,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx, target, args.offline, args.tracker)))
+            let mut app = App::new(&cc.egui_ctx, target, args.offline, args.tracker);
+            app.mikro = Some(Box::new(|| MikroAt::Usb));
+            Ok(Box::new(app))
         }),
     )
 }
