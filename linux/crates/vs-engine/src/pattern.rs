@@ -5,6 +5,8 @@ type Result<T> = std::result::Result<T, String>;
 
 pub const LANES: [&str; 8] = ["Kick", "Snare", "Hats", "Break", "Sub", "Reese", "Keys", "Air"];
 pub const ROOTS: [u8; 8] = [60, 60, 60, 60, 29, 41, 53, 65];
+/// What [`edit`] says when the cell has that step already.
+pub const UNCHANGED: &str = "Cell unchanged.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step {
@@ -133,7 +135,7 @@ pub fn edit(song: &Song, bar: u16, row: usize, lane: usize, set: Option<Step>) -
         return Err("Tracker limit is 4096 MIDI events on the Atari.".into());
     }
     if remove == add {
-        return Err("Cell unchanged.".into());
+        return Err(UNCHANGED.into());
     }
     Ok(SongCommand::Notes { remove, add })
 }

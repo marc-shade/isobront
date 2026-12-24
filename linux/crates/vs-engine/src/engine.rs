@@ -1,4 +1,5 @@
 pub(crate) mod audio;
+mod drums;
 mod effects;
 pub(crate) mod mikro;
 pub(crate) mod pads;

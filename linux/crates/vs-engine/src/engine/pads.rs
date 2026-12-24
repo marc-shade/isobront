@@ -53,7 +53,7 @@ pub struct Pads {
 }
 
 /// The drums ring out by themselves. The other lanes sound while the pad is down.
-const fn lasts(lane: u8) -> bool {
+pub(super) const fn lasts(lane: u8) -> bool {
     lane >= 4
 }
 

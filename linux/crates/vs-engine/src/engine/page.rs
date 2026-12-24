@@ -1,7 +1,7 @@
 //! What the Mikro's display shows, from the state alone.
 
 use super::mikro::Turns;
-use crate::{Link, Motion, Record, State};
+use crate::{Link, Motion, Record, State, TICKS_PER_BAR, TICKS_PER_BEAT, pattern::LANES};
 use vs_proto::{Param, Strip, TrackStatus, VTrack};
 
 /// Letters in a line of the display.
@@ -147,6 +147,9 @@ impl State {
             };
             return Page::Text { lines, foot };
         }
+        if self.pads() {
+            return Page::Desk(self.drum_desk());
+        }
         let heading = match self.link {
             Link::Online => return Page::Desk(self.desk()),
             Link::Connecting => "Looking for the VS-1680",
@@ -159,6 +162,27 @@ impl State {
             lines.extend(wrap(&self.notice, LINES - lines.len()));
         }
         Page::Text { lines, foot: None }
+    }
+
+    /// The desk in PAD MODE: bar and beat of what is heard here, the sound
+    /// of the pads and the song on this computer. The strip and what the
+    /// knob turns stay the recorder's.
+    fn drum_desk(&self) -> Desk {
+        let local = &self.mikro.local;
+        let place =
+            |tick: u32| format!("{}.{}", tick / TICKS_PER_BAR + 1, tick % TICKS_PER_BAR / TICKS_PER_BEAT + 1);
+        let (song, motion) = if local.open {
+            let sound = LANES.get(usize::from(self.mikro.sound)).copied().unwrap_or("--");
+            let motion = match (local.span, self.mikro.capture) {
+                (None, _) => "SONG STOP",
+                (Some(_), true) => "SONG REC",
+                (Some(_), false) => "SONG PLAY",
+            };
+            (sound.to_owned(), motion)
+        } else {
+            (local.why.clone().unwrap_or_else(|| "No output".into()), "")
+        };
+        Desk { time: local.heard.map_or("--".into(), place), song, motion, ..self.desk() }
     }
 
     fn desk(&self) -> Desk {

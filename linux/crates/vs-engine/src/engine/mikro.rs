@@ -3,7 +3,9 @@
 //! What its display shows is in `page.rs`.
 
 use super::{
-    Engine, ms,
+    Engine,
+    drums::Drums,
+    ms,
     page::Page,
     question::{OTHER_TRACKS, Pass},
     read_group,
@@ -132,6 +134,8 @@ pub enum MikroMode {
     Select,
     Mute,
     Solo,
+    /// Play the Tracker's sounds on this computer.
+    Pads,
 }
 
 impl MikroMode {
@@ -140,6 +144,7 @@ impl MikroMode {
             Self::Select => "choose a track",
             Self::Mute => "mute tracks",
             Self::Solo => "solo tracks",
+            Self::Pads => "play drums",
         }
     }
 }
@@ -182,6 +187,30 @@ pub struct Mikro {
     pub arming: bool,
     /// A sentence that its display shows for a moment instead of the page.
     pub message: Option<String>,
+    /// The lane that pads 9 to 16 play: the one of pads 1 to 8 struck last.
+    pub sound: u8,
+    /// A captured strike goes to the nearest sixteenth.
+    pub grid: bool,
+    /// Strikes go into the song.
+    pub capture: bool,
+    /// The pads that are down in PAD MODE. Bit 0 is pad 1.
+    pub held: u16,
+    /// What the output of this computer said at the last look.
+    pub local: Local,
+}
+
+/// The output of this computer that plays the pads and the Tracker's song.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Local {
+    /// A strike would sound.
+    pub open: bool,
+    /// The tick of the song that is heard now. None while the song rests.
+    pub heard: Option<u32>,
+    /// The first tick and the end of the round that plays.
+    pub span: Option<(u32, u32)>,
+    /// Why no output is open.
+    pub why: Option<String>,
 }
 
 impl Mikro {
@@ -215,6 +244,11 @@ impl Default for Mikro {
             shift: false,
             arming: false,
             message: None,
+            sound: 0,
+            grid: true,
+            capture: false,
+            held: 0,
+            local: Local::default(),
         }
     }
 }
@@ -274,6 +308,7 @@ pub(super) struct Player {
     /// PLAY and REC, when a press of it that was told late ended the
     /// recording. That press has done its work if it is found still down.
     ended: Vec<Button>,
+    pub(super) drums: Drums,
 }
 
 impl Engine {
@@ -314,7 +349,9 @@ impl Engine {
     /// What is held says nothing about another recorder or song.
     pub(super) fn mikro_forgets(&mut self) {
         let Player { message_ends, unsure, .. } = self.player;
-        self.player = Player { message_ends, unsure, ..Player::default() };
+        // What the pads play on this computer has nothing to do with the recorder.
+        let drums = std::mem::take(&mut self.player.drums);
+        self.player = Player { message_ends, unsure, drums, ..Player::default() };
         self.state.mikro.arming = false;
     }
 
@@ -346,9 +383,11 @@ impl Engine {
         if went || self.state.question.as_ref().is_some_and(|q| self.player.mine == Some(q.number)) {
             self.close_question();
         }
+        self.drums_rest();
         self.player = Player::default();
         let mikro = &mut self.state.mikro;
         (mikro.open, mikro.shift, mikro.arming, mikro.message) = (open, false, false, None);
+        mikro.local = Local::default();
     }
 
     /// Reports from it were lost, so a button that was let go meanwhile may
@@ -363,7 +402,7 @@ impl Engine {
         self.end_winding(None);
         self.player.rec = None;
         self.player.ended.clear();
-        (self.state.mikro.shift, self.state.mikro.arming) = (false, false);
+        (self.state.mikro.shift, self.state.mikro.arming, self.state.mikro.held) = (false, false, 0);
         self.take_back_mikros_yes("The Mikro's reports were lost. Nothing was recorded.");
         if let Some(named) = &mut self.player.named {
             named.since = now;
@@ -405,8 +444,11 @@ impl Engine {
             Touch::Press(button) => self.press_button(button, at),
             Touch::Release(button) => self.release_button(button),
             Touch::Turn(steps) => self.turn_knob(steps, at),
-            Touch::Hit { pad, .. } if pad < 16 => self.hit(pad),
-            Touch::Hit { .. } | Touch::Lift(_) => {}
+            Touch::Hit { pad, .. } | Touch::Lift(pad) if pad >= 16 => {}
+            // In PAD MODE its thread plays the pads, and says what it played.
+            Touch::Hit { pad, .. } if self.state.mikro.mode == MikroMode::Pads => self.pad_moved(pad, true),
+            Touch::Hit { pad, .. } => self.hit(pad),
+            Touch::Lift(pad) => self.pad_moved(pad, false),
             // It can be down since the loss, and that is no yes.
             Touch::Found(Button::Enter) => {}
             Touch::Found(button) => self.found_down(button, at),
@@ -507,7 +549,7 @@ impl Engine {
     }
 
     /// Takes away what covers the page. True if this press was the answer to that.
-    fn uncover(&mut self, button: Option<Button>, at: Duration) -> bool {
+    pub(super) fn uncover(&mut self, button: Option<Button>, at: Duration) -> bool {
         let message = self.state.mikro.message.take().is_some();
         if self.state.question.is_some() {
             match button {
@@ -530,9 +572,18 @@ impl Engine {
                 let recorder = matches!(self.state.motion, Motion::Playing | Motion::Shuttling);
                 let song = self.state.session.playback != Playback::Stopped;
                 let runs = recorder || song || self.state.record.is_on();
-                self.run(if runs { Mmc::Stop } else { Mmc::Play });
+                if !runs && self.state.mikro.mode == MikroMode::Pads {
+                    // The song on this computer, and never the recorder.
+                    self.wish_song();
+                } else {
+                    self.run(if runs { Mmc::Stop } else { Mmc::Play });
+                }
             }
             Button::Rec if self.state.record.is_on() => _ = self.run(Mmc::PunchOut),
+            // No question is asked from here in PAD MODE, and no track is armed.
+            Button::Rec if self.state.mikro.mode == MikroMode::Pads => {
+                self.capture_pads(!self.state.mikro.capture);
+            }
             Button::Rec => (self.player.rec, self.state.mikro.arming) = (Some(false), true),
             Button::Restart if self.may_change() => _ = self.run(Mmc::LocateZero),
             Button::Back | Button::Ahead if self.player.winding.is_none() && self.may_change() => {
@@ -544,16 +595,33 @@ impl Engine {
             Button::Previous => self.choose(-1),
             Button::Next => self.choose(1),
             // Choosing a track is all that the pads do while it records.
-            Button::Select => self.state.mikro.mode = MikroMode::Select,
-            Button::F1 | Button::F2 | Button::F3 | Button::Mute | Button::Solo if !self.may_change() => {}
+            Button::Select => self.change_mode(MikroMode::Select),
+            Button::F1 | Button::F2 | Button::F3 | Button::Mute | Button::Solo | Button::PadMode
+                if !self.may_change() => {}
             Button::F1 => self.turn_to(Turns::Level),
             Button::F2 => self.turn_to(Turns::Pan),
             Button::F3 if self.state.mikro.turns == Turns::Fx1 => self.turn_to(Turns::Fx2),
             Button::F3 => self.turn_to(Turns::Fx1),
-            Button::Mute => self.state.mikro.mode = MikroMode::Mute,
-            Button::Solo => self.state.mikro.mode = MikroMode::Solo,
+            Button::Mute => self.change_mode(MikroMode::Mute),
+            Button::Solo => self.change_mode(MikroMode::Solo),
+            Button::PadMode => self.change_mode(MikroMode::Pads),
+            Button::Grid if self.state.mikro.mode == MikroMode::Pads => self.state.mikro.grid ^= true,
             _ => {}
         }
+    }
+
+    /// The pads do something else from now on.
+    fn change_mode(&mut self, mode: MikroMode) {
+        if self.state.mikro.mode == mode {
+            return;
+        }
+        if mode == MikroMode::Pads {
+            // REC that is held arms nothing any more, and asks nothing when it is let go.
+            (self.player.rec, self.state.mikro.arming) = (None, false);
+        }
+        // Leaving PAD MODE ends its take, and nothing of it is held or wished any more.
+        self.drums_rest();
+        self.state.mikro.mode = mode;
     }
 
     fn release_button(&mut self, button: Button) {
@@ -707,6 +775,8 @@ impl Engine {
                 solo.map(set).into_iter().collect()
             }
             (false, MikroMode::Select) => return self.select(strip),
+            // No pad comes here in PAD MODE.
+            (false, MikroMode::Pads) => return,
         };
         if let Some(used) = &mut self.player.rec {
             *used = true;
@@ -804,6 +874,18 @@ impl Engine {
         for (lamp, button) in lamps.buttons.iter_mut().zip(Button::ALL) {
             *lamp = self.button_lamp(button, online, blinks, level);
         }
+        if state.mikro.mode == MikroMode::Pads {
+            // With or without a recorder. While no strike would sound, no pad is lit.
+            if state.pads() && state.mikro.local.open {
+                for (pad, lamp) in (0..8).zip(&mut lamps.warm) {
+                    *lamp = level(pad == state.mikro.sound);
+                }
+                for (pad, lamp) in (8..).zip(&mut lamps.blue) {
+                    *lamp = level(state.mikro.held & 1 << pad != 0);
+                }
+            }
+            return lamps;
+        }
         if !online {
             return lamps;
         }
@@ -817,6 +899,7 @@ impl Engine {
                 MikroMode::Select => level(state.selected == strip),
                 MikroMode::Mute => now.muted(strip).get().map_or(DARK, |muted| level(!muted)),
                 MikroMode::Solo => now[Param::Solo].get().map_or(DARK, |solo| level(solo != 0)),
+                MikroMode::Pads => DARK,
             };
         }
         lamps
@@ -830,6 +913,7 @@ impl Engine {
         let works = |works: bool, on: bool| if works { level(on) } else { DARK };
         // While it records these change nothing. The one that is on still shows.
         let kept = |on: bool| works(on || !recording, on);
+        let pads = mikro.mode == MikroMode::Pads;
         match button {
             Button::Shift => level(mikro.shift),
             Button::Select => level(mikro.mode == MikroMode::Select),
@@ -845,8 +929,14 @@ impl Engine {
                 let counts = self.enter_counts(self.now).is_some() && !self.player.unsure;
                 works(counts && !self.asked.yes_waits(), true)
             }
+            Button::PadMode => kept(pads),
+            Button::Grid => works(pads, mikro.grid),
+            Button::Erase => works(state.pads() && mikro.local.open, false),
+            // In PAD MODE it runs the song here, and stops a recorder that moves.
+            Button::Play if pads => level(mikro.local.span.is_some() || state.motion == Motion::Playing),
             Button::Play => works(online || state.takes_stop(), state.motion == Motion::Playing),
-            Button::Rec if state.question.is_some() => works(blinks, true),
+            Button::Rec if state.question.is_some() || pads && recording => works(blinks, true),
+            Button::Rec if pads => level(mikro.capture),
             Button::Rec => works(online, recording || mikro.arming),
             Button::Restart => works(online && !recording, false),
             Button::Back | Button::Ahead => works(online && !recording, winding == Some(button)),

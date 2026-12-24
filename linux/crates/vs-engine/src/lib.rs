@@ -15,7 +15,7 @@ pub use command::{Command, Control, Refusal, SongCommand};
 pub use engine::{
     Engine,
     audio::WAVE_POINTS,
-    mikro::{Button, Lamps, Mikro, MikroMode, Touch, Turns},
+    mikro::{Button, Lamps, Local, Mikro, MikroMode, Touch, Turns},
     pads::{Drummed, Pads, SCALE, Strike, velocity},
     page::{Desk, Page, ends, wrap},
     question::{Pass, Question},

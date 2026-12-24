@@ -216,6 +216,16 @@ mod tests {
         looks_like("tracker", &tracker);
     }
 
+    /// PAD MODE: bar and beat of what is heard, the sound of the pads and
+    /// the song on this computer. The rest is the desk.
+    #[test]
+    fn the_page_of_the_pads_is_drawn() {
+        let pads = Desk { time: "12.3".into(), song: "Reese".into(), motion: "SONG REC", ..desk() };
+        looks_like("pads", &Page::Desk(pads));
+        let resting = Desk { time: "--".into(), song: "No output".into(), motion: "", ..desk() };
+        looks_like("pads-closed", &Page::Desk(resting));
+    }
+
     /// Whatever a page holds, nothing is drawn beside the display.
     #[test]
     fn too_much_of_everything_is_cut() {

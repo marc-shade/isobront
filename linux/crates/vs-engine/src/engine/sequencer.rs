@@ -54,6 +54,8 @@ enum Kind {
     Tempo,
     Bars,
     Take,
+    /// What the pads of a Mikro put in while its capture is on.
+    Pads,
     Other,
 }
 
@@ -368,6 +370,29 @@ impl Engine {
         self.forget_lost_keys();
         self.release_orphans();
         Some(())
+    }
+
+    /// The song as the pads of a Mikro changed it. While its capture is on,
+    /// all that they change is one take, and is undone together.
+    pub(super) fn drum_song(&mut self, song: Song) {
+        let kind = if self.state.mikro.capture { Kind::Pads } else { Kind::Other };
+        self.change_song(kind, |old| {
+            *old = song;
+            true
+        });
+    }
+
+    /// The take of the pads is over. The next one is undone by itself.
+    pub(super) fn end_drum_take(&mut self) {
+        if self.seq.last_kind != Some(Kind::Pads) {
+            return;
+        }
+        // A take that left the song as it was is nothing to undo or to save.
+        if self.seq.undo.last() == Some(&self.state.session.song) {
+            self.seq.undo.pop();
+        }
+        self.state.session.can_undo = !self.seq.undo.is_empty();
+        self.seq.last_kind = None;
     }
 
     /// When the tick that sounds now began at the song's tempo, so that as
