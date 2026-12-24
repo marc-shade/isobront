@@ -6,6 +6,7 @@
 mod command;
 mod engine;
 mod keys;
+pub mod pattern;
 mod print;
 mod song;
 mod state;
