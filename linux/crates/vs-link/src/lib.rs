@@ -23,7 +23,7 @@ pub use worker::{Link, Options};
 
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use vs_engine::{Command, Song, State};
+use vs_engine::{Command, Control, Pass, Song, State};
 
 /// What a window or command line needs from either kind of connection.
 pub trait Desk: Send + Sync {
@@ -39,6 +39,13 @@ pub trait Desk: Send + Sync {
     fn record_tracker(&self, _target: vs_engine::PrintTarget) -> Result<u64, SendError> {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }
+    /// The question before a recording, the chosen strip, and the Mikro.
+    fn control(&self, _control: Control) -> Result<(), SendError> {
+        Err(SendError::Refused(vs_engine::Refusal::NotConnected))
+    }
+    /// What the Tracker of this window says about recording now. Only the
+    /// Mikro asks, and it is at the local owner.
+    fn pass(&self, _pass: &Pass) {}
     fn state(&self) -> Arc<State>;
     /// Returns the command's number: see [`State::commands`].
     fn send(&self, command: Command) -> Result<u64, SendError>;
@@ -67,6 +74,7 @@ const LINE_LIMIT: u64 = 8 << 20;
 #[serde(untagged)]
 enum Request {
     Ask { ask: Question },
+    Control(Control),
     Command(Command),
 }
 

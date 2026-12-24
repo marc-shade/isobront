@@ -1,5 +1,8 @@
 pub(crate) mod audio;
 mod effects;
+pub(crate) mod mikro;
+pub(crate) mod page;
+pub(crate) mod question;
 pub(crate) mod sequencer;
 mod session;
 pub(crate) mod surface;
@@ -7,6 +10,8 @@ pub(crate) mod surface;
 use crate::{Command, Link, Motion, Playback, Ports, Record, Refusal, State, StripState, Value};
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
 use effects::{INSERTS, Load, RETURNS, UnitBook, read_unit};
+use mikro::Player;
+use question::Asked;
 use sequencer::Sequencer;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -304,6 +309,8 @@ pub struct Engine {
     song: [u8; 13],
     seq: Sequencer,
     hands: Hands,
+    asked: Asked,
+    player: Player,
 }
 
 impl Engine {
@@ -347,6 +354,8 @@ impl Engine {
             song: [b' '; 13],
             seq: Sequencer::default(),
             hands: Hands::default(),
+            asked: Asked::default(),
+            player: Player::default(),
         }
     }
 
@@ -403,6 +412,11 @@ impl Engine {
         fresh.state.surface = std::mem::take(&mut self.state.surface);
         fresh.hands = std::mem::take(&mut self.hands);
         fresh.hands.forget();
+        fresh.asked = self.asked.after_a_loss();
+        fresh.state.selected = self.state.selected;
+        fresh.state.mikro = std::mem::take(&mut self.state.mikro);
+        fresh.player = std::mem::take(&mut self.player);
+        fresh.mikro_forgets();
         *self = fresh;
     }
 
@@ -440,6 +454,8 @@ impl Engine {
         self.changes = Default::default();
         self.meters = Change::default();
         self.hands.forget();
+        self.mikro_forgets();
+        self.state.question = None;
         self.restore = None;
         self.state.restoring = None;
         self.asks.clear();
@@ -517,6 +533,7 @@ impl Engine {
             return Err(Refusal::Busy);
         }
         self.state.print = Some(crate::PrintRun::waiting(&self.state, target, self.now));
+        self.state.question = None;
         self.transport(Mmc::Record);
         self.state.commands += 1;
         Ok(self.state.commands)
@@ -657,18 +674,11 @@ impl Engine {
                 }
                 self.set(Strip::Track(track), Param::Status, status.to_register())?;
             }
-            Command::ReadTracks => {
-                self.tracks_wanted = true;
-                // A change made on the VS panel may otherwise wait for the
-                // background detail scan, even while a take is under review.
-                if self.state.at_rest() {
-                    self.ask(read_group(Param::Take));
-                }
-                self.ask(STATUS);
-            }
+            Command::ReadTracks => self.read_tracks(),
             Command::Record { tracks } => {
                 self.check_record(tracks)?;
                 self.transport(Mmc::Record);
+                self.state.question = None;
             }
             Command::Transport { action: Mmc::Recall(8..) | Mmc::Store(8..), .. } => {
                 return Err(Refusal::OutOfRange);
@@ -727,6 +737,16 @@ impl Engine {
         self.state.tracks_checked = fresh
             && self.state.link == Link::Online
             && self.state.strips[..16].iter().all(|s| matches!(s[Param::Status], Value::Reported(_)));
+    }
+
+    fn read_tracks(&mut self) {
+        self.tracks_wanted = true;
+        // A change made on the VS panel may otherwise wait for the
+        // background detail scan, even while a take is under review.
+        if self.state.at_rest() {
+            self.ask(read_group(Param::Take));
+        }
+        self.ask(STATUS);
     }
 
     fn check_record(&mut self, tracks: u16) -> Result<(), Refusal> {
@@ -821,6 +841,7 @@ impl Engine {
             }
         }
         self.turn_on();
+        self.knob_on();
     }
 
     fn message(&mut self, message: Incoming) {
@@ -1354,6 +1375,8 @@ impl Engine {
             }
             .into();
         }
+        self.look_after_question();
+        self.look_after_mikro();
         if self.state.link == Link::Lost {
             return Vec::new();
         }

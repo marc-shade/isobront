@@ -10,10 +10,13 @@ mod print;
 mod song;
 mod state;
 
-pub use command::{Command, Refusal, SongCommand};
+pub use command::{Command, Control, Refusal, SongCommand};
 pub use engine::{
     Engine,
     audio::WAVE_POINTS,
+    mikro::{Button, Lamps, Mikro, MikroMode, Touch, Turns},
+    page::{Desk, Page, ends},
+    question::{Pass, Question},
     sequencer::Played,
     surface::{COLUMN, Surface, dark, takes_over},
 };

@@ -10,7 +10,7 @@ use super::{Engine, read_group};
 use crate::{Command, Refusal, State};
 use serde::{Deserialize, Serialize};
 use std::{array, time::Duration};
-use vs_proto::{Bus, Incoming, Param, Parser, SendPart, Strip, TrackStatus, Unit};
+use vs_proto::{Bus, Incoming, Param, Parser, STRIPS, SendPart, Strip, TrackStatus, Unit};
 
 /// What the three knobs and the fader of a column move, from the top down.
 pub const COLUMN: [Param; 4] = [
@@ -61,8 +61,8 @@ pub(super) struct Hands {
     /// The lowest and the highest place of each control since the recorder's
     /// value was asked for. The answer decides whether it passed that.
     way: [[Option<(u8, u8)>; COLUMN.len()]; COLUMNS],
-    /// When the recorder last said each track's value.
-    heard: [[Option<Duration>; COLUMN.len()]; 16],
+    /// When the recorder last said each strip's value.
+    heard: [[Option<Duration>; COLUMN.len()]; STRIPS],
     /// The lamps as they were sent.
     lit: Option<[bool; LAMPS]>,
 }
@@ -81,9 +81,13 @@ impl Hands {
 
     /// Where the recorder's answers to this setting are noted.
     fn heard(&mut self, strip: Strip, param: Param) -> Option<&mut Option<Duration>> {
-        let Strip::Track(track) = strip else { return None };
         let row = COLUMN.iter().position(|p| *p == param)?;
-        self.heard.get_mut(usize::from(track)).map(|rows| &mut rows[row])
+        self.heard.get_mut(strip.index()).map(|rows| &mut rows[row])
+    }
+
+    /// When the recorder last said this value.
+    pub fn when_heard(&mut self, strip: Strip, param: Param) -> Option<Duration> {
+        self.heard(strip, param).and_then(|heard| *heard)
     }
 
     pub fn hear(&mut self, strip: Strip, param: Param, now: Duration) {
@@ -211,7 +215,7 @@ impl Engine {
             return;
         };
         let held = moved.is_some_and(|moved| now - moved < GRIP);
-        let heard = self.hands.heard(strip, param).and_then(|heard| *heard);
+        let heard = self.hands.when_heard(strip, param);
         // While it records it is asked nothing, and the last value counts.
         if !held && !self.writing() && heard.is_none_or(|heard| now - heard >= FRESH) {
             if waited.is_none() {
@@ -255,7 +259,7 @@ impl Engine {
     }
 
     /// Nobody waits for the answer here, so a refusal goes to the status line.
-    fn ask_for(&mut self, command: Command, now: Duration) -> bool {
+    pub(super) fn ask_for(&mut self, command: Command, now: Duration) -> bool {
         let refused = self.command(command, now).err();
         if let Some(why) = refused {
             self.state.notice = why.to_string();

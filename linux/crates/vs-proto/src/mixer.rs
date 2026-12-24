@@ -13,6 +13,13 @@ pub enum Strip {
     Input(u8),
 }
 
+impl Default for Strip {
+    /// The first one.
+    fn default() -> Self {
+        Self::Track(0)
+    }
+}
+
 /// One of the four effect units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

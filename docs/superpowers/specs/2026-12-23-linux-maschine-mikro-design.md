@@ -1,6 +1,6 @@
 # VS Studio for Linux: Maschine Mikro design
 
-Status: waiting for Marc's approval.
+Status: approved by Marc on 2026-12-23.
 
 ## Intent
 
@@ -98,7 +98,7 @@ It is redrawn at most 20 times a second, and only the quarters that changed are 
 
 | Approach | Trade-off | Outcome |
 |---|---|---|
-| Device in `vs-link`, meaning in `vs-engine`, as the MIDImix | Works with the window hidden, one place decides about refusals, tested without a device. The offline window needs a small second connection to the device | Recommended |
+| Device in `vs-link`, meaning in `vs-engine`, as the MIDImix | Works with the window hidden, one place decides about refusals, tested without a device. The offline window needs a small second connection to the device | Chosen |
 | In the window, as the gamepad | Fewer parts, but it stops when the window is not in front, and the question would live in two places | Rejected |
 | A separate program that turns the Mikro into MIDI | Useful for other programs too, but MIDI cannot carry the display, the names or the question | Rejected |
 

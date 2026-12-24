@@ -41,6 +41,12 @@ impl Mixer {
         Strip::from_index(self.selected).expect("only strips are selected")
     }
 
+    /// Another window or the Mikro chose it.
+    pub fn select(&mut self, strip: Strip) {
+        self.reveal |= strip.index() != self.selected;
+        self.selected = strip.index();
+    }
+
     /// Selects the strip `by` places to the right.
     pub fn step(&mut self, by: isize) {
         let next = self.selected.saturating_add_signed(by).min(STRIPS - 1);

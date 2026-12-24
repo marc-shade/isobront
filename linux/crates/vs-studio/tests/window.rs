@@ -16,8 +16,8 @@ use std::{
     },
 };
 use vs_engine::{
-    Clock, Command, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Record, Refusal, Song,
-    SongCommand, State, Task, TaskKind, TaskStatus, Value, Wave,
+    Clock, Command, Control, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Question, Record,
+    Refusal, Song, SongCommand, State, Task, TaskKind, TaskStatus, Value, Wave,
 };
 use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SendError, SongFiles};
 use vs_proto::{
@@ -53,6 +53,20 @@ const LOUD: u32 = 20_000;
 impl Desk for Fake {
     fn state(&self) -> Arc<State> {
         Arc::new(self.0.lock().unwrap().0.clone())
+    }
+    /// As the engine does it. It is no command, so it is not remembered as one.
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        let state = &mut self.0.lock().unwrap().0;
+        match control {
+            Control::Ask { on: false } => state.question = None,
+            Control::Ask { on: true } if state.question.is_some() => {}
+            Control::Ask { on: true } => {
+                state.question = Some(Question { number: next_number(), pass: None, answered: false });
+            }
+            Control::Select { strip } => state.selected = strip,
+            Control::Mikro { on } => state.mikro.on = on,
+        }
+        Ok(())
     }
     fn send(&self, command: Command) -> Result<u64, SendError> {
         let (state, sent, refuse, number) = &mut *self.0.lock().unwrap();
@@ -380,6 +394,68 @@ fn recording_needs_an_armed_track_and_a_yes() {
     w.run();
     assert_eq!(fake.take(), [Command::Record { tracks: 0b10100 }]);
     assert!(w.query_by_label("Start recording").is_none());
+}
+
+/// The Mikro, or another window, has the same question.
+#[test]
+fn a_question_from_elsewhere_is_the_windows_too() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    let asked = |pass: Option<&str>| {
+        let question = Question { number: next_number(), pass: pass.map(Into::into), answered: false };
+        fake.change(|s| s.question = Some(question));
+    };
+    asked(None);
+    w.run();
+    assert!(shown(&w, "Record on track 3?") && shown(&w, "Start recording"));
+    // No there is no here.
+    fake.change(|s| s.question = None);
+    w.run();
+    assert!(!shown(&w, "Record on track 3?"));
+    asked(None);
+    w.run();
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.state().question, None, "and the other way round");
+    asked(None);
+    w.run();
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b100 }]);
+    assert_eq!(fake.state().question, None);
+    // A pass of another window's Tracker is started there, with its audio.
+    asked(Some("Mono mix to T3"));
+    w.run();
+    assert!(shown(&w, "Mono mix to T3") && !shown(&w, "Start recording"));
+    assert!(shown(&w, "Start it in the window that has the Tracker."));
+    fake.change(|s| s.question.as_mut().unwrap().answered = true);
+    w.run();
+    assert_eq!(fake.take(), []);
+}
+
+/// The panel shows the strip that the Mikro's knob moves.
+#[test]
+fn the_chosen_strip_is_the_same_everywhere() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    let panel = |w: &Harness<'_, Console>, name: &str| shown(w, &format!("{name} low gain"));
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert_eq!(fake.state().selected, Strip::Track(1));
+    fake.change(|s| s.selected = Strip::Track(8));
+    w.run();
+    assert!(panel(&w, "Track 9"));
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert!(panel(&w, "Track 10"), "on from there");
+    assert_eq!(fake.state().selected, Strip::Track(9));
+    w.get_by_label("Solo Track 5").click();
+    w.run();
+    assert_eq!(fake.state().selected, Strip::Track(4));
 }
 
 #[test]

@@ -16,9 +16,9 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
-use vs_engine::{Command, Link, Motion, Playback, State};
+use vs_engine::{Command, Control, Link, Motion, Playback, State};
 use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SongFiles};
-use vs_proto::{Action, Input, Mmc, Param};
+use vs_proto::{Action, Input, Mmc, Param, Strip};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
@@ -63,6 +63,9 @@ pub struct Console {
     gamepad: Gamepad,
     transport: Transport,
     mixer: Mixer,
+    /// The strip that the state named last. When it names another one, that
+    /// was chosen elsewhere.
+    chosen: Strip,
     error: Option<(String, f64)>,
     /// Whether the settings of the selected strip are shown. Until someone
     /// decides, they are when there is room.
@@ -163,7 +166,7 @@ impl Console {
         self.gamepad.poll(ui.input(|i| i.focused));
         while let Some(input) = self.gamepad.take() {
             // As with a key, nothing while a field or a question has the keyboard.
-            if !keys_are_free(ui.ctx()) {
+            if !keys_are_free(ui.ctx()) || state.question.is_some() {
                 continue;
             }
             // On the page where the map is made, a press only chooses its input.
@@ -268,8 +271,8 @@ impl Console {
     }
 
     /// False when the keyboard belongs to a field, a menu or a question.
-    fn keys(&mut self, ui: &Ui) -> bool {
-        if !keys_are_free(ui.ctx()) || self.transport.is_asking() {
+    fn keys(&mut self, ui: &Ui, asking: bool) -> bool {
+        if !keys_are_free(ui.ctx()) || asking {
             return false;
         }
         let pressed = |wanted: Key| {
@@ -303,17 +306,23 @@ impl Console {
         let mut state = desk.state();
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
+        if std::mem::replace(&mut self.chosen, state.selected) != state.selected {
+            self.mixer.select(state.selected);
+        }
+        let selected = self.mixer.selected();
         let mut commands = Vec::new();
         self.tracker.follow(ui, &mut state, desk, &mut commands);
         self.pad(ui, &state, &mut commands);
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
         }
-        let free = self.keys(ui);
+        let free = self.keys(ui, state.question.is_some());
         self.transport.print = self.tracker.policy(&state, desk).or_else(|| {
             (self.page == Page::Tracker)
                 .then(|| Err("Cue the intended transfer before recording from Tracker.".into()))
         });
+        self.transport.monitor_only = self.page == Page::Tracker && self.tracker.monitoring_hdmi();
+        desk.pass(&self.transport.pass());
         let mut open = self.shows_detail(ui);
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
@@ -322,7 +331,6 @@ impl Console {
                 self.tracker.local_transport(ui, &state, self.page == Page::Arrange);
             } else {
                 self.transport.review_tracker = self.tracker.take_review();
-                self.transport.monitor_only = self.page == Page::Tracker && self.tracker.monitoring_hdmi();
                 commands.extend(self.transport.ui(ui, &state, &mut open));
             }
         });
@@ -409,6 +417,19 @@ impl Console {
                 Ok(number) => self.tracker.recorded(number),
                 Err(error) => self.complain(ui, error.to_string()),
             }
+        }
+        for control in std::mem::take(&mut self.transport.controls) {
+            if let Err(error) = desk.control(control) {
+                self.complain(ui, error.to_string());
+            }
+            // The state has it from now on.
+            ui.ctx().request_repaint();
+        }
+        // Without a link to anything there is no choice to be made.
+        if self.mixer.selected() != selected
+            && desk.control(Control::Select { strip: self.mixer.selected() }).is_err()
+        {
+            self.mixer.select(state.selected);
         }
     }
 }

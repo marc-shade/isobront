@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     thread,
 };
-use vs_engine::{Command, Engine, Song, State};
+use vs_engine::{Command, Control, Engine, Song, State};
 
 /// Uses the recorder through a [`Link`](crate::Link) in another program.
 pub struct Client {
@@ -139,9 +139,19 @@ impl Desk for Client {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        self.request(&Request::Control(control)).map(|_| ())
+    }
+
     fn send(&self, command: Command) -> Result<u64, SendError> {
+        self.request(&Request::Command(command))
+    }
+}
+
+impl Client {
+    fn request(&self, request: &Request) -> Result<u64, SendError> {
         let mut stream = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-        let why = match ask(&mut stream, &Request::Command(command)) {
+        let why = match ask(&mut stream, request) {
             Ok(Response::Ok(number)) => return Ok(number),
             Ok(Response::Refused(refusal)) => return Err(refusal.into()),
             Ok(Response::Error(why)) => why,

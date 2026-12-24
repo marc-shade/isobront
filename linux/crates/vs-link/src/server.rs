@@ -71,13 +71,20 @@ fn serve(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
             Ok(Request::Ask { ask: Question::ShowTracker }) => Response::Tracker(shared.show_tracker()),
             Ok(Request::Ask { ask: Question::Watch }) => return watch(&mut stream, shared),
             Ok(Request::Ask { ask: Question::State }) => Response::State(Box::new((*shared.state()).clone())),
-            Ok(Request::Command(command)) => match shared.command(command) {
-                Ok(number) => Response::Ok(number),
-                Err(SendError::Refused(refusal)) => Response::Refused(refusal),
-                Err(e) => Response::Error(e.to_string()),
-            },
+            Ok(Request::Command(command)) => answer(shared.command(command)),
+            Ok(Request::Control(control)) => {
+                answer(shared.control(control).map(|()| shared.state().commands))
+            }
         };
         reply(&mut stream, &response)?;
+    }
+}
+
+fn answer(result: Result<u64, SendError>) -> Response {
+    match result {
+        Ok(number) => Response::Ok(number),
+        Err(SendError::Refused(refusal)) => Response::Refused(refusal),
+        Err(e) => Response::Error(e.to_string()),
     }
 }
 

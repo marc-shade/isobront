@@ -1,0 +1,90 @@
+# Maschine Mikro, part 1: recorder control and display
+
+**Goal:** the Mikro runs the VS-1680's transport, chooses, mutes, solos and arms its tracks, moves their levels, pans and sends, asks before it records, and shows all that on its display and lamps.
+
+**Architecture:** `vs-link` owns the device: one thread turns reports into touches and writes lamps and pictures. `vs-engine` owns the meaning: a touch and the state give commands, lamps and a page, without I/O. The window shares the selected strip and the record question through the state.
+
+**Tech stack:** Rust 1.95, the present workspace, one new crate `hidapi` 2.6.7 (MIT, feature `linux-native-basic-udev`, no C library) in `vs-link` only.
+
+**Spec:** `docs/superpowers/specs/2026-12-23-linux-maschine-mikro-design.md`
+
+**Carried out** natively, in this session, with a whole-branch review by Codex at the end.
+
+## Global constraints
+
+- `unsafe` stays denied. No code of others is copied; the dot font is drawn here.
+- `linux/Cargo.toml` is one of the proof's rule files: it is not changed. The new crate goes into `crates/vs-link/Cargo.toml`.
+- `Record` keeps its rule. `proofgate check` has to end with 0.
+- Existing tests are not weakened. `Fake` in `tests/window.rs` learns the new command and nothing else changes there.
+- Only the window's own link uses the USB device, and only after `Link::use_mikro`. No test and no `vsctl` opens the real one.
+- Nothing is written to interface 1 of the device.
+
+## Review focus
+
+1. The Mikro is unplugged, or the recorder is lost, while a wind button or REC is held: the recorder does not wind on, and nothing records. (Tasks 2, 4)
+2. Another track is armed on the recorder between the question and ENTER: nothing records, the new tracks are shown. (Task 2)
+3. ENTER while a Tracker pass is cued never becomes a plain recording, also when the window does not answer. (Tasks 2, 5)
+4. The knob turned when the recorder's own fader was moved a moment ago: the level goes on from there. (Task 2)
+5. A long song or track name, one with signs that are not ASCII, and a refusal of 130 letters fit the display. (Tasks 2, 3)
+
+## Names used everywhere
+
+```rust
+// vs-engine
+pub enum Button { F1, F2, F3, Main, Nav, Previous, Next, Enter, Browse, Sampling, Group, NoteRepeat,
+    Restart, Back, Ahead, Grid, Play, Rec, Erase, Shift, Scene, Pattern, PadMode, View, Duplicate,
+    Select, Solo, Mute, Knob }            // Button::ALL, in this order
+pub enum Touch { Press(Button), Release(Button), Turn(i8), Hit { pad: u8, pressure: u16 }, Lift(u8) }
+pub enum MikroMode { Select, Mute, Solo } // snake_case in JSON; default Select
+pub enum Turns { Level, Pan, Fx1, Fx2 }   // what the knob moves
+pub struct Mikro { pub on: bool, pub open: bool, pub mode: MikroMode, pub turns: Turns,
+    pub shift: bool, pub arming: bool, pub message: Option<String> }      // State::mikro
+pub struct Question { pub number: u64, pub pass: Option<String>, pub answered: bool } // State::question
+pub enum Pass { Free, Held(String), Cued(String) }                         // default Free
+pub enum Page { Dark, Text { lines: Vec<String>, foot: Option<String> }, Desk(Desk) }
+pub struct Lamps { pub buttons: [u8; 29], pub warm: [u8; 16], pub blue: [u8; 8] }     // 0 to 31
+impl State { pub fn page(&self) -> Page }                                  // pure
+impl Page { pub fn text(&self) -> String }                                 // for vsctl
+impl Engine {
+    pub fn mikro_open(&mut self, open: bool, now: Duration);
+    pub fn mikro_touched(&mut self, touch: Touch, now: Duration);
+    pub fn mikro_lamps(&mut self) -> Lamps;
+    pub fn mikro_drawn(&mut self);         // the page of this state went to the device
+    pub fn pass(&mut self, pass: Pass);
+}
+Command::Select { strip } | Command::Ask { on } | Command::Mikro { on }
+State::selected: Strip                     // Track 1 at first
+// vs-link
+pub trait Wire: Send { fn read(&mut self, into: &mut [u8], limit: Duration) -> io::Result<usize>;
+    fn write(&mut self, report: &[u8]) -> io::Result<()>; fn light(&mut self, on: bool) -> io::Result<()>; }
+pub enum MikroAt { Usb, Wire(Box<dyn Wire>) }
+impl Link { pub fn use_mikro(&self, at: MikroAt) }
+trait Desk { fn select(&self, strip: Strip) {} fn pass(&self, pass: Pass) {} }  // default: nothing
+```
+
+## Decisions
+
+- **Selection.** The mixer page keeps its own index, takes over `State::selected` when that changes, and reports its own changes through `Desk::select`. So a desk without a state of its own (offline, tests) works as before.
+- **The question** is `State::question`. `Command::Ask { on: true }` needs a recorder and no recording; it opens one or leaves the open one. The engine reads the tracks once a second while it is open. An accepted `Record` or `record_tracker` closes it, and so do `Ask { on: false }`, a lost recorder and another song or recorder. The window draws its modal from the state.
+- **ENTER** sends `Record` with the tracks of the page that was drawn, at the earliest 300 ms after those tracks first stood there. With `Pass::Cued` it only sets `answered`; the window has one second to start its pass, then the question closes with "The window did not start the Tracker pass. Nothing was recorded.". With `Pass::Held(why)` REC shows `why` and asks nothing.
+- A question that REC on the Mikro opened closes after 30 s, and when the Mikro is unplugged. One from the window does not.
+- **Winding:** down sends Rewind or Forward, up sends Play if it played before, else Stop. `mikro_open(false)` counts as up for everything that is held.
+- **REC:** down punches out while it records, or closes an open question; else it waits. Pads struck meanwhile arm. Up asks, if no pad was struck.
+- **Knob:** one step is 1; more than one report of steps within 40 ms counts double, within 20 ms fourfold; with SHIFT always 1. When the recorder's value was not heard for 250 ms and the knob rested for 500 ms, it is asked for first, the steps wait and are added to the answer. While it records nothing is asked, as for the MIDImix. Inputs: no turning while it records.
+- **Messages** (refusals and what holds something back) take the whole page for 2.5 s, or until MAIN. Any other press ends them and does its work.
+- **Lamps:** dark 0, glow 3, bright 31. Blinking is half a second each. Values are checked by camera in task 6.
+- **Page rows** (128 x 64): tabs 0 to 9, time at twice the size 12 to 25, song and motion 28, track and status 38, bar 49 to 54 with the number, meter 58 to 61. 21 letters fit a line; longer ones are cut with `~` where the font has no dots for more. Signs outside ASCII show as `?`.
+- **Settings:** `mikro: { "on": true, "mode": "select" }`, kept with the ports. What the knob turns is not kept.
+- `State::time_text()` and `State::motion_text()` move from the window's transport into the engine, for both.
+
+## Tasks
+
+- [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.
+  Tests in `vs-engine/tests/question.rs`: `a_question_reads_the_tracks_every_second_until_it_is_closed`, `an_accepted_recording_closes_it`, `it_ends_with_the_connection_and_with_another_song`, `it_is_not_asked_while_the_recorder_records`. In `vs-studio/tests/window.rs`: `the_window_shows_a_question_that_was_asked_elsewhere`, `the_window_follows_a_selection_that_was_made_elsewhere`; every present test passes.
+- [ ] **2. What the Mikro does.** `vs-engine/src/engine/mikro.rs`; tests `vs-engine/tests/mikro.rs`, one for each row of the control table from PLAY to MAIN, and: `winding_ends_when_the_mikro_is_unplugged`, `enter_records_only_what_the_display_named`, `a_cued_pass_is_never_a_plain_recording`, `while_it_records_only_these_work`, `the_knob_goes_on_from_a_level_moved_on_the_recorder`, `a_page_names_what_is_unknown`, `lamps_follow_the_recorder_and_not_the_press`.
+- [ ] **3. The picture.** `vs-link/src/mikro/{font,draw}.rs`: `pub fn draw(page: &Page) -> [u8; 1024]`. Tests compare with pictures as text in `vs-link/src/mikro/pages/*.txt`: the desk, a pan left of the middle, unknown values, the question with 16 tracks, the longest refusal.
+- [ ] **4. The device.** `vs-link/src/mikro.rs`: reports to touches, lamps and quarters out, open and close, `Event::Touched`, settings, troubles, `Link::use_mikro`. Unit tests with recorded reports of the real one: every button and pad, both directions of the knob over its end, two pads at once, a rest that trembles, a short report, a wire that fails while a button is down, only changed quarters are sent, dark at the end. In `vs-link/tests/mikro.rs`: from a press on a `Wire` to the virtual recorder and back to the lamp and the page.
+- [ ] **5. Window and `vsctl`.** SESSION group MASCHINE MIKRO (use it or not, connected, mode, trouble); `Desk::pass` from the transport's own policy; the answer from the Mikro for a cued pass; `vsctl mikro [on|off]`. Tests in `window.rs`, `tracker.rs` (a cued pass confirmed from the state, and one that changed meanwhile), `vsctl/tests/exit_codes.rs`.
+- [ ] **6. The real one.** Lamps and pages by camera, presses by Marc, the times of a write and of a press; `README`, `GUIDE`, `HARDWARE`; full suites, conformance, proofgate, Codex's review.
+
+Each task ends with its tests, each seen to fail once with the code broken on purpose, and a commit.

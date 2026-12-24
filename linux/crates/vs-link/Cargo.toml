@@ -11,6 +11,8 @@ publish.workspace = true
 vs-proto.workspace = true
 vs-engine.workspace = true
 midir.workspace = true
+# The settings of the Mikro's display are out of reach without it.
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
 serde.workspace = true
 serde_json.workspace = true
 

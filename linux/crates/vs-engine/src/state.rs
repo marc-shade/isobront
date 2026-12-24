@@ -1,4 +1,4 @@
-use crate::{Command, Song, Surface};
+use crate::{Command, Mikro, Question, Song, Surface};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
@@ -517,6 +517,15 @@ pub struct State {
     pub ports: Ports,
     #[serde(default)]
     pub surface: Surface,
+    #[serde(default)]
+    pub mikro: Mikro,
+    /// The strip whose settings the window's panel shows and the Mikro's knob
+    /// moves.
+    #[serde(default)]
+    pub selected: Strip,
+    /// The question before a recording, while it is open.
+    #[serde(default)]
+    pub question: Option<Question>,
     /// The recorder's MIDI settings in the order of [`Setup::ALL`], after
     /// [`Command::ReadSetup`](crate::Command::ReadSetup).
     #[serde(default)]

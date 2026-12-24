@@ -20,7 +20,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Engine, Keys, Link as Status, State};
+use vs_engine::{Command, Control, Engine, Keys, Link as Status, Pass, State};
 
 const BUSY: Duration = Duration::from_millis(2);
 const IDLE: Duration = Duration::from_millis(20);
@@ -99,16 +99,20 @@ impl Shared {
         self.update(|engine, now| engine.command(command, now))
     }
 
-    fn update(
+    pub fn control(&self, control: Control) -> Result<(), SendError> {
+        self.update(|engine, now| engine.control(control, now))
+    }
+
+    fn update<T>(
         &self,
-        change: impl FnOnce(&mut Engine, Duration) -> Result<u64, vs_engine::Refusal>,
-    ) -> Result<u64, SendError> {
+        change: impl FnOnce(&mut Engine, Duration) -> Result<T, vs_engine::Refusal>,
+    ) -> Result<T, SendError> {
         let mut engine = lock(&self.engine);
-        let number = change(&mut engine, self.now())?;
+        let done = change(&mut engine, self.now())?;
         self.publish(&engine);
         drop(engine);
         self.events.send(Event::Wake).map_err(|e| SendError::Disconnected(e.to_string()))?;
-        Ok(number)
+        Ok(done)
     }
 
     fn publish(&self, engine: &Engine) {
@@ -259,6 +263,16 @@ impl Desk for Link {
 
     fn state(&self) -> Arc<State> {
         self.shared.state()
+    }
+
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        self.shared.control(control)
+    }
+
+    fn pass(&self, pass: &Pass) {
+        let mut engine = lock(&self.shared.engine);
+        engine.pass(pass);
+        self.shared.publish(&engine);
     }
 
     /// Returns once the command is accepted. The state shows its result.

@@ -5,8 +5,7 @@ use egui::{
     Align, Align2, Color32, Event, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role,
     Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use std::time::Duration;
-use vs_engine::{Command, Link, Motion, Record, State};
+use vs_engine::{Command, Control, Link, Motion, Pass, Record, State};
 use vs_proto::{Mmc, VTrack};
 
 const BUTTONS: [(Mmc, &str, Key); 7] = [
@@ -19,18 +18,15 @@ const BUTTONS: [(Mmc, &str, Key); 7] = [
     (Mmc::PunchOut, "Punch out", Key::O),
 ];
 
-/// While the question before recording is open, the tracks are read this often,
-/// in seconds: someone can arm another one on the recorder meanwhile.
-const CHECK_EVERY: f64 = 1.0;
-
 /// A bar narrower than this shows less.
 const NARROW: f32 = 1120.0;
 
 #[derive(Default)]
 pub struct Transport {
-    /// The question before recording is open. The tracks are read again at this
-    /// time.
-    asking: Option<f64>,
+    /// What to do about the question before recording.
+    pub(crate) controls: Vec<Control>,
+    /// The number of the question that is shown.
+    shown: Option<u64>,
     /// While the audio deck is open, never fall through to a plain Record.
     pub(crate) print: Option<Result<vs_engine::PrintTarget, String>>,
     pub(crate) monitor_only: bool,
@@ -41,8 +37,16 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn is_asking(&self) -> bool {
-        self.asking.is_some()
+    /// What the Mikro has to know before it asks to record.
+    pub(crate) fn pass(&self) -> Pass {
+        match &self.print {
+            _ if self.monitor_only => {
+                Pass::Held("HDMI is for listening. Choose S/PDIF or RCA line to record.".into())
+            }
+            None => Pass::Free,
+            Some(Err(why)) => Pass::Held(why.clone()),
+            Some(Ok(target)) => Pass::Cued(transfer::heading(target.plan, target.destinations)),
+        }
     }
 
     /// `detail` is whether the panel with the selected strip is open.
@@ -77,7 +81,7 @@ impl Transport {
                 }
             });
         });
-        if self.asking.is_none() && keys_are_free(ui.ctx()) {
+        if state.question.is_none() && keys_are_free(ui.ctx()) {
             let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
             wanted = wanted.or_else(|| pressed(ui, moving).filter(|action| enabled(*action)));
         }
@@ -89,11 +93,7 @@ impl Transport {
             wanted = Some(Mmc::Record);
         }
         match wanted {
-            Some(Mmc::Record) => {
-                self.asking = Some(0.0);
-                self.asking_for_print = self.print.is_some();
-                self.reviewed = None;
-            }
+            Some(Mmc::Record) => self.controls.push(Control::Ask { on: true }),
             Some(action) => commands.push(Command::Transport { action, confirmed: false }),
             None => {}
         }
@@ -103,9 +103,16 @@ impl Transport {
 
     /// The question before recording, while it is open.
     fn ask(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
-        let Some(check_at) = self.asking else { return };
+        let Some(question) = &state.question else {
+            self.shown = None;
+            return;
+        };
+        let new = self.shown.replace(question.number) != Some(question.number);
+        if new {
+            (self.asking_for_print, self.reviewed) = (self.print.is_some(), None);
+        }
         if state.link != Link::Online || self.asking_for_print != self.print.is_some() {
-            self.asking = None;
+            self.controls.push(Control::Ask { on: false });
             return;
         }
         // A change to the reviewed pair, song or V-Tracks cannot silently
@@ -115,35 +122,22 @@ impl Transport {
         {
             self.print = Some(Err("The destination changed. Cancel and review this pass again.".into()));
         }
-        let now = ui.input(|i| i.time);
-        if now >= check_at {
-            if check_at == 0.0
-                && let Some(Ok(target)) = self.print
-            {
-                transfer::inspect(transfer::selected(state, target.plan, target.destinations), commands);
-            }
-            commands.push(Command::ReadTracks);
-            self.asking = Some(now + CHECK_EVERY);
+        if new && let Some(Ok(target)) = self.print {
+            transfer::inspect(transfer::selected(state, target.plan, target.destinations), commands);
         }
-        ui.ctx().request_repaint_after(Duration::from_secs_f64(CHECK_EVERY));
-
         let tracks = state.armed();
-        let armed: Vec<_> = (0..16).filter(|i| tracks & 1 << i != 0).map(|i| (i + 1).to_string()).collect();
-        let mut yes = false;
+        // The yes can also come from the Mikro, which leaves the start to the
+        // window that has the pass.
+        let elsewhere = question.pass.as_ref().filter(|_| self.print.is_none());
+        let mut yes = question.answered && state.tracks_checked && matches!(self.print, Some(Ok(_)));
         let frame = Frame::window(ui.style()).inner_margin(20);
         let modal = Modal::new(egui::Id::unique("record")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
-            let heading = match &armed[..] {
-                _ if !state.tracks_checked => "Checking the tracks".to_owned(),
-                [] => "No track is armed".to_owned(),
-                [one] => format!("Record on track {one}?"),
-                [rest @ .., last] => format!("Record on tracks {} and {last}?", rest.join(", ")),
-            };
-            ui.label(RichText::new(heading).font(theme::text(18.0)));
+            ui.label(RichText::new(state.question_text()).font(theme::text(18.0)));
             ui.label(
                 RichText::new(if !state.tracks_checked {
                     "Reading from the recorder which tracks are armed."
-                } else if armed.is_empty() {
+                } else if tracks == 0 {
                     "Arm the tracks you want to record on first."
                 } else {
                     "This replaces what is there now, from the current position on."
@@ -203,16 +197,22 @@ impl Transport {
                 Some(Err(why)) => {
                     ui.colored_label(theme::MUTE, why);
                 }
-                None => {}
+                None => {
+                    if let Some(pass) = elsewhere {
+                        ui.add_space(8.0);
+                        ui.colored_label(theme::LCD, pass);
+                        ui.colored_label(theme::MUTE, "Start it in the window that has the Tracker.");
+                    }
+                }
             }
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if state.tracks_checked && !armed.is_empty() && !matches!(self.print, Some(Err(_))) {
+                let possible = !matches!(self.print, Some(Err(_))) && elsewhere.is_none();
+                if state.tracks_checked && tracks != 0 && possible {
                     let text = RichText::new("Start recording").color(theme::ON_LIT);
-                    yes = ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
+                    yes |= ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
                 }
-                let close =
-                    ui.button(if state.tracks_checked && armed.is_empty() { "Close" } else { "Cancel" });
+                let close = ui.button(if state.tracks_checked && tracks == 0 { "Close" } else { "Cancel" });
                 if close.clicked() {
                     ui.close();
                 }
@@ -226,7 +226,7 @@ impl Transport {
             }
         }
         if yes || modal.should_close() {
-            self.asking = None;
+            self.controls.push(Control::Ask { on: false });
         }
     }
 }
@@ -346,23 +346,6 @@ fn lit(action: Mmc, state: &State) -> Option<Color32> {
     }
 }
 
-/// What the transport does, as far as it is known.
-fn motion(state: &State) -> &'static str {
-    match (state.record, state.motion, state.motion_reported) {
-        (Record::Sent, ..) => "Record sent",
-        (Record::OutSent, ..) => "Punch out sent",
-        (Record::StopSent, Motion::Playing, true) => "Still running",
-        (Record::Pressed, Motion::Playing, _) => "Recording",
-        (Record::Pressed, ..) => "REC pressed",
-        (_, Motion::Unknown, _) => "",
-        (_, Motion::Stopped, true) => "Stopped",
-        (_, Motion::Stopped, false) => "Stop sent",
-        (_, Motion::Playing, true) => "Playing",
-        (_, Motion::Playing, false) => "Play sent",
-        (_, Motion::Shuttling, _) => "Winding",
-    }
-}
-
 fn button(ui: &mut Ui, action: Mmc, name: &str, lit: Option<Color32>) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), lit.is_some(), name));
@@ -419,25 +402,13 @@ fn icon(painter: &egui::Painter, centre: Pos2, action: Mmc, ink: Color32) {
 /// What the time says while the computer counts it.
 pub const COUNTED: &str = "Position counted by this computer: the recorder gives none while it plays";
 
-pub fn time(state: &State) -> String {
-    match (state.timecode, state.position) {
-        (Some(time), _) => time.to_string(),
-        (None, Some(position)) => {
-            let tenths = (position.seconds() * 10.0) as u64;
-            let (hours, minutes) = (tenths / 36_000, tenths / 600 % 60);
-            format!("{hours:02}:{minutes:02}:{:02}.{}", tenths / 10 % 60, tenths % 10)
-        }
-        (None, None) => "--:--:--".into(),
-    }
-}
-
 fn display(ui: &mut Ui, state: &State, narrow: bool) {
     let (width, size) = if narrow { (166.0, 25.0) } else { (212.0, 32.0) };
     let known = state.link == Link::Online;
     Frame::new().fill(theme::GLASS).corner_radius(4).inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
         ui.set_height(44.0);
         ui.spacing_mut().item_spacing = vec2(24.0, 2.0);
-        let text = if known { time(state) } else { "--:--:--".into() };
+        let text = if known { state.time_text() } else { "--:--:--".into() };
         ui.allocate_ui(vec2(width, 44.0), |ui| {
             ui.set_width(width);
             // The recorder gives no position while it plays.
@@ -457,7 +428,7 @@ fn display(ui: &mut Ui, state: &State, narrow: bool) {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let song = state.song.as_deref().filter(|_| known).unwrap_or("--");
             ui.label(RichText::new(song).font(theme::text(16.0)).color(theme::LCD));
-            let motion = if known { motion(state) } else { "" };
+            let motion = if known { state.motion_text() } else { "" };
             ui.label(RichText::new(motion).font(theme::text(12.0)).color(theme::LCD_DIM));
         });
     });

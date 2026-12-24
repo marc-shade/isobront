@@ -3,6 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use vs_proto::{AudioRead, Edit, Mix, Mmc, Param, Routes, Strip, SyncGen, TrackStatus, Unit, UnitParam};
 
+/// What the windows and the Mikro have in common. The recorder is told
+/// nothing of it, and none of it can start a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "control", rename_all = "snake_case")]
+pub enum Control {
+    /// Open or close the question before a recording. Yes to it is
+    /// [`Command::Record`]. See [`State::question`](crate::State::question).
+    Ask { on: bool },
+    /// Choose the strip whose settings the window's panel shows and the
+    /// Mikro's knob moves.
+    Select { strip: Strip },
+    /// Use the Maschine Mikro when it is plugged in, or leave it alone.
+    Mikro { on: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
