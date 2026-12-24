@@ -991,6 +991,59 @@ mod tests {
         assert!(worker.surface.is_open() && lock(&worker.shared.engine).state().surface.open);
     }
 
+    /// A Mikro that says nothing and takes everything.
+    struct Quiet;
+
+    impl crate::mikro::Wire for Quiet {
+        fn read(&mut self, _report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+            thread::sleep(limit);
+            Ok(0)
+        }
+        fn write(&mut self, _report: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, _on: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Its wind button was held. Nobody can let it go any more.
+    #[test]
+    fn a_mikro_that_is_pulled_out_stops_winding_at_once() {
+        use vs_engine::{Button, Touch};
+        use vs_proto::{Mmc, mmc};
+        let _alone = crate::alone();
+        let folder = Folder::new("pulled");
+        let (path, mut heard) = folder.pipe("recorder");
+        let mut worker = online(&path);
+        worker.next_scan = Duration::MAX;
+        worker.mikro.use_it(crate::MikroAt::Model(Box::new(|| Some(Box::new(Quiet) as _))));
+        assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
+        let device = {
+            let mut engine = lock(&worker.shared.engine);
+            engine.mikro_open(true, worker.shared.now());
+            engine.state().device
+        };
+        let has = |bytes: &[u8], command| {
+            let wanted = mmc(device, command);
+            bytes.windows(wanted.len()).any(|part| part == wanted)
+        };
+        worker.transmit();
+        drain(&mut heard);
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Ahead)));
+        worker.transmit();
+        let wound = drain(&mut heard);
+        assert!(has(&wound, Mmc::Forward) && !has(&wound, Mmc::Stop), "{wound:02X?}");
+
+        worker.mikro_said(Said::Gone("it was pulled out".into()));
+        assert!(!worker.mikro.is_open() && !lock(&worker.shared.engine).state().mikro.open);
+        worker.transmit();
+        let after = drain(&mut heard);
+        assert!(has(&after, Mmc::Stop), "{after:02X?}");
+        let trouble = worker.mikro.look_after(false, &worker.shared.events);
+        assert_eq!(trouble, None, "switched off, it is no trouble");
+    }
+
     /// Asking the mixer for a recorder would close it as a mixer.
     #[test]
     fn the_mixer_is_not_asked_for_a_recorder() {
