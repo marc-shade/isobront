@@ -18,7 +18,7 @@ mod worker;
 pub use client::Client;
 pub use error::{LinkError, SendError};
 pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles};
-pub use mikro::{MikroAt, Wire, picture as mikro_picture};
+pub use mikro::{MikroAt, Sounds, Wire, picture as mikro_picture};
 pub use port::{PortInfo, Target, ports};
 pub use settings::settings_file;
 pub use worker::{Link, Options};

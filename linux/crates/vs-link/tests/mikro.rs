@@ -13,8 +13,8 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use vs_engine::{Control, Link as Status, MikroMode, Motion, Page, Record, State, Value};
-use vs_link::{Desk, Link, MikroAt, Options, Target, Wire, mikro_picture};
+use vs_engine::{Control, Link as Status, Local, MikroMode, Motion, Page, Record, State, Value, velocity};
+use vs_link::{Desk, Link, MikroAt, Options, Sounds, Target, Wire, mikro_picture};
 use vs_proto::{Param, Strip};
 
 /// Bits in its first report, as the real one sent them on 2026-12-24.
@@ -23,12 +23,14 @@ const AHEAD: u32 = 1 << 5;
 const PLAY: u32 = 1 << 3;
 const REC: u32 = 1 << 2;
 const MUTE: u32 = 1 << 24;
+const PAD_MODE: u32 = 1 << 29;
 /// Its own number of pad 3. It counts its rows from the top.
 const THIRD: u16 = 14;
 /// Places of lamps in the report with all of them.
 const PLAY_LAMP: usize = 1 + 10;
 const REC_LAMP: usize = 1 + 9;
 const THIRD_LAMP: usize = 1 + 21;
+const PAD_MODE_LAMP: usize = 1 + 13;
 const BRIGHT: u8 = 31;
 
 /// Its display has 64 rows of 128 dots, eight rows to a byte.
@@ -381,4 +383,60 @@ fn whether_it_is_used_and_its_mode_are_remembered() {
     assert_eq!((mikro.on, mikro.open, mikro.mode), (false, false, MikroMode::Mute));
     link.control(Control::Mikro { on: true }).unwrap();
     until(&link, "Mikro", |s| s.mikro.open);
+}
+
+/// An output for the pads. It plays the song when it is told to, and a
+/// little behind the second sixteenth is heard all the time.
+#[derive(Default)]
+struct Output {
+    played: Mutex<Vec<(u8, u8, u8)>>,
+    songs: Mutex<Vec<bool>>,
+}
+
+impl Sounds for Output {
+    fn play(&self, lane: u8, key: u8, velocity: u8) -> bool {
+        self.played.lock().unwrap().push((lane, key, velocity));
+        true
+    }
+    fn song(&self, play: bool) -> bool {
+        self.songs.lock().unwrap().push(play);
+        true
+    }
+    fn at(&self, _time: Instant) -> Local {
+        let plays = self.songs.lock().unwrap().last() == Some(&true);
+        Local { open: true, heard: plays.then_some(8), span: plays.then_some((0, 384)), why: None }
+    }
+}
+
+/// From the hands to the output, and into the song, through the threads
+/// that a window has.
+#[test]
+fn a_strike_in_pad_mode_sounds_here_and_goes_into_the_song() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    let output = Arc::new(Output::default());
+    link.use_sounds(output.clone());
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open && s.mikro.local.open);
+    hands.strike(THIRD);
+    until(&link, "the track of pad 3", |s| s.selected == Strip::Track(2));
+    assert!(output.played.lock().unwrap().is_empty(), "outside PAD MODE the pads are the recorder's");
+
+    hands.tap(PAD_MODE);
+    until(&link, "PAD MODE", State::pads);
+    hands.tap(PLAY);
+    soon("the song", || *output.songs.lock().unwrap() == [true]);
+    hands.tap(REC);
+    until(&link, "capture of a song that plays", |s| s.mikro.capture && s.mikro.local.span.is_some());
+    // Its thread knows of the pads when their lamps are lit.
+    soon("the lamp of PAD MODE", || hands.lamp(PAD_MODE_LAMP) == BRIGHT);
+    hands.strike(THIRD);
+    until(&link, "the strike in the song", |s| !s.session.song.notes(2, 0, 384).is_empty());
+    let state = link.state();
+    let notes = state.session.song.notes(2, 0, 384);
+    assert_eq!((notes.len(), notes[0].start, notes[0].key), (1, 6, 60), "at the sixteenth that was heard");
+    assert_eq!(*output.played.lock().unwrap(), [(2, 60, velocity(1500))]);
+    assert_eq!(state.mikro.sound, 2, "pads 9 to 16 play the hats now");
+    assert_ne!(state.motion, Motion::Playing, "PLAY was for the song here");
 }

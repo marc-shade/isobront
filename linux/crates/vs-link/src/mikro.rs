@@ -22,7 +22,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vs_engine::{Button, Lamps, Mikro as Used, Page, Touch};
+use vs_engine::{Button, Drummed, Lamps, Local, Mikro as Used, Pads, Page, Strike, Touch};
 
 /// Its USB numbers, as the kernel writes them.
 const ID: &str = "HID_ID=0003:000017CC:00001110";
@@ -94,6 +94,10 @@ const STRUCK: u16 = 200;
 /// Below this it was let go, if it stays there for so many looks.
 const LET_GO: u16 = 100;
 const QUIET: u8 = 25;
+/// A strike is as hard as the highest of its first values: the one that
+/// tells it, and this many more. A report has two of each pad, so they come
+/// in three reports, which is 4 ms.
+const RISE: u8 = 6;
 
 /// How long one look at the reports waits. The pads send one every 1.3 ms.
 const LOOK: Duration = Duration::from_millis(5);
@@ -122,6 +126,20 @@ const STALLED: Duration = Duration::from_millis(100);
 const SILENT: Duration = Duration::from_secs(1);
 /// How long the end of the program waits for it to go dark.
 const LAST: Duration = Duration::from_millis(500);
+
+/// What plays the pads and the Tracker's song on this computer. The Mikro's
+/// thread gives it a strike before anybody else hears of it, so nothing here
+/// may wait.
+pub trait Sounds: Send + Sync {
+    /// A strike on this lane and key. Velocity 0 lets the note go. False if
+    /// no output took it.
+    fn play(&self, lane: u8, key: u8, velocity: u8) -> bool;
+    /// The song from its start, round and round, or its end. False if no
+    /// output took it.
+    fn song(&self, play: bool) -> bool;
+    /// What is open, and which tick of the song was heard at this time.
+    fn at(&self, time: Instant) -> Local;
+}
 
 /// How the reports get to it and from it.
 pub trait Wire: Send {
@@ -267,6 +285,12 @@ struct Hands {
     struck: [bool; 16],
     /// How many looks a pad was quiet since it was let go.
     quiet: [u8; 16],
+    /// A pad that was struck just now: how many of its values still count,
+    /// and the highest so far.
+    rising: [Option<(u8, u16)>; 16],
+    /// The pads whose strike is as hard as this, since the last time anybody
+    /// took these.
+    peaks: Vec<(u8, u16)>,
 }
 
 impl Hands {
@@ -342,9 +366,18 @@ impl Hands {
     /// `index` is as the Mikro counts them.
     fn press(&mut self, index: u8, pressure: u16, touched: &mut impl FnMut(Touch)) {
         let pad = PAD[usize::from(index)];
+        if let Some((left, highest)) = self.rising[usize::from(index)].take() {
+            let highest = highest.max(pressure);
+            if left > 1 {
+                self.rising[usize::from(index)] = Some((left - 1, highest));
+            } else {
+                self.peaks.push((pad, highest));
+            }
+        }
         let (struck, quiet) = (&mut self.struck[usize::from(index)], &mut self.quiet[usize::from(index)]);
         if !*struck && pressure >= STRUCK {
             (*struck, *quiet) = (true, 0);
+            self.rising[usize::from(index)] = Some((RISE, pressure));
             touched(Touch::Hit { pad, pressure });
         } else if *struck {
             *quiet = if pressure < LET_GO { *quiet + 1 } else { 0 };
@@ -399,6 +432,9 @@ struct Wanted {
     /// The question that the page is about. The same words for another
     /// question are another page.
     about: Option<u64>,
+    /// Its pads play the Tracker's sounds, and pads 9 to 16 this one when
+    /// they begin to. None: the pads are the recorder's.
+    pads: Option<u8>,
     /// It is to go dark, and nobody asks it anything more.
     ends: bool,
     /// When its thread looked last. Only the thread writes this.
@@ -431,10 +467,107 @@ pub(crate) enum Said {
     Drawing,
     /// This page is on the display, since then.
     Drawn(Page, Instant),
+    /// What the hands did on pads that play the Tracker's sounds: whether an
+    /// output took it, and the tick of the song that was heard then.
+    Drummed {
+        drummed: Drummed,
+        sounded: bool,
+        heard: Option<u32>,
+    },
     Gone(String),
 }
 
-fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -> io::Result<()> {
+/// The pads while they play the Tracker's sounds. Its thread plays what
+/// they do at once, and the engine hears of it afterwards.
+struct Drums {
+    pads: Pads,
+    /// When each pad was struck, until it is known how hard.
+    began: [Option<Instant>; 16],
+}
+
+impl Drums {
+    /// SHIFT and ERASE count as the hands hold them.
+    fn new(sound: u8, hands: &Hands) -> Self {
+        let mut pads = Pads::new(sound);
+        for button in [Button::Shift, Button::Erase] {
+            pads.pressed(button, hands.holds(button));
+        }
+        Self { pads, began: [None; 16] }
+    }
+
+    /// A touch that was told at `at`. Gives the note that ends with it.
+    fn touched(&mut self, touch: Touch, at: Instant) -> Option<Drummed> {
+        match touch {
+            Touch::Press(button) | Touch::Found(button) => self.pads.pressed(button, true),
+            Touch::Release(button) => self.pads.pressed(button, false),
+            Touch::Hit { pad, .. } => {
+                if let Some(began) = self.began.get_mut(usize::from(pad)) {
+                    *began = Some(at);
+                }
+            }
+            Touch::Lift(pad) => return self.pads.lifted(pad),
+            Touch::Turn(_) => {}
+        }
+        None
+    }
+
+    /// It is known how hard this pad was struck. Gives what that plays and
+    /// when the strike began. A strike that was not told while the pads
+    /// played, or from before reports were lost, plays nothing.
+    fn struck(&mut self, pad: u8, highest: u16) -> Option<(Vec<Drummed>, Instant)> {
+        let began = self.began.get_mut(usize::from(pad))?.take()?;
+        Some((self.pads.struck(pad, highest), began))
+    }
+
+    /// Nobody knows any more what is down. Gives the notes that end with that.
+    fn let_go(&mut self) -> Vec<Drummed> {
+        self.began = [None; 16];
+        self.pads.let_go()
+    }
+}
+
+/// Plays what the pads did. Gives what is told of it: whether an output took
+/// it, and the tick of the song that was heard at `at`.
+fn play(drummed: Drummed, at: Instant, sounds: Option<&dyn Sounds>) -> Said {
+    let sounded = match drummed {
+        Drummed::Struck(Strike { lane, key, velocity, .. }) => {
+            sounds.is_some_and(|sounds| sounds.play(lane, key, velocity))
+        }
+        Drummed::Lifted { lane, key, .. } => sounds.is_some_and(|sounds| sounds.play(lane, key, 0)),
+        Drummed::Erase { .. } => false,
+    };
+    let heard = sounds.and_then(|sounds| sounds.at(at).heard);
+    Said::Drummed { drummed, sounded, heard }
+}
+
+fn run(
+    wire: &mut dyn Wire,
+    wanted: &Mutex<Wanted>,
+    sounds: Option<&dyn Sounds>,
+    mut say: impl FnMut(Said),
+) -> io::Result<()> {
+    let mut drums = None;
+    let over = follow(wire, wanted, sounds, &mut drums, &mut say);
+    // However it ended: nobody hears any more that a pad is let go.
+    for drummed in drums.iter_mut().flat_map(Drums::let_go) {
+        say(play(drummed, Instant::now(), sounds));
+    }
+    over?;
+    wire.write(&lamps(&Lamps::default()))?;
+    for part in 0..PARTS {
+        wire.write(&dots(&Picture::EMPTY, part))?;
+    }
+    wire.light(false)
+}
+
+/// Reads its reports and writes what it is to show, until it is to end.
+fn follow(
+    wire: &mut dyn Wire,
+    wanted: &Mutex<Wanted>,
+    sounds: Option<&dyn Sounds>,
+    drums: &mut Option<Drums>,
+    say: &mut impl FnMut(Said),
+) -> io::Result<()> {
     let mut hands = Hands::default();
     let mut shown = Shown { lamps: None, parts: [const { None }; PARTS] };
     let mut drawing: Option<(Page, Picture, usize)> = None;
@@ -493,6 +626,10 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
         if since > GAP || (kept == 0 && behind > GAP) {
             if kept == 0 {
                 say(Said::LetGo);
+                // The release of a pad can be among what was lost.
+                for drummed in drums.iter_mut().flat_map(Drums::let_go) {
+                    say(play(drummed, looked, sounds));
+                }
                 (read, seen) = (0, false);
                 earlier |= hands.down;
                 // What it answered is from before the loss. It is asked
@@ -517,14 +654,22 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
             // ENTER that is found down is as old as the time since when
             // nobody knows. It is told first: what is that old lets go of
             // all that is held, and the rest of this report is new.
-            let mut new = Vec::new();
-            hands.hear(&report[..length], |touch| match unsure {
-                Some(since) if touch == Touch::Press(Button::Enter) => say(Said::Touched(touch, since)),
-                Some(_) => new.push(touch),
-                None => say(Said::Touched(touch, looked)),
+            let (mut new, mut all) = (Vec::new(), Vec::new());
+            hands.hear(&report[..length], |touch| {
+                all.push(touch);
+                match unsure {
+                    Some(since) if touch == Touch::Press(Button::Enter) => say(Said::Touched(touch, since)),
+                    Some(_) => new.push(touch),
+                    None => say(Said::Touched(touch, looked)),
+                }
             })?;
             for touch in new {
                 say(Said::Touched(touch, looked));
+            }
+            for touch in all {
+                if let Some(lifted) = drums.as_mut().and_then(|drums| drums.touched(touch, looked)) {
+                    say(play(lifted, looked, sounds));
+                }
             }
             if report[..length].first() == Some(&HANDS) {
                 // It said all of it by itself.
@@ -544,8 +689,15 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
                 // Nobody looks meanwhile, and reports are lost when that takes long.
                 answers = began.elapsed() <= GAP / 2;
             } else if let Some((report, _)) = answer.take_if(|(_, asked)| due(*asked)) {
-                let found = |button| say(Said::Touched(Touch::Found(button), looked));
-                let down = hands.answered(&report, earlier, found);
+                let mut found = Vec::new();
+                let down = hands.answered(&report, earlier, |button| found.push(Touch::Found(button)));
+                for touch in found {
+                    say(Said::Touched(touch, looked));
+                    // SHIFT and ERASE that are found down count for the pads.
+                    if let Some(drums) = drums.as_mut() {
+                        drums.touched(touch, looked);
+                    }
+                }
                 earlier &= down;
                 // ENTER that can be down since before the loss is as unknown as it was.
                 if !among(earlier, Button::Enter) {
@@ -570,18 +722,35 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
                 hands.forget();
             }
         }
-        let (lit, number, page) = {
+        // A strike is played as soon as it is known how hard it is.
+        for (pad, highest) in hands.peaks.drain(..) {
+            let Some((played, began)) = drums.as_mut().and_then(|drums| drums.struck(pad, highest)) else {
+                continue;
+            };
+            for drummed in played {
+                say(play(drummed, began, sounds));
+            }
+        }
+        let (lit, number, page, pads) = {
             let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
             wanted.alive = looked;
             wanted.unsure = unsure.is_some();
             if wanted.ends {
-                break;
+                return Ok(());
             }
             let due = drawing.is_none()
                 && wanted.number != drawn
                 && began.is_none_or(|began| began.elapsed() >= PICTURE);
-            (wanted.lamps, wanted.number, wanted.page.clone().filter(|_| due))
+            (wanted.lamps, wanted.number, wanted.page.clone().filter(|_| due), wanted.pads)
         };
+        if let Some(sound) = pads {
+            drums.get_or_insert_with(|| Drums::new(sound, &hands));
+        } else if let Some(mut over) = drums.take() {
+            // The pads are the recorder's again, and nothing sounds on.
+            for drummed in over.let_go() {
+                say(play(drummed, looked, sounds));
+            }
+        }
         // One report at a time, so that no touch waits for a whole picture.
         if shown.lamps != Some(lit) {
             wire.write(&lamps(&lit))?;
@@ -609,11 +778,6 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
             say(Said::Drawn(page, Instant::now()));
         }
     }
-    wire.write(&lamps(&Lamps::default()))?;
-    for part in 0..PARTS {
-        wire.write(&dots(&Picture::EMPTY, part))?;
-    }
-    wire.light(false)
 }
 
 /// None while there is none.
@@ -644,9 +808,23 @@ struct Open {
 }
 
 impl Open {
-    fn new(open: Opener, generation: u64, events: Sender<Event>) -> Result<Self, String> {
+    fn new(
+        open: Opener,
+        generation: u64,
+        events: Sender<Event>,
+        sounds: Option<Arc<dyn Sounds>>,
+    ) -> Result<Self, String> {
         let (lamps, alive) = (Lamps::default(), Instant::now());
-        let first = Wanted { lamps, number: 0, page: None, about: None, ends: false, alive, unsure: true };
+        let first = Wanted {
+            lamps,
+            number: 0,
+            page: None,
+            about: None,
+            pads: None,
+            ends: false,
+            alive,
+            unsure: true,
+        };
         let wanted = Arc::new(Mutex::new(first));
         let shared = wanted.clone();
         let (running, over) = mpsc::channel();
@@ -662,7 +840,7 @@ impl Open {
             // Opening can take long. It looks from now on.
             shared.lock().unwrap_or_else(PoisonError::into_inner).alive = Instant::now();
             say(Said::Opened);
-            if let Err(why) = run(&mut *wire, &shared, say) {
+            if let Err(why) = run(&mut *wire, &shared, sounds.as_deref(), say) {
                 say(Said::Gone(why.to_string()));
             }
         });
@@ -694,12 +872,29 @@ pub(crate) struct Mikro {
     opened: Option<Instant>,
     /// Why it cannot be used, or ended again as soon as it was opened.
     trouble: Option<String>,
+    /// What plays its pads. Its thread gets this when it is opened.
+    sounds: Option<Arc<dyn Sounds>>,
 }
 
 impl Mikro {
     pub fn use_it(&mut self, at: MikroAt) {
         self.close();
         self.at = Some(at);
+    }
+
+    /// What plays its pads from now on. One that is open is closed first, and
+    /// the next look opens it with this: no note stays with the old one.
+    pub fn use_sounds(&mut self, sounds: Arc<dyn Sounds>) {
+        self.close();
+        self.sounds = Some(sounds);
+    }
+
+    /// Its pads play the Tracker's sounds from now on, pads 9 to 16 this one
+    /// at first. None: they are the recorder's.
+    pub fn play_pads(&mut self, sound: Option<u8>) {
+        if let Some(open) = &self.open {
+            open.wanted.lock().unwrap_or_else(PoisonError::into_inner).pads = sound;
+        }
     }
 
     /// Opens it when it is plugged in and wanted. Returns why it cannot be used.
@@ -720,7 +915,8 @@ impl Mikro {
                 self.trouble = None;
                 return None;
             };
-            match open.and_then(|open| Open::new(open, self.generation + 1, events.clone())) {
+            let sounds = self.sounds.clone();
+            match open.and_then(|open| Open::new(open, self.generation + 1, events.clone(), sounds)) {
                 Ok(open) => {
                     self.generation += 1;
                     (self.open, self.opened) = (Some(open), Some(Instant::now()));
@@ -829,7 +1025,8 @@ impl Drop for Mikro {
 mod tests {
     use super::*;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-    use vs_engine::Button::{Enter, Mute, Play, Rec, Shift};
+    use vs_engine::Button::{Enter, Erase, Mute, Play, Rec, Shift};
+    use vs_engine::Strike;
 
     fn touches(hands: &mut Hands, report: &[u8]) -> Vec<Touch> {
         let mut all = Vec::new();
@@ -901,6 +1098,56 @@ mod tests {
             touches(&mut hands, &pressed(&[(3, 1000), (12, 900)])),
             [Touch::Hit { pad: 3, pressure: 1000 }]
         );
+    }
+
+    /// Two looks at all pads, with this one pressed so at the first look and
+    /// so at the second.
+    fn looked(pad: u8, first: u16, second: u16) -> Vec<u8> {
+        let mut report = vec![PADS];
+        for (pressure, index) in
+            (0..16).map(|index| (first, index)).chain((0..16).map(|index| (second, index)))
+        {
+            let pressure = if PAD[index] == pad { pressure } else { 20 };
+            report.extend(((index as u16) << 12 | pressure).to_le_bytes());
+        }
+        report
+    }
+
+    /// The value that tells a strike does not say how hard it is: the
+    /// pressure rises for some milliseconds. So six more values of the pad
+    /// are looked at, which is three reports, and the highest counts.
+    #[test]
+    fn a_strike_is_as_hard_as_the_highest_of_its_first_values() {
+        let mut hands = Hands::default();
+        assert_eq!(touches(&mut hands, &looked(0, 300, 900)), [Touch::Hit { pad: 0, pressure: 300 }]);
+        assert_eq!(hands.peaks, []);
+        for (first, second) in [(1600, 1500), (1200, 1000)] {
+            assert_eq!(touches(&mut hands, &looked(0, first, second)), []);
+            assert_eq!(hands.peaks, [], "not all of them were seen");
+        }
+        // The sixth is the last one that counts.
+        touches(&mut hands, &looked(0, 700, 4000));
+        assert_eq!(std::mem::take(&mut hands.peaks), [(0, 1600)]);
+        touches(&mut hands, &looked(0, 4000, 4000));
+        assert_eq!(hands.peaks, [], "it is told once");
+
+        // One that is struck at the second look of a report, and is hardest
+        // at the sixth value behind that.
+        assert_eq!(touches(&mut hands, &looked(5, 20, 250)), [Touch::Hit { pad: 5, pressure: 250 }]);
+        for (first, second) in [(260, 270), (280, 290)] {
+            touches(&mut hands, &looked(5, first, second));
+            assert_eq!(hands.peaks, []);
+        }
+        touches(&mut hands, &looked(5, 300, 3100));
+        assert_eq!(std::mem::take(&mut hands.peaks), [(5, 3100)]);
+
+        // One that was only tapped: the value that told it was its highest.
+        assert_eq!(touches(&mut hands, &looked(9, 900, 50)), [Touch::Hit { pad: 9, pressure: 900 }]);
+        for _ in 0..3 {
+            assert_eq!(hands.peaks, []);
+            touches(&mut hands, &looked(9, 20, 20));
+        }
+        assert_eq!(std::mem::take(&mut hands.peaks), [(9, 900)]);
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
@@ -2116,7 +2363,7 @@ mod tests {
             Ok(Box::new(model) as Box<dyn Wire>)
         });
         let mut mikro = Mikro::default();
-        mikro.open = Some(Open::new(slowly, 1, events.clone()).unwrap());
+        mikro.open = Some(Open::new(slowly, 1, events.clone(), None).unwrap());
         thread::sleep(STALLED + Duration::from_millis(50));
         assert!(!mikro.is_stuck());
     }
@@ -2218,7 +2465,7 @@ mod tests {
     fn one_that_cannot_be_opened_says_why_and_is_tried_again() {
         let (events, inbox) = mpsc::channel();
         let no: Opener = Box::new(|| Err("/dev/hidraw9: it is in use".into()));
-        let open = Open::new(no, 4, events.clone()).unwrap();
+        let open = Open::new(no, 4, events.clone(), None).unwrap();
         let (4, Said::Failed(why)) = next(&inbox) else { panic!() };
         until(|| open.is_over());
         assert!(inbox.try_recv().is_err(), "its thread ended with that");
@@ -2235,5 +2482,429 @@ mod tests {
         assert_eq!(told.as_deref(), Some("The Maschine Mikro cannot be used: /dev/hidraw9: it is in use."));
         assert_eq!(mikro.generation(), 6);
         let (6, Said::Opened) = next(&inbox) else { panic!() };
+    }
+
+    // ---- the pads play ----
+
+    /// An output that writes down what it was given. Its ticks are the
+    /// milliseconds since it was made.
+    struct Sink {
+        began: Instant,
+        /// Lane, key and velocity of what it was given to play.
+        given: Mutex<Vec<(u8, u8, u8)>>,
+        /// No output is open: it takes nothing.
+        closed: bool,
+    }
+
+    impl Sink {
+        fn new(closed: bool) -> Arc<Self> {
+            Arc::new(Self { began: Instant::now(), given: Mutex::default(), closed })
+        }
+
+        /// What it was given since the last time.
+        fn given(&self) -> Vec<(u8, u8, u8)> {
+            std::mem::take(&mut self.given.lock().unwrap())
+        }
+
+        fn tick(&self, time: Instant) -> u32 {
+            time.saturating_duration_since(self.began).as_millis() as u32
+        }
+    }
+
+    impl Sounds for Sink {
+        fn play(&self, lane: u8, key: u8, velocity: u8) -> bool {
+            self.given.lock().unwrap().push((lane, key, velocity));
+            !self.closed
+        }
+        fn song(&self, _play: bool) -> bool {
+            !self.closed
+        }
+        fn at(&self, time: Instant) -> Local {
+            let heard = (!self.closed).then(|| self.tick(time));
+            Local { open: !self.closed, heard, ..Local::default() }
+        }
+    }
+
+    /// One that its thread has opened, with this output, and with pads that
+    /// play this sound. Its other ends come with it.
+    fn drumming(sink: Option<&Arc<Sink>>, sound: Option<u8>) -> (Mikro, Sender<Vec<u8>>, Receiver<Event>) {
+        let (at, sender, _heard) = plugged();
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        if let Some(sink) = sink {
+            mikro.use_sounds(sink.clone());
+        }
+        opened(&mut mikro, at, &events, &inbox);
+        mikro.play_pads(sound);
+        settled();
+        (mikro, sender, inbox)
+    }
+
+    /// A pad goes down and stays there: the report that tells it, and three
+    /// more, in which its six further values are.
+    fn strike(sender: &Sender<Vec<u8>>, pad: u8) {
+        for _ in 0..4 {
+            sender.send(pressed(&[(pad, 1600)])).unwrap();
+        }
+    }
+
+    /// As loud as a pressure of 1600 is.
+    const LOUD: u8 = 84;
+
+    /// All pads are let go.
+    fn lift(sender: &Sender<Vec<u8>>) {
+        for _ in 0..QUIET.div_ceil(2) {
+            sender.send(pressed(&[])).unwrap();
+        }
+    }
+
+    /// The next thing that it says is what the pads did.
+    fn drummed(inbox: &Receiver<Event>) -> (Drummed, bool, Option<u32>) {
+        match next_of_all(inbox) {
+            (_, Said::Drummed { drummed, sounded, heard }) => (drummed, sounded, heard),
+            _ => panic!("the pads played and nothing else"),
+        }
+    }
+
+    /// It says nothing more.
+    fn silent(inbox: &Receiver<Event>) {
+        settled();
+        assert!(inbox.try_recv().is_err(), "it said more");
+    }
+
+    fn struck(pad: u8, lane: u8, key: u8) -> Drummed {
+        Drummed::Struck(Strike { pad, lane, key, velocity: LOUD })
+    }
+
+    /// In PAD MODE a strike is played by this thread, as soon as it is known
+    /// how hard it is. The engine is told afterwards what was played, and
+    /// which tick of the song was heard when the pad was struck.
+    #[test]
+    fn a_strike_sounds_with_its_peak_and_is_then_told() {
+        let sink = Sink::new(false);
+        let (_mikro, sender, inbox) = drumming(Some(&sink), Some(0));
+        let before = sink.tick(Instant::now());
+        sender.send(pressed(&[(0, 300)])).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 0, pressure: 300 }]);
+        thread::sleep(Duration::from_millis(100));
+        let after = sink.tick(Instant::now());
+        sender.send(pressed(&[(0, 900)])).unwrap();
+        sender.send(pressed(&[(0, 1600)])).unwrap();
+        silent(&inbox);
+        assert_eq!(sink.given(), [], "how hard it is, is not known yet");
+        sender.send(pressed(&[(0, 1200)])).unwrap();
+        let (drummed, sounded, heard) = drummed(&inbox);
+        assert_eq!((drummed, sounded), (struck(0, 0, 60), true));
+        assert_eq!(sink.given(), [(0, 60, LOUD)]);
+        assert!(
+            heard.is_some_and(|tick| (before..after).contains(&tick)),
+            "the tick of the strike, not of its peak: {heard:?} of {before} to {after}"
+        );
+        // Pressing harder afterwards is no other strike.
+        sender.send(pressed(&[(0, 4000)])).unwrap();
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+    }
+
+    /// The drums ring out by themselves. The other sounds last for as long
+    /// as their pad is down.
+    #[test]
+    fn a_sound_that_lasts_ends_when_its_pad_is_let_go() {
+        let sink = Sink::new(false);
+        let (_mikro, sender, inbox) = drumming(Some(&sink), Some(0));
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        silent(&inbox);
+        assert_eq!(sink.given(), [(4, 29, LOUD)], "it sounds on");
+        let before = sink.tick(Instant::now());
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(4)]);
+        let (lifted, sounded, heard) = drummed(&inbox);
+        assert_eq!((lifted, sounded), (Drummed::Lifted { pad: 4, lane: 4, key: 29 }, true));
+        assert_eq!(sink.given(), [(4, 29, 0)]);
+        assert!(heard.is_some_and(|tick| tick >= before), "the tick at which it was let go: {heard:?}");
+
+        strike(&sender, 1);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 1, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(1, 1, 60));
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(1)]);
+        silent(&inbox);
+        assert_eq!(sink.given(), [(1, 60, LOUD)], "nothing ends a drum");
+    }
+
+    /// No output is open, or the program has none for the pads. The engine
+    /// is told all the same: the sound of pads 9 to 16 follows the strikes.
+    #[test]
+    fn one_that_no_output_took_is_told_as_not_sounded() {
+        let closed = Sink::new(true);
+        for sink in [Some(&closed), None] {
+            let (_mikro, sender, inbox) = drumming(sink, Some(0));
+            strike(&sender, 4);
+            assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+            assert_eq!(drummed(&inbox), (struck(4, 4, 29), false, None));
+            lift(&sender);
+            assert_eq!(touched(&inbox, 1), [Touch::Lift(4)]);
+            assert_eq!(drummed(&inbox), (Drummed::Lifted { pad: 4, lane: 4, key: 29 }, false, None));
+        }
+        assert_eq!(closed.given(), [(4, 29, LOUD), (4, 29, 0)], "it was asked once");
+    }
+
+    /// Outside PAD MODE the pads are the recorder's, and nothing here may
+    /// sound while the recorder records.
+    #[test]
+    fn pads_sound_only_while_they_are_wanted() {
+        let sink = Sink::new(false);
+        let (mut mikro, sender, inbox) = drumming(Some(&sink), None);
+        strike(&sender, 0);
+        lift(&sender);
+        assert_eq!(touched(&inbox, 2), [Touch::Hit { pad: 0, pressure: 1600 }, Touch::Lift(0)]);
+        silent(&inbox);
+        // One that was struck just before the pads play was the recorder's.
+        sender.send(pressed(&[(2, 1600)])).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 2, pressure: 1600 }]);
+        mikro.play_pads(Some(0));
+        settled();
+        strike(&sender, 2);
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(2)]);
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        assert_eq!(sink.given(), [(4, 29, LOUD)]);
+        // PAD MODE is left with the pad down. Its note is let go, and no pad
+        // sounds any more.
+        mikro.play_pads(None);
+        let (lifted, sounded, heard) = drummed(&inbox);
+        assert_eq!((lifted, sounded), (Drummed::Lifted { pad: 4, lane: 4, key: 29 }, true));
+        assert!(heard.is_some());
+        assert_eq!(sink.given(), [(4, 29, 0)]);
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(4)]);
+        strike(&sender, 1);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 1, pressure: 1600 }]);
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+    }
+
+    /// Pads 9 to 16 play the sound that pads 1 to 8 chose. While the pads
+    /// play, this thread follows its own strikes: the engine hears of them
+    /// later. When they begin to play, it takes what the engine has.
+    #[test]
+    fn the_sound_is_the_engines_when_the_pads_go_live() {
+        let sink = Sink::new(false);
+        let (mut mikro, sender, inbox) = drumming(Some(&sink), None);
+        // SHIFT is down already when PAD MODE begins.
+        sender.send(held(&[Shift], 0)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Shift)]);
+        mikro.play_pads(Some(5));
+        settled();
+        strike(&sender, 8);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 8, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(8, 5, 53), "an octave up with SHIFT");
+        sender.send(held(&[], 0)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Release(Shift)]);
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(8)]);
+        assert_eq!(drummed(&inbox).0, Drummed::Lifted { pad: 8, lane: 5, key: 53 });
+
+        // Pad 3 chooses the hats. The engine has not heard of that yet.
+        strike(&sender, 2);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 2, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(2, 2, 60));
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(2)]);
+        mikro.play_pads(Some(5));
+        settled();
+        strike(&sender, 9);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 9, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(9, 2, 62), "its own strike counts");
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(9)]);
+
+        // PAD MODE is left and entered again: the engine's sound counts.
+        mikro.play_pads(None);
+        settled();
+        mikro.play_pads(Some(7));
+        settled();
+        strike(&sender, 9);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 9, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(9, 7, 67));
+        sink.given();
+        silent(&inbox);
+    }
+
+    /// A note that sounds while its pad is down has to end when nobody can
+    /// hear of the release any more.
+    #[test]
+    fn lost_reports_and_the_end_let_go_of_what_is_held() {
+        let sink = Sink::new(false);
+        let (mut mikro, sender, inbox) = drumming(Some(&sink), Some(0));
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        silent(&inbox);
+        sink.given();
+        // Nobody looked for a while. The pad is still down in what was kept.
+        let before = sink.tick(Instant::now());
+        sender.send(away(100)).unwrap();
+        sender.send(pressed(&[(4, 1600)])).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        let (lifted, sounded, heard) = drummed(&inbox);
+        assert_eq!((lifted, sounded), (Drummed::Lifted { pad: 4, lane: 4, key: 29 }, true));
+        assert!(heard.is_some_and(|tick| tick >= before + 100), "it sounded until then: {heard:?}");
+        assert_eq!(sink.given(), [(4, 29, 0)]);
+        // It is let go for good: that the pad comes up is no other end.
+        // What comes while it still reads what was kept would be old too.
+        settled();
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(4)]);
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+
+        // A strike whose highest value comes behind a loss is old by then,
+        // and one among what was kept is too.
+        sender.send(pressed(&[(1, 1600)])).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 1, pressure: 1600 }]);
+        sender.send(away(100)).unwrap();
+        let both = pressed(&[(1, 1600), (7, 1600)]);
+        for _ in 0..4 {
+            sender.send(both.clone()).unwrap();
+        }
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says that reports were lost") };
+        settled();
+        for _ in 0..4 {
+            sender.send(both.clone()).unwrap();
+        }
+        lift(&sender);
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Lift(1), Touch::Lift(7)]));
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+
+        // It is closed with a pad down.
+        strike(&sender, 5);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 5, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(5, 5, 41));
+        assert_eq!(sink.given(), [(5, 41, LOUD)]);
+        mikro.close();
+        ended(&mikro);
+        assert_eq!(sink.given(), [(5, 41, 0)]);
+    }
+
+    #[test]
+    fn one_that_is_pulled_out_lets_go_of_what_is_held() {
+        let sink = Sink::new(false);
+        let (_mikro, sender, inbox) = drumming(Some(&sink), Some(0));
+        strike(&sender, 6);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 6, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(6, 6, 53));
+        drop(sender);
+        assert_eq!(drummed(&inbox).0, Drummed::Lifted { pad: 6, lane: 6, key: 53 });
+        let (_, Said::Gone(_)) = next_of_all(&inbox) else { panic!("and then that it is gone") };
+        assert_eq!(sink.given(), [(6, 53, LOUD), (6, 53, 0)]);
+    }
+
+    /// The program gives another output while a pad is down. No note stays
+    /// with the old one: the Mikro is closed, and the next look opens it
+    /// with the new one.
+    #[test]
+    fn another_output_gets_a_thread_of_its_own() {
+        let (first, second) = (Sink::new(false), Sink::new(false));
+        let (mut mikro, sender, inbox) = drumming(Some(&first), Some(0));
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        mikro.use_sounds(second.clone());
+        assert!(!mikro.is_open());
+        ended(&mikro);
+        assert_eq!(first.given(), [(4, 29, LOUD), (4, 29, 0)]);
+
+        let (at, sender, _heard) = plugged();
+        let (events, inbox) = mpsc::channel();
+        mikro.at = Some(at);
+        assert_eq!(mikro.look_after(true, &events), None);
+        let (_, Said::Opened) = next(&inbox) else { panic!("it is opened again") };
+        mikro.opened();
+        mikro.play_pads(Some(0));
+        settled();
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        assert_eq!((first.given(), second.given()), (vec![], vec![(4, 29, LOUD)]));
+    }
+
+    /// The engine says when the pads play. Until it did, they are the
+    /// recorder's.
+    #[test]
+    fn nothing_sounds_before_the_engine_wants_the_pads() {
+        let sink = Sink::new(false);
+        let (at, sender, _heard) = plugged();
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_sounds(sink.clone());
+        opened(&mut mikro, at, &events, &inbox);
+        settled();
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+    }
+
+    /// SHIFT that went down while reports were lost is found down. The pads
+    /// play an octave up from then on, as after a press of it.
+    #[test]
+    fn a_button_that_is_found_down_counts_for_the_pads() {
+        let sink = Sink::new(false);
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_sounds(sink.clone());
+        opened(&mut mikro, at, &events, &inbox);
+        mikro.play_pads(Some(5));
+        settled();
+        asked.lock().unwrap().now = held(&[Shift], 3);
+        sender.send(away(100)).unwrap();
+        sender.send(pressed(&[])).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        assert_eq!(touched(&inbox, 1), [Touch::Found(Shift)]);
+        strike(&sender, 8);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 8, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(8, 5, 53), "an octave up");
+        assert_eq!(sink.given(), [(5, 53, LOUD)]);
+    }
+
+    /// ERASE and a pad take that sound out of the bar that plays. That is the
+    /// engine's to do, with the tick that was heard.
+    #[test]
+    fn erase_and_a_pad_make_no_sound() {
+        let sink = Sink::new(false);
+        let (_mikro, sender, inbox) = drumming(Some(&sink), Some(4));
+        sender.send(held(&[Erase], 0)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Erase)]);
+        let before = sink.tick(Instant::now());
+        strike(&sender, 1);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 1, pressure: 1600 }]);
+        let (erased, sounded, heard) = drummed(&inbox);
+        assert_eq!((erased, sounded), (Drummed::Erase { pad: 1, lane: 1, key: None }, false));
+        assert!(heard.is_some_and(|tick| tick >= before), "{heard:?}");
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(1)]);
+        strike(&sender, 8);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 8, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, Drummed::Erase { pad: 8, lane: 4, key: Some(29) });
+        lift(&sender);
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(8)]);
+        silent(&inbox);
+        assert_eq!(sink.given(), []);
+        // ERASE comes up, and the pads play again: the sound that they had.
+        sender.send(held(&[], 0)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Release(Erase)]);
+        strike(&sender, 8);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 8, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(8, 4, 29));
     }
 }

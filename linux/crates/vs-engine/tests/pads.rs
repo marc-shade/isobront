@@ -888,6 +888,21 @@ fn play_stops_a_recorder_that_moves_and_else_wishes_the_song() {
     assert_eq!(b.engine.take_song_wish(), None);
 }
 
+/// The worker gives the wish to the output. One that went away since the
+/// press takes nothing, and the display says so.
+#[test]
+fn a_wish_that_no_output_took_is_said() {
+    let (mut b, _) = drums();
+    tap(&mut b, Button::Play);
+    assert_eq!((b.engine.take_song_wish(), message(&b)), (Some(true), ""));
+    b.engine.mikro_song_not_taken();
+    assert_eq!(message(&b), "No output is open for the pads.");
+    // Without a Mikro there is nobody to say it to.
+    let mut b = Bench::online();
+    b.engine.mikro_song_not_taken();
+    assert_eq!(b.engine.state().mikro.message, None);
+}
+
 #[test]
 fn rec_punches_out_or_switches_capture() {
     let (mut b, mut pads) = drums();

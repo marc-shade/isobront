@@ -1,6 +1,6 @@
 use crate::{
     Desk, LOCK, LinkError, SOCKET, SendError, Target,
-    mikro::{Mikro, MikroAt, Said},
+    mikro::{Mikro, MikroAt, Said, Sounds},
     port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
     settings::{Keeper, MikroChoice, Settings},
@@ -45,6 +45,8 @@ pub(crate) enum Event {
     Settings(Option<String>),
     /// From now on a Mikro is used.
     UseMikro(MikroAt),
+    /// From now on this plays the pads and the Tracker's song.
+    UseSounds(Arc<dyn Sounds>),
     Mikro(u64, Said),
     /// A command is waiting in the engine.
     Wake,
@@ -198,6 +200,14 @@ impl Link {
         let _ = self.shared.events.send(Event::UseMikro(at));
     }
 
+    /// What plays the Mikro's pads and the Tracker's song on this computer.
+    /// The window gives it before [`use_mikro`](Self::use_mikro), so that the
+    /// Mikro is opened once.
+    pub fn use_sounds(&self, sounds: Arc<dyn Sounds>) {
+        // The worker is gone only while the program is closing.
+        let _ = self.shared.events.send(Event::UseSounds(sounds));
+    }
+
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
         let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
@@ -250,6 +260,7 @@ impl Link {
             synths: Synths::default(),
             surface: Surface::default(),
             mikro: Mikro::default(),
+            sounds: None,
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: keeper.transpose()?,
@@ -386,6 +397,8 @@ struct Worker {
     synths: Synths,
     surface: Surface,
     mikro: Mikro,
+    /// What plays the Mikro's pads and the Tracker's song on this computer.
+    sounds: Option<Arc<dyn Sounds>>,
     present: Present,
     /// Keys of the song that sound at the recorder's port.
     recorder_keys: Keys,
@@ -442,6 +455,7 @@ impl Worker {
                         self.mikro.use_it(at);
                         self.look_after_synths();
                     }
+                    Event::UseSounds(sounds) => self.use_sounds(sounds),
                     Event::Mikro(generation, said) if generation == self.mikro.generation() => {
                         self.mikro_said(said);
                     }
@@ -481,6 +495,11 @@ impl Worker {
         lock(&self.shared.engine).receive_at(bytes, at, self.shared.now());
     }
 
+    fn use_sounds(&mut self, sounds: Arc<dyn Sounds>) {
+        self.mikro.use_sounds(sounds.clone());
+        self.sounds = Some(sounds);
+    }
+
     fn mikro_said(&mut self, said: Said) {
         let now = self.shared.now();
         let mut engine = lock(&self.shared.engine);
@@ -518,6 +537,9 @@ impl Worker {
                 self.mikro.gone(&why);
                 engine.mikro_open(false, now);
             }
+            // A strike is as old as it is, and comes with the tick that was
+            // heard then.
+            Said::Drummed { drummed, sounded, heard } => engine.mikro_drummed(drummed, sounded, heard, now),
         }
     }
 
@@ -530,6 +552,14 @@ impl Worker {
         // Its lamp says whether a press of ENTER can count now.
         engine.mikro_knows_enter(self.mikro.knows_enter());
         let messages = engine.poll(self.shared.now());
+        if let Some(sounds) = &self.sounds {
+            engine.mikro_sound(sounds.at(Instant::now()));
+        }
+        if let Some(play) = engine.take_song_wish()
+            && !self.sounds.as_ref().is_some_and(|sounds| sounds.song(play))
+        {
+            engine.mikro_song_not_taken();
+        }
         let played = engine.played();
         self.due = engine.next_due();
         let online = engine.state().link == Status::Online;
@@ -562,6 +592,8 @@ impl Worker {
                 self.mikro.show_again();
             }
             let about = engine.state().question.as_ref().map(|question| question.number);
+            // First, so that its thread knows of the pads when it lights their lamps.
+            self.mikro.play_pads(engine.state().pads().then(|| engine.state().mikro.sound));
             self.mikro.show(engine.mikro_lamps(), engine.state().page(), about);
         }
         self.shared.publish(&engine);
@@ -846,6 +878,7 @@ mod tests {
             synths: Synths::default(),
             surface: Surface::default(),
             mikro: Mikro::default(),
+            sounds: None,
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: None,
@@ -1630,5 +1663,215 @@ mod tests {
         assert_eq!(asked(named("midi"), &chosen, &both).unwrap(), ["MIDI Mix"], "it was named");
         let missing = "The chosen MIDI interface is not plugged in.";
         assert_eq!(asked(named("other"), &chosen, &both), Err(missing));
+    }
+
+    // ---- the pads play ----
+
+    /// An output for the pads. It writes down what it was told, and says
+    /// what the test lets it say.
+    #[derive(Default)]
+    struct Output {
+        songs: Mutex<Vec<bool>>,
+        played: Mutex<Vec<(u8, u8, u8)>>,
+        local: Mutex<vs_engine::Local>,
+        /// It went away: it does not take the song.
+        gone: std::sync::atomic::AtomicBool,
+    }
+
+    impl Output {
+        fn open() -> Arc<Self> {
+            let output = Self::default();
+            lock(&output.local).open = true;
+            Arc::new(output)
+        }
+
+        fn says(&self, local: vs_engine::Local) {
+            *lock(&self.local) = local;
+        }
+
+        /// What it was told since the last time.
+        fn songs(&self) -> Vec<bool> {
+            std::mem::take(&mut lock(&self.songs))
+        }
+
+        fn played(&self) -> Vec<(u8, u8, u8)> {
+            std::mem::take(&mut lock(&self.played))
+        }
+    }
+
+    impl Sounds for Output {
+        fn play(&self, lane: u8, key: u8, velocity: u8) -> bool {
+            lock(&self.played).push((lane, key, velocity));
+            true
+        }
+        fn song(&self, play: bool) -> bool {
+            lock(&self.songs).push(play);
+            !self.gone.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn at(&self, _time: Instant) -> vs_engine::Local {
+            lock(&self.local).clone()
+        }
+    }
+
+    /// A worker with a recorder, this output for the pads and this Mikro.
+    fn with_output(
+        folder: &Folder,
+        wire: impl crate::mikro::Wire + 'static,
+        output: &Arc<Output>,
+    ) -> (Worker, File) {
+        let (path, heard) = folder.pipe("recorder");
+        let mut worker = online(&path);
+        worker.next_scan = Duration::MAX;
+        worker.use_sounds(output.clone());
+        let mut wire = Some(Box::new(wire) as Box<dyn crate::mikro::Wire>);
+        worker.mikro.use_it(crate::MikroAt::Model(Box::new(move || wire.take())));
+        assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
+        (worker, heard)
+    }
+
+    /// The button goes down and comes up.
+    fn press(worker: &mut Worker, button: vs_engine::Button) {
+        use vs_engine::Touch::{Press, Release};
+        worker.mikro_said(Said::Touched(Press(button), Instant::now()));
+        worker.mikro_said(Said::Touched(Release(button), Instant::now()));
+    }
+
+    /// PLAY in PAD MODE is a wish of the engine. This thread gives it to the
+    /// output, once. An output that went away since the press takes nothing,
+    /// and the display says so.
+    #[test]
+    fn a_wish_for_the_song_goes_to_the_output_once() {
+        use vs_engine::Button;
+        let _alone = crate::alone();
+        let folder = Folder::new("wish");
+        let output = Output::open();
+        let (mut worker, _heard) = with_output(&folder, Quiet, &output);
+        worker.mikro_said(Said::Opened);
+        press(&mut worker, Button::PadMode);
+        // The engine hears at this look that an output is open.
+        worker.transmit();
+        press(&mut worker, Button::Play);
+        assert_eq!(output.songs(), [false; 0], "this thread did not look yet");
+        worker.transmit();
+        assert_eq!(output.songs(), [true]);
+        worker.transmit();
+        assert_eq!(output.songs(), [false; 0], "it is told once");
+        assert_eq!(lock(&worker.shared.engine).state().mikro.message, None);
+
+        output.gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        press(&mut worker, Button::Play);
+        worker.transmit();
+        assert_eq!(output.songs(), [true]);
+        let message = lock(&worker.shared.engine).state().mikro.message.clone();
+        assert_eq!(message.as_deref(), Some("No output is open for the pads."));
+    }
+
+    /// What the output says is in the state at each look. And what the
+    /// Mikro's thread says of its pads reaches the engine with all of it.
+    #[test]
+    fn what_the_output_says_reaches_the_state() {
+        use vs_engine::{Button, Drummed, Local, Strike};
+        let _alone = crate::alone();
+        let folder = Folder::new("says");
+        let output = Output::open();
+        let (mut worker, _heard) = with_output(&folder, Quiet, &output);
+        worker.mikro_said(Said::Opened);
+        let round = Local { open: true, heard: Some(123), span: Some((0, 384)), why: None };
+        output.says(round.clone());
+        worker.transmit();
+        let local = lock(&worker.shared.engine).state().mikro.local.clone();
+        assert_eq!(local, Local { heard: Some(120), ..round.clone() }, "the beat that is heard");
+        output.says(Local { why: Some("The sound card is busy.".into()), ..Local::default() });
+        worker.transmit();
+        let local = lock(&worker.shared.engine).state().mikro.local.clone();
+        assert_eq!((local.open, local.why.as_deref()), (false, Some("The sound card is busy.")));
+
+        // With REC on in PAD MODE, a strike that sounded goes into the song
+        // where it was heard.
+        output.says(round);
+        press(&mut worker, Button::PadMode);
+        press(&mut worker, Button::Rec);
+        worker.transmit();
+        let strike = |pad| Drummed::Struck(Strike { pad, lane: pad, key: 60, velocity: 84 });
+        worker.mikro_said(Said::Drummed { drummed: strike(1), sounded: true, heard: Some(24) });
+        worker.mikro_said(Said::Drummed { drummed: strike(2), sounded: false, heard: Some(48) });
+        worker.mikro_said(Said::Drummed { drummed: strike(3), sounded: true, heard: None });
+        let engine = lock(&worker.shared.engine);
+        let song = &engine.state().session.song;
+        let starts = |lane| song.notes(lane, 0, song.end()).iter().map(|note| note.start).collect::<Vec<_>>();
+        assert_eq!((starts(1), starts(2), starts(3)), (vec![24], vec![], vec![]));
+        assert_eq!(engine.state().mikro.sound, 3, "pads 9 to 16 play what was struck last");
+    }
+
+    /// A Mikro that sends what the test gives it.
+    struct Fed(Receiver<Vec<u8>>);
+
+    impl crate::mikro::Wire for Fed {
+        fn read(&mut self, report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+            match self.0.recv_timeout(limit) {
+                Ok(sent) => {
+                    report[..sent.len()].copy_from_slice(&sent);
+                    Ok(sent.len())
+                }
+                Err(RecvTimeoutError::Timeout) => Ok(0),
+                Err(RecvTimeoutError::Disconnected) => {
+                    thread::sleep(limit);
+                    Ok(0)
+                }
+            }
+        }
+        fn write(&mut self, _report: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, _on: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Reports of all pads with pad 9 pressed so. The Mikro's own number of
+    /// that pad is 4.
+    fn pad_nine(sender: &Sender<Vec<u8>>, pressure: u16, many: usize) {
+        let mut report = vec![0x20];
+        for index in (0..16u16).chain(0..16) {
+            report.extend((index << 12 | if index == 4 { pressure } else { 20 }).to_le_bytes());
+        }
+        for _ in 0..many {
+            sender.send(report.clone()).unwrap();
+        }
+    }
+
+    /// The Mikro's thread plays its pads while the engine is in PAD MODE,
+    /// with the sound that the engine has.
+    #[test]
+    fn the_mikros_thread_plays_its_pads_in_pad_mode() {
+        use vs_engine::{Button, Drummed, Strike, Touch};
+        let _alone = crate::alone();
+        let folder = Folder::new("plays");
+        let output = Output::open();
+        let (sender, reports) = mpsc::channel();
+        let (mut worker, _heard) = with_output(&folder, Fed(reports), &output);
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Opened));
+        // The engine's sound is the Reese, from a strike that was told before.
+        let reese = Drummed::Struck(Strike { pad: 5, lane: 5, key: 41, velocity: 84 });
+        worker.mikro_said(Said::Drummed { drummed: reese, sounded: false, heard: None });
+        worker.transmit();
+        // Outside PAD MODE a pad is the recorder's.
+        pad_nine(&sender, 1600, 4);
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Touched(Touch::Hit { .. }, _)));
+        pad_nine(&sender, 20, 13);
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Touched(Touch::Lift(_), _)));
+        assert_eq!(output.played(), []);
+
+        press(&mut worker, Button::PadMode);
+        worker.transmit();
+        thread::sleep(Duration::from_millis(50));
+        pad_nine(&sender, 1600, 4);
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drummed { .. }));
+        assert_eq!(output.played(), [(5, 41, 84)]);
+        // PAD MODE is left with the pad down.
+        press(&mut worker, Button::Select);
+        worker.transmit();
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drummed { .. }));
+        assert_eq!(output.played(), [(5, 41, 0)]);
     }
 }

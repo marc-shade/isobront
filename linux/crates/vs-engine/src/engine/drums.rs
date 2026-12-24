@@ -139,6 +139,12 @@ impl Engine {
         self.player.drums.wish.take()
     }
 
+    /// The output was told the wish and did not take it: it went away since
+    /// PLAY was pressed.
+    pub fn mikro_song_not_taken(&mut self) {
+        self.mikro_says(NO_OUTPUT);
+    }
+
     /// PLAY in PAD MODE, while nothing of the recorder runs. A second press
     /// before anybody looked takes the first one back.
     pub(super) fn wish_song(&mut self) {
