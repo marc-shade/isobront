@@ -87,12 +87,14 @@ impl Engine {
     }
 
     /// What was read is being recorded over.
-    pub(super) fn recording(&mut self, on: bool) {
+    pub(super) fn recording(&mut self, on: bool) -> bool {
+        let began = on && !self.audio.recording;
         if on {
             (self.state.audio.wave, self.state.audio.events) = Default::default();
-            self.state.audio.recordings += u64::from(!self.audio.recording);
+            self.state.audio.recordings += u64::from(began);
         }
         self.audio.recording = on;
+        began
     }
 
     /// Gives an edit that is under way its end.

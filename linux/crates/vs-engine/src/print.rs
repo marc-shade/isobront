@@ -229,6 +229,22 @@ impl PrintTarget {
     pub fn matches(self, state: &State) -> bool {
         Self::read(state, self.plan, self.digital, self.rate) == Ok(self)
     }
+
+    /// What a pass was agreed to still stands a moment later, when its
+    /// Record goes out: the song, and the V-Tracks and inputs of its tracks
+    /// as the recorder said them since. The transport is not looked at.
+    pub(crate) fn stands(self, state: &State) -> bool {
+        let mine = |track: &u8| self.destinations & (1 << track) != 0;
+        let mut takes = self.plan.tracks().zip(self.takes).filter(|(track, _)| mine(track));
+        let mut feeds = self.plan.feeds(self.digital).filter(|(track, _)| mine(track));
+        let Some(routes) = state.routes() else { return false };
+        self.epoch == state.epoch
+            && self.revision == state.session.revision
+            && takes
+                .all(|(track, take)| state.strip(Strip::Track(track))[Param::Take] == Value::Reported(take))
+            && feeds
+                .all(|(track, input)| Strip::all().all(|strip| routes.get(track, strip) == (strip == input)))
+    }
 }
 
 impl PrintRun {

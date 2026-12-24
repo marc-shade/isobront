@@ -296,8 +296,8 @@ Known limits:
   the next step counts from the knob's value. While the recorder records it
   cannot ask, so the limit of the MIDImix's faders above holds here too. Steps
   that waited for the recorder's answer when a recording began move nothing.
-- The Mikro's reports are read every few milliseconds, and the kernel keeps 64
-  of them, which is 85 ms. When the computer was so busy that more than 60 ms
+- The Mikro's reports are read every few milliseconds, and the kernel keeps 63
+  of them, which is 84 ms. When the computer was so busy that more than 60 ms
   of them can have waited, some can be lost, and a button's release among
   them. Then nothing counts as held: winding ends, a yes from the Mikro that
   the recorder had not confirmed yet is taken back, and what was touched in
@@ -305,14 +305,38 @@ Known limits:
   question has stood on the display for a moment after that. The Mikro says
   its buttons only when one changes, so a button that is still down counts
   again with its next report, as one more press: PLAY held through this would
-  act twice, and REC or SHIFT may have to be pressed again.
+  act twice, and REC or SHIFT may have to be pressed again. PLAY or REC that
+  went down in the reports that were kept still ends a recording that ran
+  already.
+- ENTER is the exception: one that is found down is no yes. After the Mikro
+  was plugged in, and after reports that the kernel can have lost, nobody
+  knows whether ENTER is up until the Mikro reports its buttons once. Until
+  then the lamp of ENTER is dark. When ENTER is the first button that is
+  touched then, that press starts nothing and the next one does. When fewer
+  reports waited than the kernel keeps, none was lost, and ENTER counts as
+  before if the last of them shows it up.
 - When the program could not listen to the Mikro for half a second, what was
-  touched before does nothing and nothing counts as held. A wind also ends
+  touched before does nothing and nothing counts as held. Only PLAY and REC
+  still end a recording that ran already when they were pressed. A wind also ends
   when the Mikro does not take a lamp or a part of the picture for a tenth of
   a second: nobody would hear that the button was let go.
 - The recorder's answers carry no number. One that answers a question from
   before a yes is told from a later one only by the time its question was
   sent.
+- A change to an input or to the routing that had not gone to the recorder
+  when a recording began is not made, because it would change what is being
+  recorded in the middle of the take. The value is read from the recorder
+  again, and the line on top says "The recording began before a change to
+  ... was sent. It was not made."
+- Forward or rewind at the recorder's own buttons takes back a yes that the
+  recorder had not confirmed yet, as Stop does: "The recorder was wound
+  before the recording began. Nothing was recorded."
+- While an arrow of the Mikro is held, a transport button on the recorder
+  itself takes the wind over: letting go of the arrow changes nothing then.
+  One case cannot be told apart. The recorder's clock stops when it winds
+  or goes to a locator, and Stop on the recorder within 0.8 s after the
+  arrow went down, or after a locator was recalled, looks the same. Letting
+  go of the arrow then still sends Stop, or Play if it played before.
 - A Mikro that sends nothing for a second, or a part of a report, is closed and
   looked for again every second. The SESSION page names one that ends within
   three seconds after it was opened.

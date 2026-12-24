@@ -793,3 +793,415 @@ fn a_state_without_the_new_parts_can_be_read() {
     let question: vs_engine::Question = serde_json::from_value(question).unwrap();
     assert_eq!((question.held, question.checking), (None, false));
 }
+
+/// Time passes until the status of the tracks was read this often.
+fn until_read(b: &mut Bench, times: usize) {
+    for _ in 0..5000 {
+        if reads(b).len() >= times {
+            return;
+        }
+        b.run(1);
+    }
+    panic!("the tracks were read {} times and not {times}", reads(b).len());
+}
+
+/// The recorder was asked for the V-Tracks.
+fn takes_asked(b: &Bench) -> bool {
+    let takes = Strip::Track(0).address(Param::Take).unwrap().bytes();
+    b.sent.iter().any(|(_, m)| m.get(5) == Some(&0x11) && m[6..9] == takes)
+}
+
+/// Forward or Rewind on the recorder itself: it winds from now on. A yes
+/// that waits and a Record that was not sent yet were for one that stood.
+#[test]
+fn a_wind_at_the_recorder_takes_back_a_yes_and_a_record() {
+    for button in [4, 5] {
+        // The yes is said, and the recorder has not answered it yet.
+        let mut b = Bench::online();
+        b.arm(0b1);
+        ask(&mut b, true).unwrap();
+        b.run(100);
+        while b.engine.busy() {
+            b.run(1);
+        }
+        b.sent.clear();
+        b.delay = Duration::from_millis(300);
+        let question = number(&b);
+        b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+        b.run(50);
+        assert!(b.engine.state().question.as_ref().unwrap().checking, "{button}");
+        panel(&mut b, button);
+        assert_eq!(b.engine.state().question, None, "{button}");
+        let notice = b.engine.state().notice.clone();
+        assert!(notice.starts_with("The recorder was wound before the recording began."), "{notice}");
+        b.run(1000);
+        assert!(!record_sent(&b), "{button}");
+
+        // A Record that waits to be sent.
+        let mut b = Bench::online();
+        b.arm(0b1);
+        b.sent.clear();
+        b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+        panel(&mut b, button);
+        b.run(100);
+        assert!(!record_sent(&b), "{button}");
+        assert_eq!(b.engine.state().record, Record::Off, "{button}");
+    }
+}
+
+/// REC and PLAY on the recorder, and then its answer to the yes, all before
+/// anything else happens here. It records already, so there is nothing left
+/// to say yes to.
+#[test]
+fn a_yes_starts_nothing_on_a_recorder_that_records_by_itself() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    ask(&mut b, true).unwrap();
+    b.run(100);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    let question = number(&b);
+    let at = b.now;
+    let later = |ms: u64| at + Duration::from_millis(ms);
+    b.engine.control(Control::Start { question, tracks: 1 }, at).unwrap();
+    let out = b.engine.poll(later(1));
+    assert!(out.iter().any(|m| m[0] == 0xF0 && m[5..9] == [0x11, 2, 0, 0]), "{out:02X?}");
+    for button in [6, 3] {
+        b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, button, 0xF7], later(2));
+    }
+    b.engine.receive(&status(0b1), later(3));
+    b.now = later(3);
+    b.run(100);
+    assert!(!record_sent(&b));
+    assert_eq!(b.engine.state().question, None);
+    assert!(b.engine.state().record.is_on(), "by its own buttons");
+}
+
+/// The answer to a read that was given up comes late, and the one to its
+/// repeat later still. Each says what the tracks were when it was asked
+/// for, whichever read is open when it comes. So neither says anything to a
+/// yes from after both.
+#[test]
+fn two_late_answers_from_before_the_yes_start_nothing() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    ask(&mut b, true).unwrap();
+    b.run(100);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    b.engine.command(Command::ReadTracks, b.now).unwrap();
+    while !takes_asked(&b) {
+        b.run(1);
+    }
+    // The first answer takes longer than anyone waits, and the one to the
+    // repeat takes a while too.
+    b.delay = Duration::from_millis(1550);
+    until_read(&mut b, 1);
+    b.delay = Duration::from_millis(200);
+    until_read(&mut b, 2);
+    // Both say track 1 alone. Now someone arms track 2 on the recorder, and
+    // then the yes to track 1.
+    b.registers.insert([2, 0, 1], 2);
+    b.delay = Duration::from_millis(300);
+    b.run(1);
+    let question = number(&b);
+    b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+    // The first late answer ends the repeat, and the second one ends the
+    // read that the yes asked for. The yes waits for one more.
+    until_read(&mut b, 4);
+    b.delay = Duration::from_millis(10);
+    assert!(!record_sent(&b), "both answers were asked for before the yes");
+    assert!(b.engine.state().question.as_ref().unwrap().checking, "it waits for an answer of its own");
+    b.run(400);
+    assert!(!record_sent(&b));
+    assert_eq!(b.engine.state().armed(), 0b11);
+    assert!(b.engine.state().notice.starts_with("Other tracks are armed now"), "{}", b.engine.state().notice);
+}
+
+/// The same, and the late answer to the repeat comes in two pieces. No
+/// piece says which read it answers, so it is as old as the oldest read of
+/// the tracks that still waits.
+#[test]
+fn a_late_answer_in_two_pieces_from_before_the_yes_starts_nothing() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    ask(&mut b, true).unwrap();
+    b.run(100);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    b.engine.command(Command::ReadTracks, b.now).unwrap();
+    while !takes_asked(&b) {
+        b.run(1);
+    }
+    // The first answer takes longer than anyone waits. The one to the repeat
+    // is on its way for longer still.
+    b.delay = Duration::from_millis(1550);
+    until_read(&mut b, 1);
+    b.answering = false;
+    until_read(&mut b, 2);
+    b.answering = true;
+    // Now someone arms track 2 on the recorder, and then the yes to track 1.
+    b.registers.insert([2, 0, 1], 2);
+    b.delay = Duration::from_millis(300);
+    b.run(1);
+    let question = number(&b);
+    b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+    // The first late answer ends the repeat. The read that the yes asked
+    // for is open when the two pieces come: track 1 alone, as it was.
+    until_read(&mut b, 3);
+    let tracks = Strip::Track(0).address(Param::Status).unwrap();
+    b.engine.receive(&vs_proto::dt1(common::DEVICE, tracks, &[2, 1, 1, 1, 1, 1, 1, 1]), b.now);
+    b.engine.receive(&vs_proto::dt1(common::DEVICE, tracks.offset(8), &[1; 8]), b.now);
+    until_read(&mut b, 4);
+    b.delay = Duration::from_millis(10);
+    assert!(!record_sent(&b), "both answers were asked for before the yes");
+    assert!(b.engine.state().question.as_ref().unwrap().checking, "it waits for an answer of its own");
+    b.run(400);
+    assert!(!record_sent(&b));
+    assert_eq!(b.engine.state().armed(), 0b11);
+    assert!(b.engine.state().notice.starts_with("Other tracks are armed now"), "{}", b.engine.state().notice);
+}
+
+/// The recorder says between the start of the pass and the next message to
+/// it that track 1 is on another V-Track now. The pass was agreed to on the
+/// one before, so its Record is not sent.
+#[test]
+fn a_pass_is_not_recorded_on_another_v_track_than_it_was_agreed_to() {
+    let mut b = Bench::online();
+    let target = ready(&mut b);
+    b.engine.pass(&Pass::Cued("Mono mix to T1".into(), target));
+    ask(&mut b, true).unwrap();
+    let question = number(&b);
+    yes(&mut b, 1).unwrap();
+    assert!(answered(&b));
+    b.sent.clear();
+    b.engine.record_pass(target, question, b.now).unwrap();
+    assert!(b.engine.state().print.is_some());
+    let takes = Strip::Track(0).address(Param::Take).unwrap();
+    let mut chosen = [0; 16];
+    chosen[0] = 1;
+    b.engine.receive(&vs_proto::dt1(common::DEVICE, takes, &chosen), b.now);
+    b.run(100);
+    assert!(!record_sent(&b));
+    assert_eq!((b.engine.state().record, &b.engine.state().print), (Record::Off, &None));
+    assert!(b.engine.state().notice.starts_with("The Tracker pass changed."), "{}", b.engine.state().notice);
+
+    // Nothing changed: the same answer once more does not end the pass.
+    let mut b = Bench::online();
+    let target = ready(&mut b);
+    b.engine.pass(&Pass::Cued("Mono mix to T1".into(), target));
+    ask(&mut b, true).unwrap();
+    let question = number(&b);
+    yes(&mut b, 1).unwrap();
+    b.sent.clear();
+    b.engine.record_pass(target, question, b.now).unwrap();
+    b.engine.receive(&vs_proto::dt1(common::DEVICE, takes, &[0; 16]), b.now);
+    b.run(100);
+    assert!(record_sent(&b));
+    assert_eq!(b.engine.state().print.as_ref().map(|run| run.target), Some(target));
+}
+
+/// The same as for a plain Record with a Tracker pass that its window has
+/// started: its Record is not sent into the other song, and the pass is over.
+#[test]
+fn a_pass_is_not_recorded_into_another_song() {
+    let mut b = Bench::online();
+    let target = ready(&mut b);
+    b.engine.pass(&Pass::Cued("Mono mix to T1".into(), target));
+    ask(&mut b, true).unwrap();
+    let question = number(&b);
+    yes(&mut b, 1).unwrap();
+    assert!(answered(&b));
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    b.registers.insert([1, 0, 0], b'X');
+    let name: Vec<u8> = (0..13).map(|i| b.registers[&[1, 0, i]]).collect();
+    b.engine.command(Command::ReadSong, b.now).unwrap();
+    b.now += Duration::from_millis(1);
+    let asked = b.engine.poll(b.now);
+    assert!(asked.iter().any(|m| m.get(5..9) == Some(&[0x11, 1, 0, 0][..])), "{asked:02X?}");
+    b.engine.record_pass(target, question, b.now).unwrap();
+    assert!(b.engine.state().print.is_some());
+    b.engine.receive(&vs_proto::dt1(common::DEVICE, vs_proto::Addr::new(1, 0, 0), &name), b.now);
+    b.run(200);
+    assert!(!record_sent(&b));
+    assert_eq!((b.engine.state().record, &b.engine.state().print), (Record::Off, &None));
+    assert_eq!(b.engine.state().song.as_ref().map(|name| &name[..1]), Some("X"));
+}
+
+/// A Record that is taken back puts back what the recorder did before it.
+/// What the recorder said since then is newer than that, and stays.
+#[test]
+fn a_record_that_is_taken_back_leaves_what_the_recorder_said_since() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    b.sent.clear();
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    // Track 2 is armed on the recorder, and REC and PLAY are pressed there.
+    let (channel, cc) = Strip::Track(1).cc(Param::Status).unwrap();
+    b.engine.receive(&[0xB0 | channel, cc, vs_proto::TrackStatus::Arm.to_cc()], b.now);
+    panel(&mut b, 6);
+    panel(&mut b, 3);
+    b.run(1);
+    assert!(!record_sent(&b));
+    let state = b.engine.state();
+    assert_eq!((state.record, state.motion), (Record::Pressed, vs_engine::Motion::Playing), "it records");
+    assert!(state.notice.starts_with("Other tracks are armed"), "{}", state.notice);
+}
+
+/// A Record starts the song if that stood. One that is taken back ends the
+/// song that it began, and no song that played before it.
+#[test]
+fn a_record_that_is_taken_back_ends_only_the_song_that_it_began() {
+    for played in [false, true] {
+        let mut b = Bench::online();
+        b.arm(0b1);
+        if played {
+            b.engine.command(Command::Song(SongCommand::Play), b.now).unwrap();
+            b.run(50);
+        }
+        let before = b.engine.state().session.playback;
+        assert_eq!(before != vs_engine::Playback::Stopped, played);
+        b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+        assert_ne!(b.engine.state().session.playback, vs_engine::Playback::Stopped, "{played}");
+        let (channel, cc) = Strip::Track(1).cc(Param::Status).unwrap();
+        b.engine.receive(&[0xB0 | channel, cc, vs_proto::TrackStatus::Arm.to_cc()], b.now);
+        b.run(1);
+        assert_eq!(b.engine.state().record, Record::Off, "{played}");
+        assert_eq!(b.engine.state().session.playback, before, "{played}");
+    }
+}
+
+/// The whole mixer is being read, and the status of the tracks waits its
+/// turn far back. A yes does not wait behind all that: what it needs is
+/// asked for next.
+#[test]
+fn what_a_yes_waits_for_is_asked_before_the_reads_that_wait() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    b.delay = Duration::from_millis(400);
+    b.engine.command(Command::ReadMixer, b.now).unwrap();
+    ask(&mut b, true).unwrap();
+    b.run(5);
+    let question = number(&b);
+    b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+    b.run(1400);
+    assert!(record_sent(&b), "the tracks were read second, and not behind the mixer");
+}
+
+/// A change settles while a yes waits, and its read-back comes due. That
+/// goes in front of the other reads, and what the yes waits for goes in
+/// front of it: also in the one look in which the read-back comes due and
+/// the recorder has just answered what was asked before.
+#[test]
+fn what_a_yes_waits_for_is_asked_before_a_read_back_that_comes_due() {
+    let mut b = Bench::online();
+    b.arm(0b1);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.sent.clear();
+    // A level is changed. Whether it arrived is read 300 ms later.
+    let level = Command::Set { strip: Strip::Track(1), param: Param::Level, value: 90 };
+    b.engine.command(level, b.now).unwrap();
+    while b.engine.busy() || b.sent.is_empty() {
+        b.run(1);
+    }
+    let changed = b.sent.iter().find(|(_, m)| m.len() == 3 && m[2] == 90).expect("the level went out").0;
+    let due = changed + Duration::from_millis(300);
+    // The song's name is read, and the yes is said while it is on its way.
+    b.now += Duration::from_millis(1);
+    b.engine.command(Command::ReadSong, b.now).unwrap();
+    let out = b.engine.poll(b.now);
+    assert!(out.iter().any(|m| m.get(5..9) == Some(&[0x11, 1, 0, 0][..])), "{out:02X?}");
+    ask(&mut b, true).unwrap();
+    let question = number(&b);
+    b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+    assert!(b.now < due);
+    // Nobody looks until the name is there, and then the read-back is due.
+    let name = vs_proto::dt1(common::DEVICE, vs_proto::Addr::new(1, 0, 0), b"Tobias01    \x00");
+    b.engine.receive(&name, due);
+    let out = b.engine.poll(due);
+    let reads: Vec<_> = out.iter().filter(|m| m.get(5) == Some(&0x11)).map(|m| m[6..9].to_vec()).collect();
+    assert_eq!(reads, [[2, 0, 0]], "the tracks first, and not the level");
+}
+
+/// The V-Tracks say nothing to an ordinary recording. That the recorder
+/// does not answer a question about them ends no yes to one.
+#[test]
+fn a_question_about_the_v_tracks_without_an_answer_ends_no_plain_yes() {
+    let mut b = Bench::online();
+    while b.engine.busy() {
+        b.run(1);
+    }
+    b.arm(0b1);
+    b.sent.clear();
+    // This time the recorder does not say the V-Tracks.
+    let takes = Strip::Track(0).address(Param::Take).unwrap().bytes();
+    let kept = b.registers.remove(&takes).unwrap();
+    ask(&mut b, true).unwrap();
+    while !takes_asked(&b) {
+        b.run(1);
+    }
+    b.registers.insert(takes, kept);
+    b.run(1400);
+    let question = number(&b);
+    b.engine.control(Control::Start { question, tracks: 1 }, b.now).unwrap();
+    b.run(300);
+    assert!(record_sent(&b), "the tracks were said in time, and a plain yes asks for no more");
+}
+
+/// Yes to a pass, and the recorder says that another track is armed too
+/// before it has said the V-Tracks. The yes ends there, and the question
+/// stays for whoever looks again.
+#[test]
+fn other_tracks_end_a_yes_to_a_pass_before_the_v_tracks_are_said() {
+    let mut b = Bench::online();
+    let target = ready(&mut b);
+    b.engine.pass(&Pass::Cued("Mono mix to T1".into(), target));
+    ask(&mut b, true).unwrap();
+    b.run(100);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    let question = number(&b);
+    let at = b.now;
+    let later = |ms: u64| at + Duration::from_millis(ms);
+    b.engine.control(Control::Start { question, tracks: 1 }, at).unwrap();
+    let out = b.engine.poll(later(1));
+    assert!(out.iter().any(|m| m[0] == 0xF0 && m[5..9] == [0x11, 2, 0, 0]), "{out:02X?}");
+    b.engine.receive(&status(0b11), later(2));
+    let open = b.engine.state().question.clone().expect("it stays open");
+    assert!(!open.checking && !open.answered);
+    assert!(b.engine.state().notice.starts_with("Other tracks are armed now"), "{}", b.engine.state().notice);
+    // The window sees the other track too, and says that it waits.
+    b.engine.pass(&Pass::Held("Arm track 1 alone.".into()));
+    let open = b.engine.state().question.clone().expect("nobody's yes is in the way");
+    assert_eq!(open.held.as_deref(), Some("Arm track 1 alone."));
+}
+
+/// A window from an earlier state of this program said with `on` whether it
+/// asks or closes. Read as the request is now, its no would ask. So the
+/// request has another name, and the old one is no request.
+#[test]
+fn the_old_form_of_ask_is_no_request() {
+    let old = [r#"{"control":"ask","on":false}"#, r#"{"control":"ask","on":true}"#, r#"{"control":"ask"}"#];
+    for line in old {
+        assert!(serde_json::from_str::<Control>(line).is_err(), "{line}");
+    }
+    let line = serde_json::to_string(&Control::Ask).unwrap();
+    assert_eq!(line, r#"{"control":"ask_to_record"}"#);
+    assert_eq!(serde_json::from_str::<Control>(&line).unwrap(), Control::Ask);
+}

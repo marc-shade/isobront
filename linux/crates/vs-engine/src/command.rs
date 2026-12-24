@@ -10,6 +10,10 @@ use vs_proto::{AudioRead, Edit, Mix, Mmc, Param, Routes, Strip, SyncGen, TrackSt
 pub enum Control {
     /// Open the question before a recording. See
     /// [`State::question`](crate::State::question).
+    ///
+    /// Its name on the socket was `ask` once, with `on` for yes or no. Read
+    /// as it is now, that no would ask. So the old name is no request.
+    #[serde(rename = "ask_to_record")]
     Ask,
     /// Yes in a window to the question with this number: record on these
     /// tracks. Refused when that question is not open any more, so a no

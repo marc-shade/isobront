@@ -145,6 +145,39 @@ Known and left as they are:
 - If the state never shows what became of the window's own yes, "Start recording" comes back after 2 s.
 - `GET_REPORT` for report 0x01 answers on the real device within 0.4 ms, with no button held (`hidapi` has `get_input_report`). With a button held it could say exactly what is down after a loss. That was not tried and is not built.
 
+## What became different after the third review
+
+A third read-only review, of `825727e`, still said to hold the branch before recording: of 30 earlier findings 23 were closed, six partly and one not, and it had 15 new ones. Where this section says something else than the lists above, this section counts. These changed:
+
+- **Changes that did not go out before a recording are not made after it** (finding 10; over with this: the second "did not change" above). A change to an input or to the routing that still waits when the recording begins, behind our own Record or at the recorder itself, is dropped (`drop_late_changes`). Its value is read back, and the line on top says "The recording began before a change to ... was sent. It was not made." A track's playback level and its status still go out.
+- `Control::Ask` is `{"control":"ask_to_record"}` on the socket (Q6; over with this: the first "did not change" above). The old name `ask` came with `on`, and serde does not refuse extra keys on a variant without fields, so `{"control":"ask","on":false}` would have asked. The old name is an unknown request now.
+- **Whose word it was** (W2, N12). `Engine::receive_at(bytes, at, now)` takes the time at which the bytes arrived at the port, and the port's threads stamp them. What the recorder says of its transport is the answer to our last command only if it arrived within 0.8 s after it and is of the kind that comes back: the same button, or the clock's Stop after a wind or a locator recall (`is_ours`). What arrived before the command says nothing about it. Storing a locator is no word to the transport. REC or PLAY at the recorder during the Mikro's wind takes the wind over.
+- **The Record that waits** (N6, N7, N11). `Unsent` keeps the pass, what the recorder did and said before, what the transport was told last before it, whether the song began with it, and how many wait. It is taken back when the target of its pass does not stand any more, V-Tracks included. Taking it back leaves what the recorder said since, ends only a song that it began, takes its count back so that a held wind still ends, and puts back the last word to the transport. `Command::Identify` keeps a Stop and a punch out that wait, and turns a Play that waits into a Stop.
+- **A wind at the recorder** (N4) takes back a Record and a yes that wait: "The recorder was wound before the recording began. Nothing was recorded." When the recorder records by itself, the question is closed before a reply is taken as its answer.
+- **Late answers** (N5). The reads that were sent and can still be answered are kept in order for 5 s (`waits`). A reply answers the oldest one that fits, and reads from before that one are answered no more. What a reply says is as old as that read, also when it comes in pieces.
+- **What a yes waits for** (N9, N10, N14) goes to the front of the queue, also when it was queued already, and before read-backs that come due. No answer about the V-Tracks ends only a yes to a pass. Other armed tracks end the yes at once and leave the question open.
+- **ENTER** (N1, N3, N8). A page counts no sooner than its question was asked. A Stop is noted with its time, and an ENTER from before it starts nothing: "Stop came after ENTER. Press ENTER once more to record." An ENTER or a window's yes is judged against the end of the question by the time of the press.
+- **ENTER after lost reports** (N2). The device's thread knows since when nobody knows whether ENTER is up (`unsure`): from opening, after as many kept reports as the kernel keeps (63, counted on the device on 12-24), after a second gap inside them, and when the last kept report shows it down. An ENTER that is found down then is told first in its report and as old as that time, so the rule of the 0.3 s refuses it. Its lamp is dark meanwhile (`Mikro::knows_enter`, `Engine::mikro_knows_enter`). A new press after a loss counts.
+- **PLAY and REC that were kept or heard late** (N15) end a recording that ran already when they were pressed, and do nothing else (`Said::Late`, `Engine::mikro_pressed_late`).
+- **A read that comes back late** (15). The time that reports can have waited runs from when the read found the kernel empty (`Wire::found_empty`).
+- **The same page again** (N13). When what the display named was taken away and the page stayed the same, the display is told the page once more (`Engine::mikro_page_again`).
+
+These did not change, with the reason:
+
+- The queue from the device's thread to the worker has no upper end (17). The thread says only what changes under the hands, never the 750 pad reports a second. 10,000 old touches are worked off in under 10 ms.
+- A Stop between the poll that takes the Record and the write to the port (N3, second case). The poll is the point of no return. The Stop goes out at the next look, 2 to 20 ms later, as a Stop that was ordered that much later would.
+- A new press among reports that were kept is not told (Q1, the rest of N15). Tests that are in the branch since the second review fix that nothing of what was kept is told. The exact way is to ask the device for its buttons at opening and after a loss (`GET_REPORT`). That waits for the guided run on the device.
+
+Known and left as they are:
+
+- After reports that the kernel lost, and after opening, the first press of ENTER starts nothing when ENTER is the first button that is touched. Its lamp is dark until then.
+- An answer that comes more than 5 s late can be taken for one to a newer read of the same kind.
+- A Stop at the recorder within 0.8 s after the Mikro's wind command, or after a locator recall, counts as the clock that stops for that.
+- After a late PLAY acted as Stop, a PLAY that is still held and found down later can start playback.
+- A recorder that never answers about the V-Tracks twice in a row lets a plain yes time out.
+- A Record can be agreed to while the recorder winds.
+- The 63 kept reports and the 750 reports a second were counted on one unit.
+
 ## Tasks
 
 - [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.

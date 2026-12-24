@@ -11,7 +11,7 @@ use std::{
         mpsc::Sender,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CLIENT: &str = "VS Studio";
@@ -173,7 +173,7 @@ impl Port {
         let output = output.connect(&to, "to recorder").map_err(|e| busy(&e))?;
         let receive = move |_: u64, bytes: &[u8], _: &mut ()| {
             // The worker is gone only while the program is closing.
-            let _ = events.send(Event::Bytes(generation, bytes.to_vec()));
+            let _ = events.send(Event::Bytes(generation, bytes.to_vec(), Instant::now()));
         };
         let _input = input.connect(&from, "from recorder", receive, ()).map_err(|e| busy(&e))?;
         Ok(Self::Midi { info: Box::new(info), output, _input })
@@ -193,7 +193,7 @@ impl Port {
             loop {
                 let event = match input.read(&mut buffer) {
                     Ok(0) => Event::Closed(generation, "The recorder model ended.".into()),
-                    Ok(n) => Event::Bytes(generation, buffer[..n].to_vec()),
+                    Ok(n) => Event::Bytes(generation, buffer[..n].to_vec(), Instant::now()),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => Event::Closed(generation, e.to_string()),
                 };

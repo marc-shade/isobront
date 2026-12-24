@@ -79,6 +79,8 @@ const RECORD_STILL: Duration = ms(1000);
 const RECORD_START: Duration = ms(3000);
 /// How long a reading of the tracks is good enough to record on.
 const TRACKS_FRESH: Duration = ms(3000);
+/// An answer that did not come this long after its question comes no more.
+const ANSWER_COMES: Duration = ms(5000);
 
 const METER_SWITCH: Addr = Addr::new(0, 6, 0x55);
 const SONG_NAME: Addr = Addr::new(1, 0, 0);
@@ -210,6 +212,8 @@ struct Outstanding {
     /// What arrived of a waveform, and the number of its next packet.
     points: Vec<u8>,
     packet: u16,
+    /// A whole answer told which read it belongs to.
+    matched: bool,
 }
 
 /// A value that can be changed.
@@ -243,8 +247,14 @@ struct Unsent {
     armed: u16,
     /// It starts a Tracker pass.
     pass: bool,
-    /// What the recorder did before, as far as known.
+    /// What the recorder did before, as far as known, and what it said since.
     before: (Record, Motion, bool),
+    /// What the transport was told last before it, and when.
+    told: (Option<Duration>, Option<Mmc>),
+    /// The song began with it.
+    song: bool,
+    /// How many of them wait.
+    count: u64,
 }
 
 /// Bookkeeping for one value we may change.
@@ -305,6 +315,11 @@ pub struct Engine {
     last_mtc: Option<Duration>,
     mtc_motion: bool,
     commanded: Option<Duration>,
+    /// What the transport was told then. The recorder can say the same by
+    /// itself right after, as if a button on its panel was pressed.
+    told: Option<Mmc>,
+    /// When the bytes that are heard now arrived. That can be a while ago.
+    arrived: Duration,
     /// How often the transport was told to stand, run or wind.
     moved: u64,
     sample_rate: Option<u32>,
@@ -322,6 +337,9 @@ pub struct Engine {
     retried: Option<Ask>,
     /// A question that is asked again, and when it was asked first.
     first_try: Option<(Ask, Duration)>,
+    /// Reads that were sent and not answered yet, the oldest first. The
+    /// recorder answers in the order in which it was asked.
+    waits: VecDeque<(Ask, Duration)>,
     silent_since: Duration,
     /// Someone wants the tracks checked, and when that was last asked.
     tracks_wanted: bool,
@@ -363,6 +381,8 @@ impl Engine {
             last_mtc: None,
             mtc_motion: false,
             commanded: None,
+            told: None,
+            arrived: Duration::ZERO,
             moved: 0,
             sample_rate: None,
             last: None,
@@ -373,6 +393,7 @@ impl Engine {
             failed: None,
             retried: None,
             first_try: None,
+            waits: VecDeque::new(),
             silent_since: Duration::ZERO,
             tracks_wanted: false,
             tracks_at: None,
@@ -440,6 +461,8 @@ impl Engine {
         fresh.hands = std::mem::take(&mut self.hands);
         fresh.hands.forget();
         fresh.asked = self.asked.after_a_loss();
+        // A late answer to a read from before can still come.
+        fresh.waits = std::mem::take(&mut self.waits);
         (fresh.state.selected, fresh.state.chosen) = (self.state.selected, self.state.chosen);
         fresh.state.mikro = std::mem::take(&mut self.state.mikro);
         fresh.player = std::mem::take(&mut self.player);
@@ -633,12 +656,19 @@ impl Engine {
         }
         if command == Command::Identify {
             // Nobody remembers afterwards that a wind button is held. A Stop
-            // that still waits to be sent is owed to the recorder too.
-            let stop = mmc(self.state.device, Mmc::Stop);
+            // or a punch out that still waits to be sent is owed to the
+            // recorder too. And a Play that waits can be the one that ends a
+            // wind: Stop ends it as well.
+            let device = self.state.device;
+            let [stop, play, out] = [Mmc::Stop, Mmc::Play, Mmc::PunchOut].map(|action| mmc(device, action));
             let winds = self.mikro_winds() && self.state.link == Link::Online;
-            let owed = winds || self.urgent.contains(&stop);
+            let stops = winds || self.urgent.iter().any(|message| *message == stop || *message == play);
+            let punches = self.urgent.contains(&out);
             self.connected(self.now);
-            if owed {
+            if punches {
+                self.urgent.push_back(out);
+            }
+            if stops {
                 self.urgent.push_back(stop);
             }
             return Ok(());
@@ -812,9 +842,15 @@ impl Engine {
     /// Queues the Record that was agreed to for the tracks that are armed now.
     fn record(&mut self, pass: bool) {
         let before = (self.state.record, self.state.motion, self.state.motion_reported);
+        let stood = self.state.session.playback == Playback::Stopped;
         let armed = self.state.armed();
+        let told = (self.commanded, self.told);
         self.transport(Mmc::Record);
-        self.unsent = Some(Unsent { armed, pass, before });
+        let song = stood && self.state.session.playback != Playback::Stopped;
+        // One that waits already knows what was before both.
+        let (before, told, song, count) =
+            self.unsent.map_or((before, told, song, 1), |u| (u.before, u.told, u.song || song, u.count + 1));
+        self.unsent = Some(Unsent { armed, pass, before, told, song, count });
     }
 
     /// A Record that was not sent yet is not sent any more. True if there
@@ -825,8 +861,13 @@ impl Engine {
         self.urgent.retain(|message| *message != record);
         self.state.print = None;
         (self.state.record, self.state.motion, self.state.motion_reported) = unsent.before;
-        if !unsent.pass {
-            // The song had begun with it.
+        // The transport was not told after all.
+        self.moved -= unsent.count;
+        if self.told == Some(Mmc::Record) {
+            (self.commanded, self.told) = unsent.told;
+        }
+        if unsent.song {
+            // It had begun with the Record.
             self.end_song();
         }
         true
@@ -836,12 +877,18 @@ impl Engine {
     /// ones when it is sent. That they were is checked where it is taken.
     fn check_unsent(&mut self) {
         let Some(unsent) = self.unsent else { return };
-        if self.state.armed() != unsent.armed {
-            self.take_record_back();
-            let why = "Other tracks are armed than those that were agreed to. Nothing was recorded.";
-            self.state.notice = why.into();
-            self.mikro_says(why);
-        }
+        // A pass was agreed to with its V-Tracks and its inputs too.
+        let pass = self.state.print.filter(|_| unsent.pass);
+        let why = if self.state.armed() != unsent.armed {
+            "Other tracks are armed than those that were agreed to. Nothing was recorded."
+        } else if pass.is_some_and(|run| !run.target.stands(&self.state)) {
+            question::CHANGED
+        } else {
+            return;
+        };
+        self.take_record_back();
+        self.state.notice = why.into();
+        self.mikro_says(why);
     }
 
     fn transport(&mut self, action: Mmc) {
@@ -898,7 +945,11 @@ impl Engine {
             Mmc::Recall(_) => self.place_unknown(),
             Mmc::PunchOut | Mmc::Store(_) => {}
         }
-        self.commanded = Some(self.now);
+        if !matches!(action, Mmc::Store(_)) {
+            // Storing a place moves nothing, and nothing comes back for it.
+            self.commanded = Some(self.now);
+            self.told = Some(action);
+        }
         self.state.notice = notice.into();
     }
 
@@ -920,7 +971,13 @@ impl Engine {
     // ---- input ----
 
     pub fn receive(&mut self, bytes: &[u8], now: Duration) {
+        self.receive_at(bytes, now, now);
+    }
+
+    /// The same for bytes that arrived at `at` and waited until now.
+    pub fn receive_at(&mut self, bytes: &[u8], at: Duration, now: Duration) {
         self.now = now;
+        self.arrived = at.min(now);
         self.run_song();
         for byte in bytes {
             if let Some(message) = self.parser.feed(*byte) {
@@ -948,8 +1005,10 @@ impl Engine {
         } else {
             self.clock(&message);
         }
-        if matches!(message, Incoming::Start | Incoming::Continue | Incoming::Stop) {
-            self.panel_moved();
+        match message {
+            Incoming::Start | Incoming::Continue => self.panel_moved(Mmc::Play),
+            Incoming::Stop => self.panel_moved(Mmc::Stop),
+            _ => {}
         }
         match message {
             Incoming::Start | Incoming::Continue => self.moves(Motion::Playing),
@@ -997,14 +1056,39 @@ impl Engine {
         if self.state.record == Record::StopSent && motion != Motion::Playing {
             self.state.record = Record::Off;
         }
+        if let Some(unsent) = &mut self.unsent {
+            // This is newer than what is put back if the Record is not sent.
+            (unsent.before.1, unsent.before.2) = (motion, true);
+        }
     }
 
-    /// The transport was told something on the recorder itself. What we told
-    /// it shortly before can come back as that, so then it does not count.
-    fn panel_moved(&mut self) {
-        if !self.just_commanded() {
+    /// The transport was told this on the recorder itself. What we told it
+    /// shortly before can come back as that, so then it does not count.
+    fn panel_moved(&mut self, heard: Mmc) {
+        if !self.is_ours(heard) {
             self.moved += 1;
         }
+    }
+
+    /// What the recorder says can be from before our last command, or come
+    /// back for it: the same button, and the clock that stops when it winds
+    /// or goes to a locator. When it arrived counts, because it can have
+    /// waited here.
+    fn is_ours(&self, heard: Mmc) -> bool {
+        // A Record that still waits here was not told yet.
+        let (commanded, told) = match self.unsent {
+            Some(unsent) if self.told == Some(Mmc::Record) => unsent.told,
+            _ => (self.commanded, self.told),
+        };
+        let Some(at) = commanded else { return false };
+        if self.arrived <= at {
+            return true;
+        }
+        let comes_back = match (told, heard) {
+            (Some(Mmc::Forward | Mmc::Rewind | Mmc::Recall(_)), Mmc::Stop) => true,
+            (told, heard) => told == Some(heard),
+        };
+        comes_back && self.arrived - at < MOTION_HOLD
     }
 
     /// A transport button was pressed on the recorder.
@@ -1021,10 +1105,24 @@ impl Engine {
             Mmc::Record => {
                 self.state.record = Record::Pressed;
                 self.ran = self.state.motion == Motion::Playing;
+                if let Some(unsent) = &mut self.unsent {
+                    // As above: newer than what is put back.
+                    unsent.before.0 = Record::Pressed;
+                }
             }
             Mmc::PunchOut => {
                 self.cancel_print();
                 self.state.record = Record::Off;
+            }
+            // It winds from now on. A Record that still waits here, and a
+            // yes from before, were for a recorder that did not.
+            Mmc::Forward | Mmc::Rewind => {
+                const WOUND: &str =
+                    "The recorder was wound before the recording began. Nothing was recorded.";
+                if self.take_record_back() {
+                    self.state.notice = WOUND.into();
+                }
+                self.take_yes_back(WOUND);
             }
             // Positions show winding, and for how long it lasts.
             _ => {}
@@ -1100,7 +1198,7 @@ impl Engine {
         match reply {
             Reply::Identity(identity) => self.identified(identity),
             Reply::Pressed(button) => {
-                self.panel_moved();
+                self.panel_moved(button);
                 self.pressed(button);
             }
             Reply::Timecode(time) => self.state.timecode = Some(time),
@@ -1364,24 +1462,38 @@ impl Engine {
 
     /// Ticks off the bytes of the outstanding read.
     fn answered(&mut self, start: Addr, len: usize) {
+        // An answer in one piece is as long as its read asked for.
+        let whole =
+            |ask| matches!(ask, Ask::Data { addr, count } if addr == start && usize::from(count) == len);
+        let whole = self.answer_to(whole);
         let Some(open) = &mut self.outstanding else {
             return;
         };
-        let (ask, asked, first) = (open.ask, open.sent, open.first);
+        let (ask, asked) = (open.ask, open.sent);
         let Ask::Data { addr, .. } = ask else {
             return;
         };
+        let mut ticked = false;
         for i in 0..len {
             if let Some(slot) =
                 start.offset(i as u16).distance(addr).and_then(|d| open.got.get_mut(d as usize))
             {
-                *slot = true;
+                (*slot, ticked) = (true, true);
             }
+        }
+        if let Some(sent) = whole.filter(|_| ticked) {
+            // What it says is no newer than the read that it answers.
+            (open.first, open.matched) = (open.first.min(sent), true);
         }
         if !open.got.iter().all(|g| *g) {
             return;
         }
+        let (mut first, matched) = (open.first, open.matched);
         self.outstanding = None;
+        if !matched && let Some(sent) = self.answer_to(|waits| waits == ask) {
+            // It came in parts.
+            first = first.min(sent);
+        }
         if self.retried == Some(ask) {
             self.retried = None;
         }
@@ -1497,20 +1609,51 @@ impl Engine {
         let record = mmc(self.state.device, Mmc::Record);
         let before = self.urgent.iter().position(|message| *message == record).unwrap_or(self.urgent.len());
         let mut out: Vec<_> = self.urgent.drain(..before).collect();
-        self.recording(self.writing());
+        let ours = self.unsent.is_some();
+        let began = self.recording(self.writing());
+        if began && !ours {
+            // It began at the recorder itself, so nothing goes before it.
+            self.drop_late_changes();
+        }
         self.send_changes(&mut out);
         out.extend(self.urgent.drain(..));
         self.unsent = None;
+        if began && ours {
+            // What could not go before the Record does not go after it.
+            self.drop_late_changes();
+        }
         self.send_loads(&mut out);
         self.send_edit(&mut out);
         self.restore_routes(&mut out);
         self.run_task(&mut out);
         self.schedule();
+        // What a yes waits for goes before the read-backs that came due.
+        self.read_for_yes();
         self.send_ask(&mut out);
         // A Stop for a recorder that went silent just now does not wait.
         out.extend(self.urgent.drain(..));
         self.check_tracks();
         out
+    }
+
+    /// The recording began. A change to an input or to the routing that did
+    /// not go out before it would change in the middle of the take what is
+    /// recorded. It is not made, and the recorder says what it has.
+    fn drop_late_changes(&mut self) {
+        let late =
+            |at: &Slot| matches!(at, Slot::Strip(Strip::Input(_), _) | Slot::Strip(_, Param::Route(_)));
+        let waiting = self.changes.iter().filter(|(at, change)| change.pending.is_some() && late(at));
+        let dropped: Vec<_> = waiting.map(|(at, _)| *at).collect();
+        for at in dropped {
+            let Slot::Strip(strip, param) = at else { continue };
+            self.changes.remove(&at);
+            self.state.strips[strip.index()][param] = Value::Unknown;
+            if let Some(check) = at.check() {
+                self.ask(check);
+            }
+            self.state.notice =
+                format!("The recording began before a change to {strip} was sent. It was not made.");
+        }
     }
 
     /// A reply to a question older than our last change says nothing.
@@ -1773,7 +1916,34 @@ impl Engine {
         let got = vec![false; count];
         let again = self.first_try.take_if(|(again, _)| *again == ask);
         let first = again.map_or(self.now, |(_, first)| first);
-        self.outstanding =
-            Some(Outstanding { ask, sent: self.now, first, attempt, got, points: Vec::new(), packet: 0 });
+        self.outstanding = Some(Outstanding {
+            ask,
+            sent: self.now,
+            first,
+            attempt,
+            got,
+            points: Vec::new(),
+            packet: 0,
+            matched: false,
+        });
+        if matches!(ask, Ask::Data { .. }) {
+            self.forget_old_reads();
+            self.waits.push_back((ask, self.now));
+        }
+    }
+
+    fn forget_old_reads(&mut self) {
+        let now = self.now;
+        self.waits.retain(|(_, sent)| now.saturating_sub(*sent) < ANSWER_COMES);
+    }
+
+    /// The recorder answered a read. The oldest one that fits and still
+    /// waits is the one it answers: an answer that comes late can be the one
+    /// to an earlier try, or to the same read from before. Reads that were
+    /// sent before that one are answered no more. Returns when it was sent.
+    fn answer_to(&mut self, fits: impl Fn(Ask) -> bool) -> Option<Duration> {
+        self.forget_old_reads();
+        let place = self.waits.iter().position(|(ask, _)| fits(*ask))?;
+        self.waits.drain(..=place).next_back().map(|(_, sent)| sent)
     }
 }

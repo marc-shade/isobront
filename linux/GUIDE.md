@@ -231,8 +231,15 @@ back, the question says what: other tracks are armed than those of the pass,
 or the pass was changed after the question ("The Tracker pass changed. Ask
 again."). Then ENTER is dark and the window offers no "Start recording". A
 pass that changes after the yes closes the question. Stop, from anywhere,
-before the recording has begun takes the yes back. A Mikro that is pulled out
-or switched off closes the question, in the window too.
+before the recording has begun takes the yes back, and so does winding at the
+recorder. A Mikro that is pulled out or switched off closes the question, in
+the window too.
+
+ENTER is dark right after the Mikro was plugged in, until you touch any other
+button once: it reports its buttons only when one changes, so until then
+nobody knows whether ENTER is held. The same holds after a moment in which the
+computer was too busy to read it. If ENTER is the first button that you press
+then, that press starts nothing. Press it again.
 
 While the recorder records, only PLAY, REC, the choice of a track and the knob
 work, so that a finger beside the button changes nothing. MUTE, SOLO and F1 to

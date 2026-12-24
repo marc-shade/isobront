@@ -258,8 +258,16 @@ pub(super) struct Player {
     set: Option<(Strip, Param, Duration)>,
     /// The tracks that the open question names on the display.
     named: Option<Named>,
+    /// What it named counts no more, and its page is the same: it has to
+    /// say once more that the page is there.
+    again: bool,
     /// The open question was asked here.
     mine: Option<u64>,
+    /// Its thread does not know whether ENTER is up. A press of it that is
+    /// told then is no yes, so its lamp is dark.
+    unsure: bool,
+    /// Since when the recorder records.
+    records: Option<Duration>,
 }
 
 impl Engine {
@@ -299,7 +307,8 @@ impl Engine {
 
     /// What is held says nothing about another recorder or song.
     pub(super) fn mikro_forgets(&mut self) {
-        self.player = Player { message_ends: self.player.message_ends, ..Player::default() };
+        let Player { message_ends, unsure, .. } = self.player;
+        self.player = Player { message_ends, unsure, ..Player::default() };
         self.state.mikro.arming = false;
     }
 
@@ -311,7 +320,14 @@ impl Engine {
 
     /// What the display named until now is not what a yes would be said to.
     pub(super) fn mikro_names_nothing(&mut self) {
-        self.player.named = None;
+        (self.player.named, self.player.again) = (None, true);
+    }
+
+    /// True once after what the display named stopped counting while its
+    /// page stayed the same. Then it is told the page once more, so that it
+    /// says again since when that is there.
+    pub fn mikro_page_again(&mut self) -> bool {
+        std::mem::take(&mut self.player.again)
     }
 
     /// It was plugged in, or went away. Then nothing is held any more. One
@@ -333,8 +349,9 @@ impl Engine {
     /// still count as held. Nothing is held any more: a button that really
     /// is has to be pressed again. A press that took a yes back can be lost
     /// too, so a yes from there does not count any more. And ENTER counts
-    /// only for what stood on the display for a moment after this: a button
-    /// that is still down is told as pressed once more.
+    /// only for what stood on the display for a moment after this: one that
+    /// is still down is told as pressed once more, as old as this or older,
+    /// and that is no yes.
     pub fn mikro_let_go(&mut self, now: Duration) {
         self.now = now;
         self.end_winding(None);
@@ -344,6 +361,14 @@ impl Engine {
         if let Some(named) = &mut self.player.named {
             named.since = now;
         }
+    }
+
+    /// Whether its thread knows that ENTER is up. It does not after it was
+    /// opened and after lost reports, until a report says which buttons are
+    /// down. A press that it finds then comes with the time since when it
+    /// does not know, and that is before anything stood on the display.
+    pub const fn mikro_knows_enter(&mut self, known: bool) {
+        self.player.unsure = !known;
     }
 
     /// The display begins to show another page. What it named until now is
@@ -364,9 +389,11 @@ impl Engine {
         if !self.state.mikro.open {
             return;
         }
-        // It can record by now, or the time for an answer can be over.
-        self.close_old_question();
         let at = at.min(now);
+        // It can record by now, or the time for an answer can be over. An
+        // ENTER that was pressed in time is still an answer.
+        let enter = touch == Touch::Press(Button::Enter);
+        self.close_old_question_as_of(if enter { at } else { now });
         match touch {
             Touch::Press(button) => self.press_button(button, at),
             Touch::Release(button) => self.release_button(button),
@@ -389,13 +416,15 @@ impl Engine {
         }
         let question = self.state.question.as_ref().filter(|_| self.state.tracks_checked);
         let question = question.filter(|_| self.state.mikro.message.is_none()).map(|q| q.number);
-        let tracks = self.state.armed();
+        let (tracks, opened) = (self.state.armed(), self.asked.opened());
         let same = |named: &Named| (Some(named.question), named.tracks) == (question, tracks);
         self.player.named = self
             .player
             .named
             .filter(same)
-            .or_else(|| question.map(|question| Named { question, tracks, since: at.min(now) }));
+            // No sooner than the question was asked: the same page can have
+            // stood there for one before it.
+            .or_else(|| question.map(|question| Named { question, tracks, since: at.min(now).max(opened) }));
         true
     }
 
@@ -411,6 +440,25 @@ impl Engine {
             self.state.mikro.message = None;
         }
         self.drop_old_steps();
+        let records = self.state.record.is_on();
+        self.player.records = self.player.records.or(Some(self.now)).filter(|_| records);
+    }
+
+    /// PLAY or REC was pressed at `at` or later, and that could not be told
+    /// in time: reports around it were lost, or nobody listened for a while.
+    /// Whether it is still held is not known. It does one thing only: it
+    /// ends a recording that ran already when it was pressed.
+    pub fn mikro_pressed_late(&mut self, button: Button, at: Duration, now: Duration) {
+        self.now = now;
+        let ran = self.player.records.is_some_and(|since| at >= since);
+        if !self.state.mikro.open || !ran || !self.state.record.is_on() {
+            return;
+        }
+        match button {
+            Button::Play => _ = self.run(Mmc::Stop),
+            Button::Rec => _ = self.run(Mmc::PunchOut),
+            _ => {}
+        }
     }
 
     fn told(&mut self, command: Command) -> bool {
@@ -525,6 +573,10 @@ impl Engine {
         let Some(question) = self.state.question.clone() else { return };
         if question.answered || self.asked.yes_waits() || self.yes_to_another_pass() {
             return;
+        }
+        if self.asked.stopped_since(at) {
+            // It is looked at only now, and was pressed before that.
+            return self.mikro_says("Stop came after ENTER. Press ENTER once more to record.");
         }
         if let Some(why) = question.held {
             return self.mikro_says(why);
@@ -765,7 +817,10 @@ impl Engine {
             Button::Previous => works(state.selected != Strip::Track(0), false),
             Button::Next => works(state.selected != Strip::Track(15), false),
             Button::Main => works(state.question.is_some() || mikro.message.is_some(), false),
-            Button::Enter => works(self.enter_counts(self.now).is_some() && !self.asked.yes_waits(), true),
+            Button::Enter => {
+                let counts = self.enter_counts(self.now).is_some() && !self.player.unsure;
+                works(counts && !self.asked.yes_waits(), true)
+            }
             Button::Play => works(online || state.takes_stop(), state.motion == Motion::Playing),
             Button::Rec if state.question.is_some() => works(blinks, true),
             Button::Rec => works(online, recording || mikro.arming),

@@ -1390,3 +1390,88 @@ fn a_restored_row_is_compared_on_every_strip() {
     }
     assert!(refused, "{}", b.engine.state().notice);
 }
+
+fn record_sent(b: &Bench) -> bool {
+    b.sent.iter().any(|(_, m)| m.starts_with(&[0xF0, 0x7F, DEVICE, 6, 6]))
+}
+
+/// A change to an input that could not go out before the Record is not made
+/// after it: it would change in the middle of the take what is recorded.
+#[test]
+fn a_change_to_an_input_that_did_not_go_before_the_record_is_not_made() {
+    let mut b = Bench::online();
+    b.arm(1);
+    let input = Strip::Input(0);
+    let set = |value| Command::Set { strip: input, param: Param::Level, value };
+    let there = |b: &Bench| b.registers[&input.address(Param::Level).unwrap().bytes()];
+    b.engine.command(set(90), b.now).unwrap();
+    b.run(1);
+    assert_eq!(there(&b), 90);
+    // One more a moment later. Such messages keep a distance, so it waits.
+    b.engine.command(set(80), b.now).unwrap();
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.sent.clear();
+    b.run(1);
+    assert!(record_sent(&b));
+    let notice = b.engine.state().notice.clone();
+    assert!(notice.starts_with("The recording began before a change to"), "{notice}");
+    assert!(
+        b.engine.state().strip(input)[Param::Level] != Value::Sent(80),
+        "nobody is shown what was not made"
+    );
+    b.run(500);
+    assert_eq!(there(&b), 90, "not in the middle of the take");
+    assert!(!b.sent.iter().any(|(_, m)| m.len() == 3 && m[2] == 80), "{:02X?}", b.sent);
+    assert_eq!(
+        b.engine.state().strip(input)[Param::Level],
+        Value::Reported(90),
+        "the recorder said what it has"
+    );
+
+    // The same change with time to go out before the Record is made.
+    let mut b = Bench::online();
+    b.arm(1);
+    b.engine.command(set(90), b.now).unwrap();
+    b.run(10);
+    b.engine.command(set(80), b.now).unwrap();
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.sent.clear();
+    b.run(1);
+    let order: Vec<_> = b.messages().into_iter().map(|m| m[0]).collect();
+    assert_eq!(order, [0xB0 | input.cc(Param::Level).unwrap().0, 0xF0], "the change, and then the Record");
+    assert_eq!(there(&b), 80);
+}
+
+/// REC and PLAY are pressed on the recorder itself before changes to an
+/// input and to the routing of a track went out. They are not made either.
+/// A track's playback level is no part of what is recorded, and is.
+#[test]
+fn changes_to_what_is_recorded_are_not_made_once_the_recorder_records_by_itself() {
+    let mut b = Bench::online();
+    b.arm(1);
+    while b.engine.busy() {
+        b.run(1);
+    }
+    let input = Strip::Input(0);
+    let route = Strip::Track(1).address(Param::Route(0)).unwrap().bytes();
+    let there = |b: &Bench, strip: Strip| b.registers[&strip.address(Param::Level).unwrap().bytes()];
+    let before = (there(&b, input), b.registers[&route]);
+    assert_eq!(before.1, 0);
+    b.sent.clear();
+    b.engine.command(Command::Set { strip: input, param: Param::Level, value: 80 }, b.now).unwrap();
+    b.engine
+        .command(Command::Set { strip: Strip::Track(1), param: Param::Route(0), value: 1 }, b.now)
+        .unwrap();
+    b.engine.command(level(55), b.now).unwrap();
+    for button in [6, 3] {
+        b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, button, 0xF7], b.now);
+    }
+    // A 44.1 kHz song has this many blocks a millisecond.
+    b.speed = 2.756;
+    b.run(500);
+    assert!(b.engine.state().record.is_on());
+    assert_eq!((there(&b, input), b.registers[&route]), before);
+    assert_eq!(there(&b, T3), 55);
+    let notice = b.engine.state().notice.clone();
+    assert!(notice.starts_with("The recording began before a change to"), "{notice}");
+}

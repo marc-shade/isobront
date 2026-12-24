@@ -74,6 +74,12 @@ struct Yes {
 pub(super) struct Asked {
     /// How many questions there were.
     count: u64,
+    /// When the open one was asked.
+    opened: Duration,
+    /// When something last came that ends a recording or keeps one from
+    /// beginning: Stop, punch out, winding or the way to zero, from here or
+    /// from the recorder.
+    stopped: Option<Duration>,
     next_check: Duration,
     /// Nobody answers it any more from then on.
     ends: Option<Duration>,
@@ -97,6 +103,16 @@ impl Asked {
     /// A yes waits for the recorder, and nobody can say another one.
     pub const fn yes_waits(&self) -> bool {
         self.yes.is_some()
+    }
+
+    /// When the open question was asked.
+    pub const fn opened(&self) -> Duration {
+        self.opened
+    }
+
+    /// Stop or the like came at `at` or later. A yes from then is from before it.
+    pub fn stopped_since(&self, at: Duration) -> bool {
+        self.stopped.is_some_and(|stopped| stopped >= at)
     }
 
     /// The pass that is cued, as its window checks it.
@@ -131,6 +147,7 @@ impl Engine {
             return Ok(());
         }
         self.asked.count += 1;
+        self.asked.opened = self.now;
         (self.asked.next_check, self.asked.answered, self.asked.yes) = (self.now + CHECK_EVERY, None, None);
         self.asked.about = self.asked.cued();
         self.asked.ends = limit.map(|limit| self.now + limit);
@@ -161,6 +178,12 @@ impl Engine {
     /// an answer looks here first: the time for it can have ended since the
     /// last look.
     pub(super) fn close_old_question(&mut self) {
+        self.close_old_question_as_of(self.now);
+    }
+
+    /// The same for an answer that was given at `at` and is looked at only
+    /// now: whether the time for an answer was over is told from then.
+    pub(super) fn close_old_question_as_of(&mut self, at: Duration) {
         let Some(question) = &self.state.question else { return };
         let waits = self.asked.yes.is_some() || question.answered;
         let answered = self.asked.answered.filter(|_| question.answered);
@@ -172,7 +195,7 @@ impl Engine {
             self.tell_all("The window did not start the Tracker pass. Nothing was recorded.");
         } else if self.state.link != Link::Online {
             self.close_question();
-        } else if !waits && self.asked.ends.is_some_and(|end| self.now >= end) {
+        } else if !waits && self.asked.ends.is_some_and(|end| at >= end) {
             // An answer that came in time keeps its own time.
             self.close_question();
         }
@@ -215,7 +238,7 @@ impl Engine {
         at: Duration,
         mikro: bool,
     ) -> Result<(), Refusal> {
-        self.close_old_question();
+        self.close_old_question_as_of(at.min(self.now));
         let open = self.state.question.as_ref().filter(|open| open.number == question && !open.answered);
         if open.is_none() {
             return Err(Refusal::NotAsked);
@@ -242,19 +265,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Asks in front of all else what a yes waits for.
-    fn read_for_yes(&mut self) {
+    /// Asks in front of all else what a yes waits for. A read that waits
+    /// its turn behind others moves to the front too.
+    pub(super) fn read_for_yes(&mut self) {
         let Some(yes) = self.asked.yes else { return };
-        let waits = |engine: &Self, ask: Ask| {
-            engine.asks.contains(&ask) || engine.outstanding.as_ref().is_some_and(|open| open.ask == ask)
-        };
         let read = |at: Option<Duration>| at.is_some_and(|read| read > yes.at);
         // The V-Tracks of a pass can have been changed on the recorder too.
-        if matches!(self.asked.pass, Pass::Cued(..)) && !read(self.takes_at) && !waits(self, TAKES) {
-            self.asks.push_front(TAKES);
-        }
-        if !read(self.tracks_at) && !waits(self, STATUS) {
-            self.asks.push_front(STATUS);
+        let takes = matches!(self.asked.pass, Pass::Cued(..)) && !read(self.takes_at);
+        for ask in [(TAKES, takes), (STATUS, !read(self.tracks_at))]
+            .into_iter()
+            .filter_map(|(ask, due)| due.then_some(ask))
+        {
+            if self.outstanding.as_ref().is_none_or(|open| open.ask != ask) {
+                self.asks.retain(|waits| *waits != ask);
+                self.asks.push_front(ask);
+            }
         }
         self.tracks_wanted = true;
     }
@@ -280,16 +305,25 @@ impl Engine {
 
     /// Stop came, from wherever. A yes from before it is no yes any more.
     pub(super) fn take_back_yes(&mut self) {
+        self.take_yes_back("Stop came before the recording began. Nothing was recorded.");
+    }
+
+    /// The same for whatever else keeps a recording from beginning. A yes
+    /// that is looked at only later can be from before this too.
+    pub(super) fn take_yes_back(&mut self, why: &str) {
+        self.asked.stopped = Some(self.now);
         let answered = self.state.question.as_ref().is_some_and(|open| open.answered);
         if self.asked.yes.is_some() || answered {
             self.close_question();
-            self.tell_all("Stop came before the recording began. Nothing was recorded.");
+            self.tell_all(why);
         }
     }
 
     /// The recorder did not answer the question that a yes waits for.
     pub(super) fn yes_unanswered(&mut self, ask: Ask) {
-        if self.asked.yes.is_some() && (ask == STATUS || ask == TAKES) {
+        // Only the yes to a pass waits for the V-Tracks.
+        let takes = ask == TAKES && matches!(self.asked.pass, Pass::Cued(..));
+        if self.asked.yes.is_some() && (ask == STATUS || takes) {
             self.end_yes();
             self.tell_all("The recorder did not say in time which tracks are armed. Nothing was recorded.");
         }
@@ -298,6 +332,11 @@ impl Engine {
     /// The recorder said something, or time passed: a yes that waited for
     /// the armed tracks can count now.
     pub(super) fn yes_on(&mut self) {
+        if self.asked.yes.is_none() {
+            return;
+        }
+        // It can record by now. Then there is nothing left to say yes to.
+        self.close_old_question();
         let Some(yes) = self.asked.yes else { return };
         let open = self.state.question.as_ref().is_some_and(|q| q.number == yes.question && !q.answered);
         if !open {
@@ -310,17 +349,23 @@ impl Engine {
                 .tell_all("The recorder did not say in time which tracks are armed. Nothing was recorded.");
         }
         let read = |at: Option<Duration>| at.is_some_and(|read| read > yes.at);
-        if !read(self.tracks_at) || cued && !read(self.takes_at) {
+        if !read(self.tracks_at) {
             // An answer to a question from before the yes says nothing.
             return self.read_for_yes();
         }
-        self.end_yes();
         self.check_tracks();
         if !self.state.tracks_checked || self.state.armed() != yes.tracks {
-            // Other tracks than those are armed. They are on view in a moment.
+            // Other tracks than those are armed. They are on view in a
+            // moment, and the question stays for whoever looks again.
+            self.end_yes();
             self.state.notice = "Other tracks are armed now. Look again before you say yes.".into();
             return;
         }
+        if cued && !read(self.takes_at) {
+            // The V-Tracks of the pass are still to come.
+            return self.read_for_yes();
+        }
+        self.end_yes();
         match self.asked.pass.clone() {
             Pass::Held(why) => self.tell_all(&why),
             Pass::Cued(pass, target)

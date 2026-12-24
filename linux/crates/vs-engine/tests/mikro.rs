@@ -34,8 +34,11 @@ thread_local! {
 
 /// The display shows the page of this moment, as the real one does: it is
 /// told a page only when that is another one than before, or when the engine
-/// did not take the last one.
+/// did not take the last one, or asks for the same page once more.
 fn draw(b: &mut Bench) {
+    if b.engine.mikro_page_again() {
+        WANTED.set(None);
+    }
     let state = b.engine.state();
     let wanted = Some((state.page(), state.question.as_ref().map(|q| q.number)));
     if WANTED.with_borrow(|shown| *shown == wanted) {
@@ -1586,5 +1589,453 @@ fn a_take_that_began_at_the_recorder_is_ended_past_the_question() {
         b.run(50);
         assert_eq!(told(&mut b), [does], "{button:?}");
         assert_eq!(b.engine.state().question, None, "{button:?}");
+    }
+}
+
+/// The answer that the steps waited for is the first thing that the
+/// recorder says after the recording began. They move nothing.
+#[test]
+fn steps_that_wait_move_nothing_when_their_answer_is_the_first_word_of_the_take() {
+    let mut b = bench();
+    b.arm(0b100);
+    b.run(2000);
+    change(&mut b, track(1), Param::Level, 40);
+    until(&mut b, |b| !b.engine.busy());
+    b.delay = Duration::from_millis(100);
+    b.engine.mikro_touched(Touch::Turn(5), b.now);
+    b.run(20);
+    b.delay = Duration::from_millis(10);
+    b.sent.clear();
+    b.engine.command(Command::Record { tracks: 0b100 }, b.now).unwrap();
+    until(&mut b, |b| b.engine.state().strip(track(1))[Param::Level].get() == Some(40));
+    // Nothing else was asked since the Record, so nothing else was said.
+    let asked = b.sent.iter().filter(|(_, m)| m.starts_with(&[0xF0, 0x41])).count();
+    assert_eq!(asked, 0, "{:02X?}", b.sent);
+    b.speed = PLAYS;
+    b.run(1500);
+    assert!(b.engine.state().record.is_on());
+    assert_eq!(register(&b, track(1), Param::Level), 40, "the steps from before the take moved nothing");
+}
+
+/// The page of a question went to the display, and the engine hears of that
+/// late. Meanwhile the question was closed and asked again for the same
+/// tracks. The page is the same, and nobody read it for a question that was
+/// not asked yet.
+#[test]
+fn a_page_counts_for_a_question_from_when_that_was_asked() {
+    let mut b = bench();
+    b.arm(0b1);
+    b.engine.mikro_touched(Touch::Press(Button::Rec), b.now);
+    b.engine.mikro_touched(Touch::Release(Button::Rec), b.now);
+    b.run(200);
+    b.engine.mikro_draws(b.now);
+    let (drawn, shown) = (b.now, b.engine.state().page());
+    b.run(330);
+    // A window closes the question and asks again. ENTER is pressed then.
+    let close = Control::Close { question: question(&b) };
+    b.engine.control(close, b.now).unwrap();
+    b.engine.control(Control::Ask, b.now).unwrap();
+    let pressed = b.now;
+    b.run(70);
+    assert_eq!(b.engine.state().page(), shown, "the same page");
+    assert!(b.engine.mikro_drawn(&shown, drawn, b.now));
+    b.sent.clear();
+    b.engine.mikro_touched_at(Touch::Press(Button::Enter), pressed, b.now);
+    b.run(200);
+    assert_eq!(told(&mut b), [""; 0], "however long its page stood there for the one before");
+    assert_eq!(b.engine.state().question.as_ref().map(|q| q.checking), Some(false));
+    // From when it was asked, it is read as any other.
+    b.run(100);
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(200);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// ENTER was down before there was a question, and reports were lost while
+/// it stayed down. Whatever else the hands do then tells it as pressed once
+/// more, as old as the loss. That is no yes, however long the question
+/// stands there by now: it has to be let go and pressed. Its lamp is dark
+/// for as long as nobody knows whether it is up.
+#[test]
+fn an_enter_that_is_found_down_after_lost_reports_is_no_yes() {
+    let mut b = bench();
+    b.arm(0b1);
+    touch(&mut b, Touch::Press(Button::Enter));
+    let lost = b.now;
+    b.engine.mikro_let_go(b.now);
+    b.engine.control(Control::Ask, b.now).unwrap();
+    wait(&mut b, 600);
+    assert_eq!(lamp(&b, Button::Enter), 31, "a new press would count");
+    b.engine.mikro_knows_enter(false);
+    assert_eq!(lamp(&b, Button::Enter), 0, "it is not lit for a press that cannot count");
+    b.sent.clear();
+    b.engine.mikro_touched_at(Touch::Press(Button::Enter), lost, b.now);
+    wait(&mut b, 300);
+    assert_eq!(told(&mut b), [""; 0]);
+    assert_eq!(b.engine.state().question.as_ref().map(|q| q.checking), Some(false), "it still asks");
+    assert_eq!(message(&b), "", "nobody pressed anything");
+    b.engine.mikro_knows_enter(true);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    touch(&mut b, Touch::Release(Button::Enter));
+    touch(&mut b, Touch::Press(Button::Enter));
+    wait(&mut b, 300);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// Reports were lost while ENTER was up. Its next press is a new one. It
+/// counts once the question stood there for a moment since the loss, and
+/// nothing has to be let go first.
+#[test]
+fn after_lost_reports_a_new_press_of_enter_counts() {
+    let mut b = bench();
+    b.arm(0b1);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    b.engine.mikro_let_go(b.now);
+    wait(&mut b, 400);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    b.sent.clear();
+    touch(&mut b, Touch::Press(Button::Enter));
+    wait(&mut b, 300);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// ENTER was pressed, and before anyone looked at that, Stop came from a
+/// window. The press is from before the Stop, so it starts nothing.
+#[test]
+fn an_enter_from_before_a_stop_is_no_yes_after_it() {
+    let mut b = bench();
+    b.arm(0b1);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    let pressed = b.now;
+    b.run(5);
+    b.sent.clear();
+    let stop = Command::Transport { action: Mmc::Stop, confirmed: false };
+    b.engine.command(stop, b.now).unwrap();
+    b.run(5);
+    b.engine.mikro_touched_at(Touch::Press(Button::Enter), pressed, b.now);
+    b.run(300);
+    assert_eq!(told(&mut b), ["stop"]);
+    assert!(message(&b).starts_with("Stop came after ENTER."), "{}", message(&b));
+    assert!(b.engine.state().question.is_some(), "it can be answered again");
+    // A press after the Stop is a yes as any other.
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(300);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// ENTER was pressed a moment before the question's time was over, and is
+/// looked at a moment after it. That was an answer in time. One that was
+/// pressed when the time was over is none.
+#[test]
+fn an_enter_from_before_the_end_of_the_question_is_an_answer() {
+    for (late, counts) in [(0, true), (10, false)] {
+        let mut b = bench();
+        b.arm(0b1);
+        b.engine.mikro_touched(Touch::Press(Button::Rec), b.now);
+        b.engine.mikro_touched(Touch::Release(Button::Rec), b.now);
+        wait(&mut b, 29_990);
+        assert!(b.engine.state().question.is_some(), "{late}");
+        let pressed = b.now + Duration::from_millis(late);
+        b.now += Duration::from_millis(20);
+        b.sent.clear();
+        b.engine.mikro_touched_at(Touch::Press(Button::Enter), pressed, b.now);
+        b.run(100);
+        assert_eq!(told(&mut b), if counts { vec!["record"] } else { vec![] }, "{late}");
+    }
+}
+
+/// A Record that was taken back was never sent, so the recorder still winds
+/// for the arrow that is held. Letting go ends that.
+#[test]
+fn a_record_that_was_taken_back_leaves_the_wind_to_the_arrow() {
+    let mut b = bench();
+    b.arm(0b1);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    // Track 2 is armed on the recorder before the Record goes out.
+    let (channel, cc) = track(2).cc(Param::Status).unwrap();
+    b.engine.receive(&[0xB0 | channel, cc, TrackStatus::Arm.to_cc()], b.now);
+    wait(&mut b, 100);
+    assert_eq!(told(&mut b), [""; 0], "the Record was not sent");
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["stop"]);
+}
+
+/// The arrow was let go, and what ends the wind waits to be sent when a
+/// window looks for the recorder again. What waits is forgotten with that.
+/// The recorder would wind on, so it is told to stop. A punch out that
+/// waits is owed to it too.
+#[test]
+fn what_ends_a_wind_or_a_take_is_still_sent_when_the_recorder_is_looked_for() {
+    let mut b = bench();
+    plays(&mut b);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    b.engine.mikro_touched(Touch::Release(Button::Ahead), b.now);
+    b.engine.command(Command::Identify, b.now).unwrap();
+    b.run(50);
+    assert_eq!(told(&mut b), ["stop"], "Play would have ended the wind, and is forgotten");
+
+    let mut b = bench();
+    records(&mut b);
+    b.engine.mikro_touched(Touch::Press(Button::Rec), b.now);
+    b.engine.command(Command::Identify, b.now).unwrap();
+    b.run(50);
+    assert_eq!(told(&mut b), ["punch out"]);
+}
+
+/// The recorder's clock stopped for the wind, and that is heard late: the
+/// bytes waited here. They arrived right after the command, so they are its
+/// own word coming back.
+#[test]
+fn what_the_recorder_said_counts_from_when_it_arrived() {
+    let mut b = bench();
+    plays(&mut b);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    let arrived = b.now;
+    wait(&mut b, 1000);
+    b.engine.receive_at(&[0xFC], arrived, b.now);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+}
+
+/// A locator that is stored brings nothing back from the recorder. Stop on
+/// the recorder's panel a moment after that is a Stop by hand.
+#[test]
+fn a_stop_at_the_recorder_after_a_locator_was_stored_is_nobodys_echo() {
+    let mut b = bench();
+    plays(&mut b);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    wait(&mut b, 1000);
+    b.engine.command(Command::Transport { action: Mmc::Store(2), confirmed: true }, b.now).unwrap();
+    b.run(100);
+    b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 1, 0xF7], b.now);
+    b.speed = 0.0;
+    wait(&mut b, 100);
+    told(&mut b);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), [""; 0], "the recorder was stopped by hand, and stays so");
+}
+
+/// Stop, REC and PLAY on the recorder itself, right after the Mikro told it
+/// to wind. The Stop can be the wind's own word coming back. REC and PLAY
+/// cannot: the recorder records now, and letting go of the arrow must not
+/// end that.
+#[test]
+fn a_take_that_began_at_the_recorder_is_not_ended_by_letting_go_of_the_arrow() {
+    let mut b = bench();
+    b.arm(0b1);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    for button in [1, 6, 3] {
+        b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, button, 0xF7], b.now);
+    }
+    b.speed = PLAYS;
+    wait(&mut b, 200);
+    assert!(b.engine.state().record.is_on());
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), [""; 0]);
+}
+
+/// The recorder's clock stops for the wind a moment after a locator was
+/// stored, or after a Record was agreed to and taken back before it went
+/// out. Neither told the transport anything, so the stop is still the
+/// wind's own word coming back.
+#[test]
+fn the_winds_own_word_counts_after_what_told_the_transport_nothing() {
+    let mut b = bench();
+    plays(&mut b);
+    b.engine.mikro_touched(Touch::Press(Button::Ahead), b.now);
+    b.engine.command(Command::Transport { action: Mmc::Store(2), confirmed: true }, b.now).unwrap();
+    b.run(50);
+    b.engine.receive(&[0xFC], b.now);
+    wait(&mut b, 1000);
+    told(&mut b);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+
+    // A Record for track 1, said twice, and track 2 is armed on the recorder
+    // before either goes out.
+    let mut b = bench();
+    b.arm(0b1);
+    plays(&mut b);
+    b.engine.mikro_touched(Touch::Press(Button::Ahead), b.now);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    let (channel, cc) = track(2).cc(Param::Status).unwrap();
+    b.engine.receive(&[0xB0 | channel, cc, TrackStatus::Arm.to_cc()], b.now);
+    b.run(50);
+    assert_eq!(told(&mut b), ["forward"], "the Record was not sent");
+    b.engine.receive(&[0xFC], b.now);
+    wait(&mut b, 1000);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+
+    // The Record still waits when the clock stops. That takes it back.
+    let mut b = bench();
+    b.arm(0b1);
+    plays(&mut b);
+    b.engine.mikro_touched(Touch::Press(Button::Ahead), b.now);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.now += Duration::from_millis(1);
+    b.engine.receive(&[0xFC], b.now);
+    wait(&mut b, 1000);
+    assert_eq!(told(&mut b), ["forward"], "the Record was not sent");
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+}
+
+/// A locator is recalled while a Record waits, and then the Record is taken
+/// back. The recall is still the last word to the transport: the clock
+/// that stops for it is its own, long after the wind was told.
+#[test]
+fn a_record_that_is_taken_back_leaves_a_newer_word_to_the_transport() {
+    // The clock stops after the Record was taken back for other armed
+    // tracks, or while the Record still waits: then the stop takes it back.
+    for waits in [false, true] {
+        let mut b = bench();
+        b.arm(0b1);
+        plays(&mut b);
+        touch(&mut b, Touch::Press(Button::Ahead));
+        wait(&mut b, 1000);
+        b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+        b.engine.command(Command::Transport { action: Mmc::Recall(2), confirmed: true }, b.now).unwrap();
+        if !waits {
+            let (channel, cc) = track(2).cc(Param::Status).unwrap();
+            b.engine.receive(&[0xB0 | channel, cc, TrackStatus::Arm.to_cc()], b.now);
+            b.run(50);
+        }
+        b.now += Duration::from_millis(1);
+        b.engine.receive(&[0xFC], b.now);
+        wait(&mut b, 100);
+        assert!(!told(&mut b).contains(&"record"), "the Record was not sent, {waits}");
+        touch(&mut b, Touch::Release(Button::Ahead));
+        assert_eq!(told(&mut b), ["play"], "it played before, and goes on, {waits}");
+    }
+}
+
+/// A recorder that says the Mikro's own command back does not take the wind
+/// from the arrow by that.
+#[test]
+fn the_same_button_coming_back_from_the_recorder_does_not_end_the_wind() {
+    let mut b = bench();
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 4, 0xF7], b.now);
+    wait(&mut b, 1000);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["stop"]);
+}
+
+/// A window recalls a locator while the arrow is held. The recorder's clock
+/// stops where it goes there, and that does not take the wind from the arrow.
+#[test]
+fn the_clock_that_stops_for_a_locator_does_not_end_the_wind() {
+    let mut b = bench();
+    plays(&mut b);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    wait(&mut b, 1000);
+    b.engine.command(Command::Transport { action: Mmc::Recall(2), confirmed: true }, b.now).unwrap();
+    b.run(50);
+    b.engine.receive(&[0xFC], b.now);
+    wait(&mut b, 100);
+    told(&mut b);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+}
+
+/// PLAY on the recorder from just before the wind was told is heard after
+/// it, because its bytes waited here. It says nothing about the wind.
+#[test]
+fn what_the_recorder_said_before_the_wind_was_told_does_not_end_it() {
+    let mut b = bench();
+    plays(&mut b);
+    let before = b.now;
+    b.run(10);
+    b.engine.mikro_touched(Touch::Press(Button::Ahead), b.now);
+    b.engine.receive_at(&[0xFB], before, b.now);
+    wait(&mut b, 1000);
+    assert_eq!(told(&mut b), ["forward"]);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["play"], "it played before, and goes on");
+}
+
+/// The window with the pass said for a moment that it waits, and then cued
+/// the same pass again. The page is the same as before, so the display
+/// would not say again that it is there. It is told the page once more.
+#[test]
+fn a_page_that_counts_no_more_is_shown_again_though_it_is_the_same() {
+    let mut b = bench();
+    b.arm(0b1);
+    b.engine.pass(&cued("Mono mix to T1", 0));
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    assert!(!b.engine.mikro_page_again(), "it was shown, and counts");
+    let shown = (b.engine.state().page(), question(&b));
+    // Between two looks at the display.
+    b.engine.pass(&Pass::Held("Stop local audio first.".into()));
+    b.engine.pass(&cued("Mono mix to T1", 0));
+    assert_eq!((b.engine.state().page(), question(&b)), shown, "the same page for the same question");
+    assert_eq!(lamp(&b, Button::Enter), 0, "what it named counts no more");
+    wait(&mut b, 500);
+    assert_eq!(lamp(&b, Button::Enter), 31, "it said once more that the page is there");
+    assert!(!b.engine.mikro_page_again(), "once");
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(100);
+    assert!(b.engine.state().question.as_ref().unwrap().answered);
+}
+
+/// PLAY or REC was pressed while reports were lost, or while nobody
+/// listened. It is not known what else was missed, so it does one thing
+/// only: it ends a recording that ran already when it was pressed.
+#[test]
+fn a_press_that_is_told_late_ends_a_take_and_starts_nothing() {
+    for (button, does) in [(Button::Play, "stop"), (Button::Rec, "punch out")] {
+        let mut b = bench();
+        records(&mut b);
+        let pressed = b.now;
+        b.run(600);
+        b.sent.clear();
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(50);
+        assert_eq!(told(&mut b), [does], "{button:?}");
+
+        // It was pressed before the take began, and meant something else.
+        let mut b = bench();
+        let pressed = b.now;
+        records(&mut b);
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(50);
+        assert_eq!(told(&mut b), [""; 0], "{button:?}");
+        assert!(b.engine.state().record.is_on(), "{button:?}");
+
+        // The take ended on the recorder itself a moment before this is
+        // told. Nothing is left to end.
+        let mut b = bench();
+        records(&mut b);
+        let pressed = b.now;
+        b.run(600);
+        b.sent.clear();
+        b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 7, 0xF7], b.now);
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(50);
+        assert_eq!(told(&mut b), [""; 0], "{button:?}");
+
+        // Nothing records, and it starts nothing.
+        let mut b = bench();
+        b.arm(0b1);
+        let pressed = b.now;
+        b.run(600);
+        b.sent.clear();
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(50);
+        assert_eq!(told(&mut b), [""; 0], "{button:?}");
+        assert_eq!(b.engine.state().question, None, "{button:?}");
+        assert!(!b.engine.state().mikro.arming, "{button:?}");
     }
 }

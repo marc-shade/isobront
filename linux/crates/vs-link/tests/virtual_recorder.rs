@@ -325,6 +325,33 @@ fn the_socket_is_private_and_survives_bad_input() {
     until(&link, "level", |s| s.strip(T1)[Param::Level] == Value::Reported(12));
 }
 
+/// A window from an earlier state of this program closed the question with
+/// `ask` and `on`. That is no request any more, so its no cannot ask.
+#[test]
+fn the_old_form_of_ask_is_no_request_at_the_socket() {
+    let bench = Bench::new(&[]);
+    let link = bench.online();
+    let mut stream = UnixStream::connect(bench.runtime().join("control.sock")).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut answers = BufReader::new(stream.try_clone().unwrap());
+    let mut ask = |line: &[u8]| {
+        stream.write_all(line).unwrap();
+        let mut answer = String::new();
+        answers.read_line(&mut answer).unwrap();
+        answer
+    };
+    for old in [
+        &b"{\"control\":\"ask\",\"on\":false}\n"[..],
+        b"{\"control\":\"ask\",\"on\":true}\n",
+        b"{\"control\":\"ask\"}\n",
+    ] {
+        assert!(ask(old).starts_with("{\"error\""), "{:?}", String::from_utf8_lossy(old));
+    }
+    assert!(link.state().question.is_none(), "nothing was asked");
+    assert!(ask(b"{\"control\":\"ask_to_record\"}\n").starts_with("{\"ok\":"));
+    until(&link, "question", |s| s.question.is_some());
+}
+
 #[test]
 fn a_runtime_folder_open_to_others_is_refused() {
     let bench = Bench::new(&[]);
