@@ -1922,7 +1922,8 @@ mod tests {
         sender.send(away(100)).unwrap();
         sender.send(pressed(&[])).unwrap();
         let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
-        let (_, Said::Touched(Touch::Found(Mute), found)) = next_of_all(&inbox) else {
+        // A look that comes late here is a loss of its own, and it is asked again.
+        let (_, Said::Touched(Touch::Found(Mute), found)) = next(&inbox) else {
             panic!("MUTE went down meanwhile")
         };
         let came = asked.lock().unwrap().came.expect("it was asked");
