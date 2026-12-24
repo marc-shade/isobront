@@ -246,7 +246,7 @@ from the device and tried on it, with a camera on its lamps and its display.
 | Time of a write | a quarter of the picture 5.0 ms (at most 8.7), all lamps 1.0 ms (at most 3.8) |
 | Reports the kernel keeps for a reader that does not look | 64 (`hidraw`), which is 85 ms of the pads' reports. Later ones are dropped, so a button's release can be lost. The program therefore keeps count of how much time of reports can wait there: the time between two looks adds to it while a report was already waiting, and each pad report that is read takes 1.25 ms off. After a look that came more than 60 ms late, or when more than 60 ms of them wait, it takes nothing as held, tells nothing of the up to 64 reports that were kept (a press among them can have lost its release), and takes the first report after them as what is down. ENTER that is found down in that report is told as old as the loss, so it is no yes; the same holds for the first report after the device was opened. When fewer than 63 reports waited, the kernel had room for all of them, and the last one with the buttons says truly whether ENTER is up |
 | The same, counted on 2026-12-24 with a reader that did not look for a set time | 15 reports waited after 20 ms, 30 after 40 ms, 45 after 60 ms, 61 after 80 ms, and 63 after 100 ms, after 300 ms and after 1 s. So the kernel stores 63 at most. Read without a pause for 2 s, the pads sent 750 reports a second |
-| Asking it for a report (`GET_REPORT`) | 0x01 answers with the six bytes of the buttons and the knob, `01 00 00 00 00 0f`, in 0.09 to 0.40 ms, with no button held. 0x20 answers with 11 bytes that begin with F8, not with the pads. With a button held this was not tried. The program does not ask yet; after lost reports and when the device is opened it could say exactly what is down, and ENTER would count at once |
+| Asking it for a report (`GET_REPORT`) | 0x01 answers with the six bytes of the buttons and the knob, `01 00 00 00 00 0f`, in 0.09 to 0.40 ms, with no button held. 0x20 answers with 11 bytes that begin with F8, not with the pads. With a button held this was tried a day later: see below |
 | VS Studio with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
 
 What the program makes of these: a report 0x01 that is not 6 bytes long or a
@@ -255,12 +255,51 @@ of one says nothing that can be believed. A real one that sends nothing for a
 second is closed too: its pads send all the time. A write that the kernel took
 only a part of is an error. All of it is tried with a model of the device.
 
+## 2026-12-24, the Mikro's buttons, knob and pads
+
+The display asked for one button after another, then for the knob, each pad
+and a pad struck softly, as one plays and hard. Every report was kept.
+
+| Bits of the four bytes, lowest first | Button |
+|---|---|
+| 0 to 7 | SHIFT, ERASE, REC, PLAY, GRID, the low arrow to the right, the low arrow to the left, RESTART |
+| 8 to 10 | none |
+| 11 to 15 | the knob pressed, NOTE REPEAT, GROUP, SAMPLING, BROWSE |
+| 16 to 23 | ENTER, the arrow to the right by NAV, the arrow to the left by NAV, NAV, MAIN, F3, F2, F1 |
+| 24 to 31 | MUTE, SOLO, SELECT, DUPLICATE, VIEW, PAD MODE, PATTERN, SCENE |
+
+| Check | Result |
+|---|---|
+| A button alone | PLAY sent `01 08 00 00 00 0f`, REC `01 04 00 00 00 0f`, SHIFT `01 01 00 00 00 0f`, the knob pressed `01 00 08 00 00 0f`, ENTER `01 00 00 01 00 0f`, F1 `01 00 00 80 00 0f`, MUTE `01 00 00 00 01 0f`. Letting go sent `01 00 00 00 00 0f`. Each of the 29 buttons has a bit of its own |
+| The knob | the lower 4 bits of the last byte count up to the right and down to the left, round and round: `0f`, `00`, `01` to `09`, and back `08` to `00`, `0f`, `0e`. The upper 4 bits stayed 0. That every click gives exactly one count was not counted |
+| The order of the pads | the Mikro numbers them from the upper left, row by row. Its numbers 12 to 15 are pads 1 to 4, the lowest row; 8 to 11 are pads 5 to 8; 4 to 7 are pads 9 to 12; 0 to 3 are pads 13 to 16 |
+| A pad at rest | pressure 0 |
+| Each pad struck once | highest pressures 2186 to 3232 |
+| Pad 6 struck softly, four times | highest pressures 2210, 2074, 1861 and 1807. The first began at 1881. The other three were slow presses: their first seven values stayed between 186 and 300, and the highest came after 182 to 258 values. A pad gives 1500 values a second |
+| Pad 6 struck as one plays, four times | 1834, 1442, 1837 and 1588, each as the fifth or sixth value |
+| Pad 6 struck hard, four times | 2968, 3457, 3270 and 2770, each within the first five values. None reached 4095 |
+| Asking for report 0x01 (`GET_REPORT`) with PLAY held | `01 08 00 00 00 0e`, ten times of ten, in 0.08 to 0.63 ms. The Mikro sent nothing by itself meanwhile. After PLAY was let go: `01 00 00 00 00 0e` |
+| The same with REC held while the device was closed and opened again | the first answer was `01 04 00 00 00 0e`. The Mikro sent nothing by itself after it was opened. The answer holds the knob's place too: after three clicks it was `0f`, `00` and `01`, as the reports that were sent |
+| VS Studio with it and the virtual VS-1680, by hand | pads 2, 3, 4, 3 and 2 chose those tracks. PLAY started the recorder and PLAY again stopped it at 00:00:07.5 |
+| The same, seen with a camera | the display showed `00:00:07.5`, the lamps of pad 2, SELECT and F1 were lit, and PLAY glowed. After Play was sent from a terminal the display counted on (`00:00:09.8` in one picture) and PLAY was lit; after Stop it glowed again |
+
+What the program makes of these: the tables of the buttons and the pads in
+`vs-link/src/mikro.rs` are these, and two tests there read the reports above.
+A strike's loudness comes from its pressure (`vs-engine/src/engine/pads.rs`):
+200 and less is the softest, 3400 and more the loudest. The program does not
+ask for report 0x01 yet. After lost reports and when the device is opened it
+could say exactly what is down, and ENTER would count at once.
+
 ## Gaps / not covered
 
-Of the Mikro: the bits of the buttons, the knob, the order of the pads and their
-pressure, and the look of the pages. That a read which returns at once had a
-report waiting in the kernel, that the pads send 750 reports a second on every
-unit, and how long the kernel lets a write wait. The real VS-1680 was not used with it.
+Of the Mikro: MUTE, SOLO, the knob, arming a track and a recording were not
+tried by hand on the real one, only with a model of it. How many counts one
+click of the knob gives, what the pads beside a struck one show, and how a
+strike sounds for its pressure. The look of the pages other than the first.
+That a read which returns at once had a report waiting in the kernel, that the
+pads send 750 reports a second on every unit, and how long the kernel lets a
+write wait. All of it was measured on one unit. The real VS-1680 was not used
+with it.
 
 Of the MIDImix on the real recorder: the columns 2 to 8 except REC ARM 2, the
 middle knobs, a control that moved something on tracks 9 to 16, and moves

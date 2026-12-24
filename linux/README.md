@@ -280,10 +280,11 @@ Known limits:
   they were until it starts again.
 - A MIDImix whose numbers were changed with Akai's editor does other things
   than its labels say, or nothing.
-- The Maschine Mikro is not usable yet: which bit each of its buttons has, the
-  order of its pads and their pressure are not measured, so this build refuses
-  the real one and says so on the SESSION page. Everything written about it
-  here was tried with a model of it.
+- The Maschine Mikro's buttons, knob and pads were measured on one unit
+  (`HARDWARE.md`). On that unit, with a model of the recorder, the choice of a
+  track with the pads and PLAY were tried by hand, and a camera read the
+  display and the lamps. MUTE, SOLO, the knob, arming and a recording were
+  tried only with a model of the Mikro. It was not used with a real VS-1680.
 - Of the Maschines, only the first Maschine Mikro is known. Its reports were
   measured on one of them, because no description was found. Its drum pads,
   steps, locators and effects are not there yet: BROWSE, SAMPLING, GROUP, NOTE

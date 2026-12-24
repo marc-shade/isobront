@@ -25,9 +25,10 @@ impl Drop for Model {
     }
 }
 
-/// Buttons of a Maschine Mikro, as bits of its first report.
-const ENTER: u32 = 1 << 7;
-const REC: u32 = 1 << 17;
+/// Buttons of a Maschine Mikro, as bits of its first report. The real one
+/// sent these on 2026-12-24.
+const ENTER: u32 = 1 << 16;
+const REC: u32 = 1 << 2;
 
 /// The dots of a Mikro's display, as the parts that it was sent left them.
 type Display = Arc<Mutex<Vec<u8>>>;

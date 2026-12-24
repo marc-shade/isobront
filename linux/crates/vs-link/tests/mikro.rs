@@ -17,14 +17,14 @@ use vs_engine::{Control, Link as Status, MikroMode, Motion, Page, Record, State,
 use vs_link::{Desk, Link, MikroAt, Options, Target, Wire, mikro_picture};
 use vs_proto::{Param, Strip};
 
-/// Bits in its first report.
-const ENTER: u32 = 1 << 7;
-const AHEAD: u32 = 1 << 14;
-const PLAY: u32 = 1 << 16;
-const REC: u32 = 1 << 17;
-const MUTE: u32 = 1 << 27;
-/// Its own number of pad 3.
-const THIRD: u16 = 2;
+/// Bits in its first report, as the real one sent them on 2026-12-24.
+const ENTER: u32 = 1 << 16;
+const AHEAD: u32 = 1 << 5;
+const PLAY: u32 = 1 << 3;
+const REC: u32 = 1 << 2;
+const MUTE: u32 = 1 << 24;
+/// Its own number of pad 3. It counts its rows from the top.
+const THIRD: u16 = 14;
 /// Places of lamps in the report with all of them.
 const PLAY_LAMP: usize = 1 + 10;
 const REC_LAMP: usize = 1 + 9;

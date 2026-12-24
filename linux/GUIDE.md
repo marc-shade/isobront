@@ -269,8 +269,9 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 ## Gaps / not covered
 
-- Section 10 describes the Maschine Mikro as it is built. This build still
-  refuses the real one, because its buttons are not measured yet.
+- Section 10 describes the Maschine Mikro as it is built. On a real one, with
+  a model of the recorder, only the choice of a track with the pads and PLAY
+  were tried by hand.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
 

@@ -52,24 +52,44 @@ const LAMP: [u8; 28] =
 const WARM: [u8; 16] = [23, 22, 21, 20, 27, 26, 25, 24, 47, 46, 45, 44, 51, 50, 49, 48];
 const BLUE: [u8; 8] = [34, 35, 31, 29, 33, 32, 30, 28];
 
-/// The tables below that say NOT MEASURED YET are guesses. With them a press
-/// could do the work of another button, so the real one is refused until they
-/// are measured. A model in a test has these same tables on both sides.
-const MEASURED: bool = false;
-
-/// The bit of each button in the first report. NOT MEASURED YET.
-const BUTTONS: [(u32, Button); Button::COUNT] = {
-    let mut all = [(0, Button::Knob); Button::COUNT];
-    let mut i = 0;
-    while i < all.len() {
-        all[i] = (i as u32, Button::ALL[i]);
-        i += 1;
-    }
-    all
-};
-/// Which pad each of the Mikro's own numbers is. NOT MEASURED YET.
-const PAD: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-/// A pad is struck from this pressure on. NOT MEASURED YET.
+/// The bit of each button in the first report. Marc pressed each of them
+/// once on 2026-12-24, in the order of the lamp that was lit.
+const BUTTONS: [(u32, Button); Button::COUNT] = [
+    (0, Button::Shift),
+    (1, Button::Erase),
+    (2, Button::Rec),
+    (3, Button::Play),
+    (4, Button::Grid),
+    (5, Button::Ahead),
+    (6, Button::Back),
+    (7, Button::Restart),
+    (11, Button::Knob),
+    (12, Button::NoteRepeat),
+    (13, Button::Group),
+    (14, Button::Sampling),
+    (15, Button::Browse),
+    (16, Button::Enter),
+    (17, Button::Next),
+    (18, Button::Previous),
+    (19, Button::Nav),
+    (20, Button::Main),
+    (21, Button::F3),
+    (22, Button::F2),
+    (23, Button::F1),
+    (24, Button::Mute),
+    (25, Button::Solo),
+    (26, Button::Select),
+    (27, Button::Duplicate),
+    (28, Button::View),
+    (29, Button::PadMode),
+    (30, Button::Pattern),
+    (31, Button::Scene),
+];
+/// Which pad each of the Mikro's own numbers is. It counts its rows from the
+/// top, and the pads are numbered from the lower left.
+const PAD: [u8; 16] = [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3];
+/// A pad is struck from this pressure on. One that nobody touches says 0, and
+/// the softest of Marc's strikes began near 200 and rose from there.
 const STRUCK: u16 = 200;
 /// Below this it was let go, if it stays there for so many looks.
 const LET_GO: u16 = 100;
@@ -522,9 +542,6 @@ fn plugged_in(at: &mut MikroAt) -> Option<Result<Opener, String>> {
         }
         MikroAt::Usb => {
             let path = find(Path::new("/sys/class/hidraw"))?;
-            if !MEASURED {
-                return Some(Err("its buttons are not measured yet".into()));
-            }
             Ok(Box::new(move || {
                 let opened = Usb::open(&path).map(|usb| Box::new(usb) as Box<dyn Wire>);
                 opened.map_err(|why| format!("{}: {why}", path.display()))
@@ -801,6 +818,74 @@ mod tests {
             touches(&mut hands, &pressed(&[(3, 1000), (12, 900)])),
             [Touch::Hit { pad: 3, pressure: 1000 }]
         );
+    }
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// What the real one sent on 2026-12-24, when Marc pressed the button
+    /// whose lamp was lit, one after the other, and then turned the knob.
+    #[test]
+    fn the_real_ones_reports_are_read_as_they_were_pressed() {
+        use vs_engine::Button::*;
+        let pressed = [
+            ("01000080000f", F1),
+            ("01000040000f", F2),
+            ("01000020000f", F3),
+            ("01000010000f", Main),
+            ("01000008000f", Nav),
+            ("01000004000f", Previous),
+            ("01000002000f", Next),
+            ("01000001000f", Enter),
+            ("01008000000f", Browse),
+            ("01004000000f", Sampling),
+            ("01002000000f", Group),
+            ("01001000000f", NoteRepeat),
+            ("01800000000f", Restart),
+            ("01400000000f", Back),
+            ("01200000000f", Ahead),
+            ("01100000000f", Grid),
+            ("01080000000f", Play),
+            ("01040000000f", Rec),
+            ("01020000000f", Erase),
+            ("01010000000f", Shift),
+            ("01000000800f", Scene),
+            ("01000000400f", Pattern),
+            ("01000000200f", PadMode),
+            ("01000000100f", View),
+            ("01000000080f", Duplicate),
+            ("01000000040f", Select),
+            ("01000000020f", Solo),
+            ("01000000010f", Mute),
+            ("01000800000f", Knob),
+        ];
+        let mut hands = Hands::default();
+        assert_eq!(touches(&mut hands, &bytes("01000000000f")), [], "nothing is held");
+        for (report, button) in pressed {
+            assert_eq!(touches(&mut hands, &bytes(report)), [Touch::Press(button)], "{report}");
+            assert_eq!(touches(&mut hands, &bytes("01000000000f")), [Touch::Release(button)], "{report}");
+        }
+        // Turned to the right, click by click, and then back.
+        for report in ["010000000000", "010000000001", "010000000002"] {
+            assert_eq!(touches(&mut hands, &bytes(report)), [Touch::Turn(1)], "{report}");
+        }
+        assert_eq!(touches(&mut hands, &bytes("010000000001")), [Touch::Turn(-1)]);
+    }
+
+    /// Which of its own numbers each pad sent when Marc struck the pad whose
+    /// lamp was lit, from pad 1 at the lower left to pad 16.
+    #[test]
+    fn the_real_ones_pads_are_where_they_were_struck() {
+        let sent = [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3];
+        for (pad, index) in (0u8..).zip(sent) {
+            let mut report = vec![PADS];
+            for at in (0..16u16).chain(0..16) {
+                report.extend((at << 12 | if at == index { 2000 } else { 0 }).to_le_bytes());
+            }
+            let told = touches(&mut Hands::default(), &report);
+            assert_eq!(told, [Touch::Hit { pad, pressure: 2000 }], "pad {}", pad + 1);
+        }
     }
 
     #[test]
