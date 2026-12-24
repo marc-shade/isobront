@@ -54,16 +54,27 @@ impl Desk for Fake {
     fn state(&self) -> Arc<State> {
         Arc::new(self.0.lock().unwrap().0.clone())
     }
-    /// As the engine does it. It is no command, so it is not remembered as one.
+    /// As the engine does it. It is no command, so it is not remembered as
+    /// one: but for the yes, which is remembered as the recording that the
+    /// engine starts for it.
     fn control(&self, control: Control) -> Result<(), SendError> {
-        let state = &mut self.0.lock().unwrap().0;
+        let (state, sent, ..) = &mut *self.0.lock().unwrap();
         match control {
-            Control::Ask { on: false } => state.question = None,
-            Control::Ask { on: true } if state.question.is_some() => {}
-            Control::Ask { on: true } => {
+            Control::Ask if state.question.is_some() => {}
+            Control::Ask => {
                 state.question = Some(Question { number: next_number(), pass: None, answered: false });
             }
-            Control::Select { strip } => state.selected = strip,
+            Control::Start { question, tracks } => {
+                if state.question.take_if(|open| open.number == question).is_none() {
+                    return Err(Refusal::NotAsked.into());
+                }
+                sent.push(Command::Record { tracks });
+            }
+            Control::Close { question } => _ = state.question.take_if(|open| open.number == question),
+            Control::Select { strip } => {
+                state.selected = strip;
+                state.chosen += 1;
+            }
             Control::Mikro { on } => state.mikro.on = on,
         }
         Ok(())
@@ -189,12 +200,21 @@ fn window_in(test: &str, fake: &Fake, width: f32, scale: f32) -> Harness<'static
 }
 
 fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'static, Console> {
+    window_at(test, fake.clone(), size, scale)
+}
+
+/// The window at any desk.
+fn window_at(
+    test: &str,
+    desk: impl Desk + 'static,
+    size: egui::Vec2,
+    scale: f32,
+) -> Harness<'static, Console> {
     let files = RouteFiles::at(folder(test));
     let songs = SongFiles::at(folder(test).join("songs"));
     let mixes = MixFiles::at(folder(test).join("mixes"));
     let pad = Pad::at(folder(test).join("pad"), Axes::default());
     let map = JoyFile::at(folder(test).join("joymap.cfg"));
-    let desk = fake.clone();
     let mut harness = Harness::builder()
         .with_size(size)
         .with_pixels_per_point(scale)
@@ -446,7 +466,9 @@ fn the_chosen_strip_is_the_same_everywhere() {
     w.key_press(Key::ArrowRight);
     w.run();
     assert_eq!(fake.state().selected, Strip::Track(1));
-    fake.change(|s| s.selected = Strip::Track(8));
+    // The Mikro chooses one. The engine counts every choice.
+    let elsewhere = |strip| fake.change(|s| (s.selected, s.chosen) = (strip, s.chosen + 1));
+    elsewhere(Strip::Track(8));
     w.run();
     assert!(panel(&w, "Track 9"));
     w.key_press(Key::ArrowRight);
@@ -456,6 +478,176 @@ fn the_chosen_strip_is_the_same_everywhere() {
     w.get_by_label("Solo Track 5").click();
     w.run();
     assert_eq!(fake.state().selected, Strip::Track(4));
+
+    // The window chooses track 6, and before it looks again the Mikro goes
+    // back to track 5, which the window saw last.
+    let key = Key::ArrowRight;
+    w.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    w.step();
+    assert_eq!(fake.state().selected, Strip::Track(5));
+    elsewhere(Strip::Track(4));
+    w.event(Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    w.run();
+    assert!(panel(&w, "Track 5"), "the last choice is everybody's");
+    assert_eq!(fake.state().selected, Strip::Track(4));
+}
+
+/// A recorder that nothing is connected to: it takes no choice of a strip.
+struct Alone(Fake);
+
+impl Desk for Alone {
+    fn state(&self) -> Arc<State> {
+        self.0.state()
+    }
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        self.0.send(command)
+    }
+}
+
+#[test]
+fn without_a_link_the_chosen_strip_is_the_windows_own() {
+    let fake = Fake::online();
+    let mut w = window_at("alone", Alone(fake.clone()), vec2(1600.0, 900.0), 1.0);
+    w.key_press(Key::ArrowRight);
+    w.run();
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert!(shown(&w, "Track 3 low gain"), "it stays where the keys put it");
+    assert_eq!(fake.state().selected, Strip::Track(0), "and nobody else heard of it");
+}
+
+/// A second program whose owner went away: its choice reaches nobody.
+struct Left(Fake);
+
+impl Desk for Left {
+    fn state(&self) -> Arc<State> {
+        self.0.state()
+    }
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        self.0.send(command)
+    }
+    fn control(&self, _control: Control) -> Result<(), SendError> {
+        Err(SendError::Disconnected("it was closed".into()))
+    }
+}
+
+#[test]
+fn a_choice_that_nobody_took_goes_back_to_the_one_that_all_have() {
+    let fake = Fake::online();
+    let mut w = window_at("left", Left(fake.clone()), vec2(1600.0, 900.0), 1.0);
+    assert!(shown(&w, "Track 1 low gain"));
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert!(shown(&w, "Track 1 low gain") && !shown(&w, "Track 2 low gain"), "it shows what the others show");
+    assert_eq!(fake.state().selected, Strip::Track(0));
+}
+
+/// The yes of a window is for the question that the window showed, and for
+/// the tracks that it named.
+#[test]
+fn a_yes_is_for_what_was_asked_when_the_button_went_down() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    // As a mouse does it: it stays where it is from the press to the release,
+    // and frames are drawn between the two.
+    let start = |w: &Harness<'_, Console>| w.get_by_label("Start recording").rect();
+    let mouse = |w: &mut Harness<'_, Console>, pos, pressed| {
+        w.event(Event::PointerMoved(pos));
+        w.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        w.step();
+    };
+    w.key_press(Key::R);
+    w.run();
+    let pos = start(&w).center();
+    mouse(&mut w, pos, true);
+    mouse(&mut w, pos, false);
+    w.run();
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b100 }]);
+    assert_eq!(fake.state().question, None);
+
+    // Track 5 is armed at the recorder while the button is down.
+    w.key_press(Key::R);
+    w.run();
+    let pos = start(&w).center();
+    mouse(&mut w, pos, true);
+    fake.change(|s| s.strips[4][Param::Status] = Value::Reported(2));
+    w.step();
+    assert!(shown(&w, "Record on tracks 3 and 5?"));
+    assert!(start(&w).contains(pos), "the button for both tracks is under the mouse");
+    mouse(&mut w, pos, false);
+    w.run();
+    assert_eq!(fake.take(), [], "the press was a yes to track 3 alone");
+    assert!(shown(&w, "Start recording") && fake.state().question.is_some(), "it can be said again");
+
+    // The question is closed elsewhere and asked again while the button is down.
+    let pos = start(&w).center();
+    mouse(&mut w, pos, true);
+    let again = Question { number: next_number(), pass: None, answered: false };
+    fake.change(|s| s.question = Some(again.clone()));
+    w.run_steps(3);
+    assert!(start(&w).contains(pos), "the button of the new question is under the mouse");
+    mouse(&mut w, pos, false);
+    w.run();
+    assert_eq!(fake.take(), [], "the press was a yes to the question before");
+    assert_eq!(fake.state().question, Some(again));
+
+    // A click that was on its way when the question changed.
+    w.get_by_label("Start recording").click();
+    let third = Question { number: next_number(), pass: None, answered: false };
+    fake.change(|s| s.question = Some(third.clone()));
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert_eq!(fake.state().question, Some(third));
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b10100 }]);
+}
+
+/// What a window says to a question is on its way for a moment. The state
+/// that it sees meanwhile still has the question.
+#[test]
+fn a_question_is_answered_once() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    for answer in ["Start recording", "Cancel"] {
+        w.key_press(Key::R);
+        w.run();
+        let asked = fake.state().question.clone().expect("the key asks");
+        w.get_by_label(answer).click();
+        w.run();
+        let started = if answer == "Cancel" { vec![] } else { vec![Command::Record { tracks: 0b100 }] };
+        assert_eq!(fake.take(), started);
+        // The state of a moment ago.
+        fake.change(|s| s.question = Some(asked.clone()));
+        w.run();
+        assert!(!shown(&w, "Record on track 3?"), "{answer}: it is not asked again");
+        assert_eq!(fake.take(), [], "{answer}");
+        assert_eq!(fake.state().question, Some(asked), "{answer}: and nothing more is said to it");
+        fake.change(|s| s.question = None);
+        w.run();
+    }
+    w.key_press(Key::R);
+    w.run();
+    assert!(shown(&w, "Record on track 3?"), "the next one is asked");
 }
 
 #[test]

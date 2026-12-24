@@ -523,6 +523,11 @@ pub struct State {
     /// moves.
     #[serde(default)]
     pub selected: Strip,
+    /// Counts how often a strip was chosen, by anyone. A window that sees
+    /// another number than the last time takes the strip from here, also
+    /// when it is the one that it saw before.
+    #[serde(default)]
+    pub chosen: u64,
     /// The question before a recording, while it is open.
     #[serde(default)]
     pub question: Option<Question>,

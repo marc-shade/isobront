@@ -13,8 +13,8 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use vs_engine::{Control, Link as Status, MikroMode, Motion, Record, State, Value};
-use vs_link::{Desk, Link, MikroAt, Options, Target, Wire};
+use vs_engine::{Control, Link as Status, MikroMode, Motion, Page, Record, State, Value};
+use vs_link::{Desk, Link, MikroAt, Options, Target, Wire, mikro_picture};
 use vs_proto::{Param, Strip};
 
 /// Bits in its first report.
@@ -31,11 +31,21 @@ const REC_LAMP: usize = 1 + 9;
 const THIRD_LAMP: usize = 1 + 21;
 const BRIGHT: u8 = 31;
 
-#[derive(Default)]
+/// Its display has 64 rows of 128 dots, eight rows to a byte.
+const DOTS: usize = 128 * 8;
+
 struct Shown {
     lamps: Vec<u8>,
+    /// The dots of its display, as the parts that it was sent left them.
+    dots: Vec<u8>,
     pictures: usize,
     light: bool,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self { lamps: Vec::new(), dots: vec![0; DOTS], pictures: 0, light: false }
+    }
 }
 
 struct Model {
@@ -56,9 +66,14 @@ impl Wire for Model {
     }
     fn write(&mut self, report: &[u8]) -> io::Result<()> {
         let mut shown = self.shown.lock().unwrap();
-        match report[0] {
-            0x80 => shown.lamps = report.into(),
-            _ => shown.pictures += 1,
+        match report {
+            [0x80, lamps @ ..] if lamps.len() == 60 => shown.lamps = report.into(),
+            // Where the part begins and how big it is, then its dots.
+            [0xE0, 0, 0, row, 0, 128, 0, rows, 0, dots @ ..] if dots.len() == usize::from(*rows) * 128 => {
+                shown.dots[usize::from(*row) * 128..][..dots.len()].copy_from_slice(dots);
+                shown.pictures += 1;
+            }
+            _ => panic!("the Mikro has no such report: {report:02X?}"),
         }
         Ok(())
     }
@@ -114,6 +129,11 @@ impl Hands {
 
     fn lamp(&self, at: usize) -> u8 {
         self.shown.lock().unwrap().lamps[at]
+    }
+
+    /// Its display has exactly the dots of this page.
+    fn shows(&self, page: &Page) -> bool {
+        self.shown.lock().unwrap().dots == mikro_picture(page)
     }
 }
 
@@ -204,6 +224,8 @@ fn a_press_reaches_the_recorder_and_its_answer_lights_the_lamp() {
     hands.tap(PLAY);
     until(&link, "stop", |s| s.motion == Motion::Stopped && s.motion_reported);
     soon("PLAY dark again", || hands.lamp(PLAY_LAMP) != BRIGHT);
+    soon("the page of a recorder at rest", || hands.shows(&link.state().page()));
+    assert!(!hands.shows(&Page::Text { lines: Vec::new(), foot: None }), "something is on it");
 
     // A pad in MUTE. It is lit while its track sounds.
     hands.tap(MUTE);
@@ -230,11 +252,19 @@ fn it_records_after_its_display_asked_and_enter_was_pressed() {
     sleep(Duration::from_millis(100));
     assert!(link.state().question.is_none(), "it was held to arm a track");
 
+    let before = link.state().page();
+    soon("the page before the question", || hands.shows(&before));
     hands.tap(REC);
     until(&link, "question", |s| s.question.is_some() && s.tracks_checked);
-    assert!(link.state().page().text().starts_with("Record on track 3?"));
-    // The display has to name the track for a moment.
+    let asked = link.state().page();
+    assert!(asked.text().starts_with("Record on track 3?"), "{}", asked.text());
+    assert!(asked.text().ends_with("[ENTER starts it]"), "{}", asked.text());
+    assert_ne!(mikro_picture(&asked), mikro_picture(&before));
+    // The display has to name the track for a moment, with every dot of
+    // that page.
+    soon("the question on the display", || hands.shows(&asked));
     sleep(Duration::from_millis(600));
+    assert!(hands.shows(&asked) && link.state().page() == asked);
     assert_eq!(link.state().record, Record::Off);
     hands.tap(ENTER);
     // The recorder says that it runs. That it writes can only be seen on it.
@@ -268,6 +298,7 @@ fn it_can_be_pulled_out_in_the_middle_of_a_press_and_comes_back() {
     drop(link);
     let shown = hands.shown.lock().unwrap();
     assert!(!shown.light && shown.lamps[1..].iter().all(|lamp| *lamp == 0));
+    assert!(shown.dots.iter().all(|dots| *dots == 0), "and its display is empty");
     drop(shown);
     let link = bench.online();
     until(&link, "a recorder at rest", |s| s.motion == Motion::Stopped && s.motion_reported);

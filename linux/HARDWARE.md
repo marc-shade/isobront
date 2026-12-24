@@ -244,7 +244,14 @@ from the device and tried on it, with a camera on its lamps and its display.
 |---|---|
 | All 52 lamps of buttons and pads | each one lit alone. All pads have a warm light, pads 9 to 16 a blue one too |
 | Time of a write | a quarter of the picture 5.0 ms (at most 8.7), all lamps 1.0 ms (at most 3.8) |
+| Reports the kernel keeps for a reader that does not look | 64 (`hidraw`), which is 85 ms of the pads' reports. Later ones are dropped, so a button's release can be lost. The program therefore takes nothing as held after 60 ms without a look, and once more after the 64 reports that were kept: a press among them can have lost its release |
 | VS Studio with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
+
+What the program makes of these: a report 0x01 that is not 6 bytes long or a
+report 0x20 that is not 65 is an error and closes the device, because a part
+of one says nothing that can be believed. A real one that sends nothing for a
+second is closed too: its pads send all the time. A write that the kernel took
+only a part of is an error. All of it is tried with a model of the device.
 
 ## Gaps / not covered
 

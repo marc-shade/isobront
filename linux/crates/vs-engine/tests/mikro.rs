@@ -4,8 +4,8 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{
-    Button, Command, Control, Link, MikroMode, Motion, Page, Pass, Record, SongCommand, State, Touch, Turns,
-    Value, ends,
+    Button, Command, Control, Link, MikroMode, Motion, Note, Page, Pass, PrintPlan, PrintTarget, Record,
+    Refusal, SongCommand, State, Touch, Turns, Value, ends,
 };
 use vs_proto::*;
 
@@ -92,6 +92,33 @@ fn change(b: &mut Bench, strip: Strip, param: Param, value: u8) {
 
 fn page(b: &Bench) -> String {
     b.engine.state().page().text()
+}
+
+/// The pass that the Tracker's window has ready: to track 1, on this V-Track.
+fn target(take: u8) -> PrintTarget {
+    let plan = PrintPlan::Mono { track: 0 };
+    PrintTarget {
+        plan,
+        destinations: 1,
+        digital: false,
+        rate: 44100,
+        takes: [take, 0],
+        epoch: 1,
+        revision: 0,
+    }
+}
+
+fn cued(words: &str, take: u8) -> Pass {
+    Pass::Cued(words.into(), target(take))
+}
+
+/// The number of the question that is open.
+fn question(b: &Bench) -> u64 {
+    b.engine.state().question.as_ref().expect("a question is open").number
+}
+
+fn lamp(b: &Bench, button: Button) -> u8 {
+    b.engine.mikro_lamps().buttons[Button::ALL.iter().position(|b| *b == button).unwrap()]
 }
 
 fn message(b: &Bench) -> &str {
@@ -340,17 +367,18 @@ fn while_it_records_only_what_cannot_spoil_the_take_works() {
         assert_eq!(told(&mut b), [""; 0], "{button:?}");
         assert!(message(&b).starts_with("The recorder is recording."), "{button:?}");
     }
-    for mode in [Button::Mute, Button::Solo] {
-        tap(&mut b, mode);
-        strike(&mut b, 5);
-        assert!(message(&b).starts_with("The recorder is recording."));
+    // The pads go on to choose a track, and the knob to turn what it turned.
+    for button in [Button::Mute, Button::Solo, Button::F2, Button::F3] {
+        tap(&mut b, button);
+        assert!(message(&b).starts_with("The recorder is recording."), "{button:?}");
+        let mikro = &b.engine.state().mikro;
+        assert_eq!((mikro.mode, mikro.turns), (MikroMode::Select, Turns::Level), "{button:?}");
     }
     b.engine.control(Control::Select { strip: Strip::Input(0) }, b.now).unwrap();
     turn(&mut b, 1);
     assert!(message(&b).starts_with("The recorder is recording."), "an input goes to the take");
     assert_eq!(b.registers, before);
 
-    tap(&mut b, Button::Select);
     strike(&mut b, 5);
     assert_eq!(b.engine.state().selected, track(5));
     turn(&mut b, -3);
@@ -481,8 +509,8 @@ fn nothing_but_the_yes_records() {
     b.arm(0b101);
     b.sent.clear();
     for control in [
-        Control::Ask { on: true },
-        Control::Ask { on: false },
+        Control::Ask,
+        Control::Close { question: 1 },
         Control::Select { strip: track(3) },
         Control::Mikro { on: false },
         Control::Mikro { on: true },
@@ -490,7 +518,349 @@ fn nothing_but_the_yes_records() {
         b.engine.control(control, b.now).unwrap();
         b.run(1000);
     }
+    // A yes from a window is one to the question that is open, and none is.
+    let start = Control::Start { question: 1, tracks: 0b101 };
+    assert_eq!(b.engine.control(start, b.now), Err(Refusal::NotAsked));
+    b.run(1000);
     assert_eq!(told(&mut b), [""; 0]);
+}
+
+/// The recorder says nothing when a track is armed at its panel. So a yes
+/// counts only after it was asked once more which tracks are armed.
+#[test]
+fn a_yes_asks_the_recorder_once_more_which_tracks_are_armed() {
+    let mut b = bench();
+    b.arm(0b1);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    assert!(page(&b).starts_with("Record on track 1?"), "{}", page(&b));
+    // Track 2 is armed there now, and nothing was read since.
+    change(&mut b, track(2), Param::Status, 2);
+    b.sent.clear();
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    assert_eq!(lamp(&b, Button::Enter), 0, "it was taken, and a second one does nothing");
+    wait(&mut b, 100);
+    assert_eq!(told(&mut b), [""; 0], "the display named track 1 alone");
+    assert!(page(&b).starts_with("Record on tracks 1\nand 2?"), "{}", page(&b));
+    wait(&mut b, 400);
+    tap(&mut b, Button::Enter);
+    assert_eq!(told(&mut b), ["record"]);
+
+    // A recorder that does not say it in time.
+    let mut b = bench();
+    b.arm(0b1);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    b.answering = false;
+    b.sent.clear();
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    wait(&mut b, 1400);
+    assert_eq!(message(&b), "");
+    wait(&mut b, 200);
+    assert!(message(&b).starts_with("The recorder did not say in time"), "{}", message(&b));
+    assert_eq!(told(&mut b), [""; 0]);
+}
+
+/// A page that was on its way while the tracks changed, and changed back,
+/// says nothing about what is on the display now.
+#[test]
+fn a_page_that_comes_late_takes_the_yes_away() {
+    let mut b = bench();
+    b.arm(0b11);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    // Track 2 is disarmed, and the display starts to draw that.
+    change(&mut b, track(2), Param::Status, 1);
+    while b.engine.state().armed() != 0b1 {
+        b.run(1);
+    }
+    let late = b.engine.state().page();
+    // It is armed again before the display is done.
+    change(&mut b, track(2), Param::Status, 2);
+    while b.engine.state().armed() != 0b11 {
+        b.run(1);
+    }
+    b.engine.mikro_drawn(&late, b.now);
+    assert_eq!(lamp(&b, Button::Enter), 0, "track 1 alone is on the display");
+    b.sent.clear();
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(100);
+    assert_eq!(told(&mut b), [""; 0]);
+    assert!(b.engine.state().question.is_some());
+    wait(&mut b, 400);
+    tap(&mut b, Button::Enter);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// Makes the recorder ready for a mono pass to track 1, and reads that pass
+/// as the Tracker's window does.
+fn ready(b: &mut Bench) -> PrintTarget {
+    let note = Note { start: 0, length: 12, channel: 0, key: 60, velocity: 100 };
+    let add = SongCommand::Notes { remove: vec![], add: vec![note] };
+    for song in [add, SongCommand::Moves { on: false }, SongCommand::Capture { on: false }] {
+        b.engine.command(Command::Song(song), b.now).unwrap();
+    }
+    b.engine.command(Command::ReadSetup, b.now).unwrap();
+    let route = Command::Set { strip: Strip::Input(0), param: Param::Route(0), value: 1 };
+    b.engine.command(route, b.now).unwrap();
+    b.run(1000);
+    b.arm(0b1);
+    let state = b.engine.state();
+    let rate = state.position.expect("the position is read").sample_rate;
+    PrintTarget::read(state, PrintPlan::Mono { track: 0 }, false, rate).unwrap()
+}
+
+/// ENTER said yes to a pass. Its window starts it, once and soon.
+#[test]
+fn the_window_starts_what_enter_said_yes_to_and_nothing_else() {
+    let mut b = bench();
+    let target = ready(&mut b);
+    b.engine.pass(&Pass::Cued("Mono mix to T1".into(), target));
+    let yes = |b: &mut Bench| {
+        wait(b, 3000);
+        tap(b, Button::Rec);
+        wait(b, 500);
+        b.sent.clear();
+        b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+        b.run(50);
+        assert!(b.engine.state().question.as_ref().is_some_and(|q| q.answered));
+        question(b)
+    };
+    // The window has no frame for more than a second.
+    let number = yes(&mut b);
+    let late = b.now + Duration::from_millis(1000);
+    assert_eq!(b.engine.record_pass(target, number, late), Err(Refusal::NotAsked));
+    // A no on the Mikro after the yes.
+    let number = yes(&mut b);
+    tap(&mut b, Button::Main);
+    assert_eq!(b.engine.record_pass(target, number, b.now), Err(Refusal::NotAsked));
+    // A yes to the question before.
+    let before = yes(&mut b);
+    tap(&mut b, Button::Main);
+    let number = yes(&mut b);
+    assert_eq!(b.engine.record_pass(target, before, b.now), Err(Refusal::NotAsked));
+    assert_eq!(told(&mut b), [""; 0]);
+    b.engine.record_pass(target, number, b.now).unwrap();
+    b.run(50);
+    assert_eq!(told(&mut b), ["record"]);
+    assert_eq!(b.engine.record_pass(target, number, b.now), Err(Refusal::PrintChanged), "once");
+}
+
+/// Steps that wait for the recorder's answer are for the strip and the
+/// setting that were chosen when the knob was turned.
+#[test]
+fn steps_that_wait_move_nothing_else() {
+    let mut b = bench();
+    b.run(2000); // What was read is too old by now.
+    b.engine.mikro_touched(Touch::Turn(3), b.now);
+    b.engine.control(Control::Select { strip: Strip::Input(0) }, b.now).unwrap();
+    b.run(500);
+    let level = |b: &Bench, strip| register(b, strip, Param::Level);
+    assert_eq!((level(&b, track(1)), level(&b, Strip::Input(0))), (100, 100));
+    // A step for the strip that is chosen now, before the answer came, is
+    // not lost with them and not added to them.
+    let mut b = bench();
+    b.run(2000);
+    b.delay = Duration::from_millis(100);
+    b.engine.mikro_touched(Touch::Turn(3), b.now);
+    b.engine.control(Control::Select { strip: Strip::Input(0) }, b.now).unwrap();
+    b.run(50);
+    b.engine.mikro_touched(Touch::Turn(1), b.now);
+    b.run(600);
+    assert_eq!((level(&b, track(1)), level(&b, Strip::Input(0))), (100, 101));
+
+    // The knob's other setting. The step after it asks for its own value.
+    let mut b = bench();
+    b.run(2000);
+    b.engine.mikro_touched(Touch::Turn(3), b.now);
+    b.engine.mikro_touched(Touch::Press(Button::F2), b.now);
+    b.run(100);
+    b.engine.mikro_touched(Touch::Turn(1), b.now);
+    b.run(500);
+    assert_eq!((level(&b, track(1)), register(&b, track(1), Param::Pan)), (100, 65));
+}
+
+/// The value that they waited for is asked for no more while it records.
+#[test]
+fn steps_that_wait_are_dropped_when_the_recording_begins() {
+    let mut b = bench();
+    b.arm(0b100);
+    b.run(2000);
+    change(&mut b, track(1), Param::Level, 40);
+    b.answering = false;
+    b.engine.mikro_touched(Touch::Turn(5), b.now);
+    b.run(20);
+    b.engine.command(Command::Record { tracks: 0b100 }, b.now).unwrap();
+    // PLAY at the recorder: anything that it says lets the knob go on.
+    b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 3, 0xF7], b.now);
+    b.answering = true;
+    b.speed = PLAYS;
+    b.run(1500);
+    assert!(b.engine.state().record.is_on());
+    assert_eq!(register(&b, track(1), Param::Level), 40, "nobody read the value that they were for");
+}
+
+#[test]
+fn a_mode_from_before_the_take_changes_nothing_during_it() {
+    let mut b = bench();
+    tap(&mut b, Button::Mute);
+    tap(&mut b, Button::F2);
+    records(&mut b);
+    let before = b.registers.clone();
+    strike(&mut b, 5);
+    assert!(message(&b).starts_with("The recorder is recording."));
+    assert_eq!(b.registers, before);
+    // What is on still shows. The others do nothing now and are dark.
+    let lamps = |b: &Bench, buttons: [Button; 3]| buttons.map(|button| lamp(b, button));
+    assert_eq!(lamps(&b, [Button::Mute, Button::Solo, Button::Select]), [31, 0, 3]);
+    assert_eq!(lamps(&b, [Button::F1, Button::F2, Button::F3]), [0, 31, 0]);
+    tap(&mut b, Button::Select);
+    strike(&mut b, 5);
+    assert_eq!(b.engine.state().selected, track(5));
+    assert_eq!(lamps(&b, [Button::Mute, Button::Solo, Button::Select]), [0, 0, 31]);
+}
+
+/// Storing a locator moves nothing, so the recorder still winds for the
+/// button that is held.
+#[test]
+fn a_locator_that_is_stored_meanwhile_does_not_keep_it_winding() {
+    let mut b = bench();
+    touch(&mut b, Touch::Press(Button::Ahead));
+    b.engine.command(Command::Transport { action: Mmc::Store(2), confirmed: true }, b.now).unwrap();
+    b.run(50);
+    told(&mut b);
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), ["stop"]);
+}
+
+/// Nobody remembers after these that a wind button is held, so letting go
+/// of it would stop nothing.
+#[test]
+fn it_is_told_to_stop_winding_before_what_is_held_is_forgotten() {
+    let mut b = bench();
+    touch(&mut b, Touch::Press(Button::Ahead));
+    told(&mut b);
+    b.answering = false;
+    for _ in 0..200 {
+        if b.engine.state().link != Link::Silent {
+            b.run(100);
+        }
+    }
+    assert_eq!(b.engine.state().link, Link::Silent);
+    assert_eq!(told(&mut b), ["stop"], "it may still hear");
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), [""; 0], "once");
+
+    let mut b = bench();
+    touch(&mut b, Touch::Press(Button::Back));
+    told(&mut b);
+    b.engine.command(Command::Identify, b.now).unwrap();
+    b.run(50);
+    assert_eq!(told(&mut b), ["stop"]);
+    b.run(2000);
+    touch(&mut b, Touch::Release(Button::Back));
+    assert_eq!(told(&mut b), [""; 0], "once");
+}
+
+/// Touches can wait in a queue. They come all at once then, and were slow.
+#[test]
+fn how_quickly_the_knob_turned_is_told_from_when_it_was_touched() {
+    let mut b = bench();
+    tap(&mut b, Button::F3);
+    b.run(300);
+    for step in 0..5 {
+        let at = b.now - Duration::from_millis(300 - 60 * step);
+        b.engine.mikro_touched_at(Touch::Turn(1), at, b.now);
+    }
+    b.run(600);
+    assert_eq!(register(&b, track(1), FX1), 5);
+}
+
+/// The release of a button can be among reports that were lost. Then the
+/// button would be held for ever.
+#[test]
+fn after_lost_reports_nothing_counts_as_held() {
+    let mut b = bench();
+    plays(&mut b);
+    touch(&mut b, Touch::Press(Button::Ahead));
+    assert_eq!(told(&mut b), ["forward"]);
+    b.engine.mikro_let_go(b.now);
+    b.run(50);
+    assert_eq!(told(&mut b), ["play"], "it goes on as before it wound");
+    touch(&mut b, Touch::Release(Button::Ahead));
+    assert_eq!(told(&mut b), [""; 0], "once");
+
+    // REC was held to arm tracks, and SHIFT for small steps.
+    let mut b = bench();
+    b.arm(0b100);
+    touch(&mut b, Touch::Press(Button::Rec));
+    touch(&mut b, Touch::Press(Button::Shift));
+    let mikro = &b.engine.state().mikro;
+    assert!(mikro.arming && mikro.shift);
+    b.engine.mikro_let_go(b.now);
+    let mikro = &b.engine.state().mikro;
+    assert!(!mikro.arming && !mikro.shift);
+    strike(&mut b, 5);
+    assert_eq!(register(&b, track(5), Param::Status), 1, "the pad arms nothing any more");
+    assert_eq!(b.engine.state().selected, track(5), "it chooses, as without REC");
+    touch(&mut b, Touch::Release(Button::Rec));
+    wait(&mut b, 500);
+    assert_eq!(b.engine.state().question, None, "and that release asks nothing");
+    assert!(b.engine.state().mikro.open, "it is still there");
+}
+
+/// A window shows the strip that was chosen last, by anyone. It tells a new
+/// choice by this number, also when the strip is the one that it saw before.
+#[test]
+fn every_choice_of_a_strip_counts() {
+    let mut b = bench();
+    let chosen = |b: &Bench| (b.engine.state().selected, b.engine.state().chosen);
+    let before = b.engine.state().chosen;
+    b.engine.control(Control::Select { strip: track(4) }, b.now).unwrap();
+    assert_eq!(chosen(&b), (track(4), before + 1));
+    tap(&mut b, Button::Next);
+    assert_eq!(chosen(&b), (track(5), before + 2));
+    tap(&mut b, Button::Previous);
+    assert_eq!(chosen(&b), (track(4), before + 3), "back where it was is a choice too");
+    strike(&mut b, 9);
+    assert_eq!(chosen(&b), (track(9), before + 4));
+    b.engine.control(Control::Select { strip: track(9) }, b.now).unwrap();
+    assert_eq!(chosen(&b), (track(9), before + 5), "and so is the same one again");
+    // One that there is not is no choice.
+    assert_eq!(
+        b.engine.control(Control::Select { strip: Strip::Input(40) }, b.now),
+        Err(Refusal::OutOfRange)
+    );
+    assert_eq!(chosen(&b), (track(9), before + 5));
+    // A cable that was pulled out starts the count nowhere new.
+    b.engine.lost("The cable is out.");
+    assert_eq!(chosen(&b), (track(9), before + 5));
+}
+
+/// While the display changes, nobody can say what is on it.
+#[test]
+fn a_display_that_begins_to_change_names_nothing() {
+    let mut b = bench();
+    b.arm(0b1);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    b.engine.mikro_draws(b.now);
+    assert_eq!(lamp(&b, Button::Enter), 0);
+    b.sent.clear();
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(200);
+    assert_eq!(told(&mut b), [""; 0]);
+    assert!(b.engine.state().question.is_some());
+    // The same page is there again, and is given the time to be read again.
+    draw(&mut b);
+    b.run(250);
+    assert_eq!(lamp(&b, Button::Enter), 0);
+    b.run(100);
+    assert_eq!(lamp(&b, Button::Enter), 31);
+    tap(&mut b, Button::Enter);
+    assert_eq!(told(&mut b), ["record"]);
 }
 
 #[test]
@@ -503,14 +873,18 @@ fn a_tracker_pass_is_started_by_its_window_alone() {
     assert_eq!(b.engine.state().question, None);
     assert_eq!(message(&b), "Cue the intended transfer first.");
 
-    b.engine.pass(&Pass::Cued("Mono mix to T1".into()));
+    b.engine.pass(&cued("Mono mix to T1", 0));
     tap(&mut b, Button::Rec);
     wait(&mut b, 500);
     assert!(page(&b).starts_with("Record on track 1?\nMono mix to T1"), "{}", page(&b));
     tap(&mut b, Button::Enter);
     assert!(b.engine.state().question.as_ref().unwrap().answered);
     assert_eq!(told(&mut b), [""; 0], "the window starts it with its audio");
-    wait(&mut b, 1100);
+    // A second ENTER gives it no more time.
+    wait(&mut b, 500);
+    assert_eq!(lamp(&b, Button::Enter), 0);
+    tap(&mut b, Button::Enter);
+    wait(&mut b, 500);
     assert_eq!(b.engine.state().question, None);
     assert!(message(&b).starts_with("The window did not start the Tracker pass."));
 
@@ -518,16 +892,37 @@ fn a_tracker_pass_is_started_by_its_window_alone() {
     tap(&mut b, Button::Rec);
     wait(&mut b, 500);
     tap(&mut b, Button::Enter);
-    b.engine.control(Control::Ask { on: false }, b.now).unwrap();
+    let number = question(&b);
+    b.engine.control(Control::Close { question: number }, b.now).unwrap();
     assert!(message(&b).starts_with("The Tracker pass did not start."));
 
     // Another pass than the one on the display.
     wait(&mut b, 3000);
     tap(&mut b, Button::Rec);
     wait(&mut b, 500);
-    b.engine.pass(&Pass::Cued("Stereo mix to T1 + T2".into()));
+    b.engine.pass(&cued("Stereo mix to T1 + T2", 0));
     tap(&mut b, Button::Enter);
     assert_eq!(b.engine.state().question, None);
+    assert!(message(&b).starts_with("The Tracker pass changed."));
+
+    // The same words, and another V-Track behind them.
+    wait(&mut b, 3000);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    b.engine.pass(&cued("Stereo mix to T1 + T2", 1));
+    tap(&mut b, Button::Enter);
+    assert_eq!(b.engine.state().question, None);
+    assert!(message(&b).starts_with("The Tracker pass changed."));
+
+    // It becomes another one after the yes, before its window started it.
+    wait(&mut b, 3000);
+    tap(&mut b, Button::Rec);
+    wait(&mut b, 500);
+    b.engine.mikro_touched(Touch::Press(Button::Enter), b.now);
+    b.run(50);
+    assert!(b.engine.state().question.as_ref().unwrap().answered);
+    b.engine.pass(&cued("Stereo mix to T1 + T2", 0));
+    assert_eq!(b.engine.state().question, None, "the yes was to the pass as it was");
     assert!(message(&b).starts_with("The Tracker pass changed."));
 
     // It is released while the question is open: that was about something else.
@@ -577,11 +972,19 @@ fn it_is_left_alone_when_it_is_switched_off() {
     assert!(b.engine.state().mikro.on);
     assert!(b.engine.control(Control::Select { strip: Strip::Track(16) }, b.now).is_err());
 
-    // A question of the window stays.
+    // One that is pulled out takes the window's question with it too: its
+    // display showed it.
     b.engine.mikro_open(true, b.now);
-    b.engine.control(Control::Ask { on: true }, b.now).unwrap();
+    b.engine.control(Control::Ask, b.now).unwrap();
     b.engine.mikro_open(false, b.now);
-    assert!(b.engine.state().question.is_some());
+    assert_eq!(b.engine.state().question, None);
+    // Without one the question is the window's alone, and one that is
+    // plugged in then shows it.
+    b.engine.control(Control::Ask, b.now).unwrap();
+    b.engine.mikro_open(false, b.now);
+    assert!(b.engine.state().question.is_some(), "none was there to go away");
+    b.engine.mikro_open(true, b.now);
+    assert!(b.engine.state().question.is_some(), "plugging one in takes nothing away");
 }
 
 #[test]
@@ -589,9 +992,6 @@ fn the_lamps_show_what_a_press_would_find() {
     let mut b = bench();
     b.arm(0b100);
     let warm = |b: &Bench| b.engine.mikro_lamps().warm;
-    let lamp = |b: &Bench, button| {
-        b.engine.mikro_lamps().buttons[Button::ALL.iter().position(|b| *b == button).unwrap()]
-    };
     strike(&mut b, 2);
     // An armed track blinks, half a second each.
     let mut seen = [0; 2];
@@ -607,6 +1007,8 @@ fn the_lamps_show_what_a_press_would_find() {
     assert_eq!(warm(&b)[..4], [3, 3, 31, 3], "which are armed");
     assert_eq!(lamp(&b, Button::Rec), 31);
     touch(&mut b, Touch::Release(Button::Rec));
+    wait(&mut b, 200);
+    assert_eq!(lamp(&b, Button::Enter), 0, "nobody has read the tracks yet, and it would not count");
     wait(&mut b, 200);
     assert_eq!(lamp(&b, Button::Enter), 31);
     tap(&mut b, Button::Main);

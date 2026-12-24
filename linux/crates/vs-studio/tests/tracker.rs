@@ -15,9 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Command, Link as Status, Playback, PrintPlan, PrintTarget, Record, Song, SongCommand, State, Value,
+    Command, Link as Status, Playback, PrintPlan, PrintTarget, Record, Refusal, Song, SongCommand, State,
+    Value,
 };
-use vs_link::{Desk, Link, Options, RouteFiles, SongFiles, Target};
+use vs_link::{Desk, Link, Options, RouteFiles, SendError, SongFiles, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
 use vs_tracker::{Bus, Cell, JUNGLE, Kit, Pattern, Render, TRIP_HOP};
@@ -318,7 +319,8 @@ fn exercise(dir: &Path, digital: bool) {
     link.send(Command::Set { strip: Strip::Input(2), param: Param::Route(0), value: 1 }).unwrap();
     wait(&link, "additional source", |s| s.strip(Strip::Input(2))[Param::Route(0)] == Value::Reported(1));
     assert!(!target.matches(&link.state()));
-    assert!(link.record_tracker(target).is_err());
+    // No question is open. The pass that changed is refused before that counts.
+    assert!(matches!(link.record_tracker(target, 0), Err(SendError::Refused(Refusal::PrintChanged))));
     assert_eq!(link.state().record, Record::Off);
     link.send(Command::Set { strip: Strip::Input(2), param: Param::Route(0), value: 0 }).unwrap();
     wait(&link, "single source", |s| target.matches(s));
@@ -334,7 +336,9 @@ fn exercise(dir: &Path, digital: bool) {
         w.run_steps(6);
         assert!(w.query_by_label_contains("destination changed").is_some());
         assert!(w.query_by_label("Start recording").is_none());
-        assert!(link.record_tracker(target).is_err());
+        // A yes to the question that is open, for the pass as it was before.
+        let open = link.state().question.as_ref().expect("the question is still open").number;
+        assert!(matches!(link.record_tracker(target, open), Err(SendError::Refused(Refusal::PrintChanged))));
         assert_eq!(link.state().record, Record::Off);
         press(&mut w, Key::Escape);
         press(&mut w, Key::R);

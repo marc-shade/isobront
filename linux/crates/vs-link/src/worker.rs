@@ -266,8 +266,8 @@ impl Desk for Link {
         self.shared.update(|engine, now| engine.prepare_print(setup, now))
     }
 
-    fn record_tracker(&self, target: vs_engine::PrintTarget) -> Result<u64, SendError> {
-        self.shared.update(|engine, now| engine.record_tracker(target, now))
+    fn record_tracker(&self, target: vs_engine::PrintTarget, question: u64) -> Result<u64, SendError> {
+        self.shared.update(|engine, now| engine.record_pass(target, question, now))
     }
 
     fn clock_origin(&self) -> Option<Instant> {
@@ -475,7 +475,15 @@ impl Worker {
         let now = self.shared.now();
         let mut engine = lock(&self.shared.engine);
         match said {
-            Said::Touched(touch) => engine.mikro_touched(touch, now),
+            // The engine hears of it at the next look, as of one switched on.
+            Said::Opened => self.mikro.opened(),
+            Said::Failed(why) => self.mikro.failed(&why),
+            Said::Touched(touch, at) => {
+                let at = at.saturating_duration_since(self.shared.started);
+                engine.mikro_touched_at(touch, at, now);
+            }
+            Said::LetGo => engine.mikro_let_go(now),
+            Said::Drawing => engine.mikro_draws(now),
             Said::Drawn(page) => engine.mikro_drawn(&page, now),
             Said::Gone(why) => {
                 self.mikro.gone(&why);
@@ -513,7 +521,8 @@ impl Worker {
         }
         let lamps = engine.lamps();
         if self.mikro.is_open() {
-            self.mikro.show(engine.mikro_lamps(), engine.state().page());
+            let about = engine.state().question.as_ref().map(|question| question.number);
+            self.mikro.show(engine.mikro_lamps(), engine.state().page(), about);
         }
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
@@ -1019,6 +1028,8 @@ mod tests {
         worker.next_scan = Duration::MAX;
         worker.mikro.use_it(crate::MikroAt::Model(Box::new(|| Some(Box::new(Quiet) as _))));
         assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
+        // Its thread says that when it opened it. Nobody hears it here.
+        worker.mikro_said(Said::Opened);
         let device = {
             let mut engine = lock(&worker.shared.engine);
             engine.mikro_open(true, worker.shared.now());
@@ -1030,7 +1041,7 @@ mod tests {
         };
         worker.transmit();
         drain(&mut heard);
-        worker.mikro_said(Said::Touched(Touch::Press(Button::Ahead)));
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Ahead), Instant::now()));
         worker.transmit();
         let wound = drain(&mut heard);
         assert!(has(&wound, Mmc::Forward) && !has(&wound, Mmc::Stop), "{wound:02X?}");
@@ -1042,6 +1053,111 @@ mod tests {
         assert!(has(&after, Mmc::Stop), "{after:02X?}");
         let trouble = worker.mikro.look_after(false, &worker.shared.events);
         assert_eq!(trouble, None, "switched off, it is no trouble");
+    }
+
+    /// Tells the worker what the Mikro's thread says, as its loop does, up to
+    /// the first thing that is `wanted`.
+    fn hear_the_mikro(worker: &mut Worker, wanted: impl Fn(&Said) -> bool) {
+        loop {
+            match worker.inbox.recv_timeout(Duration::from_secs(5)) {
+                Ok(Event::Mikro(generation, said)) if generation == worker.mikro.generation() => {
+                    let found = wanted(&said);
+                    worker.mikro_said(said);
+                    if found {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => panic!("its thread did not say that"),
+            }
+        }
+    }
+
+    /// A step of the knob can wait until the worker hears of it. How quickly
+    /// the knob was turned is told from when its thread read each step.
+    #[test]
+    fn a_touch_is_as_old_as_the_mikros_thread_says() {
+        use vs_engine::Touch;
+        use vs_proto::{Param, Strip};
+        let _alone = crate::alone();
+        let folder = Folder::new("stamps");
+        let (path, _heard) = folder.pipe("recorder");
+        let mut bench = Bench::online();
+        bench.engine.mikro_open(true, bench.now);
+        // One step, so that the knob has the level and asks nothing for a while.
+        bench.engine.mikro_touched(Touch::Turn(1), bench.now);
+        bench.run(50);
+        let level = |engine: &Engine| engine.state().strip(Strip::Track(0))[Param::Level].get();
+        assert_eq!(level(&bench.engine), Some(101));
+        // The worker hears of two more steps in the same moment. They were
+        // made 60 ms apart, the first one 50 ms after the step before.
+        let Bench { engine, now, .. } = bench;
+        let mut worker = worker(engine, now + Duration::from_millis(80), Some(recorder(&path)));
+        let first = worker.shared.started + now;
+        worker.mikro_said(Said::Touched(Touch::Turn(1), first));
+        worker.mikro_said(Said::Touched(Touch::Turn(1), first + Duration::from_millis(60)));
+        assert_eq!(level(&lock(&worker.shared.engine)), Some(103), "two slow steps count once each");
+    }
+
+    #[test]
+    fn what_the_mikros_thread_says_reaches_the_engine() {
+        use vs_engine::{Button, Touch};
+        let _alone = crate::alone();
+        let folder = Folder::new("said");
+        let (path, _heard) = folder.pipe("recorder");
+        // Its display asks about track 3, and has done so for long enough.
+        let mut bench = Bench::online();
+        bench.engine.mikro_open(true, bench.now);
+        bench.arm(0b100);
+        for touch in [Touch::Press(Button::Rec), Touch::Release(Button::Rec)] {
+            bench.engine.mikro_touched(touch, bench.now);
+            bench.run(50);
+        }
+        bench.run(300);
+        let page = bench.engine.state().page();
+        bench.engine.mikro_drawn(&page, bench.now);
+        bench.run(400);
+        let Bench { engine, now, .. } = bench;
+        let mut worker = worker(engine, now, Some(recorder(&path)));
+        worker.next_scan = Duration::MAX;
+        worker.mikro.use_it(crate::MikroAt::Model(Box::new(|| Some(Box::new(Quiet) as _))));
+        assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Opened));
+        assert!(worker.mikro.is_open());
+        let enter = |worker: &Worker| {
+            let at = Button::ALL.iter().position(|button| *button == Button::Enter).unwrap();
+            lock(&worker.shared.engine).mikro_lamps().buttons[at]
+        };
+        assert_eq!(enter(&worker), 31, "ENTER counts for what the display named");
+
+        // The display begins to change. What it named is not there for certain.
+        worker.mikro_said(Said::Drawing);
+        assert_eq!(enter(&worker), 0);
+
+        // A page is shown with the question that it asks. The same words for
+        // the next question are another page, which is said again.
+        let question = |worker: &Worker| lock(&worker.shared.engine).state().question.clone().unwrap().number;
+        let first = question(&worker);
+        worker.transmit();
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn) if *drawn == page));
+        worker.shared.control(Control::Close { question: first }).unwrap();
+        worker.shared.control(Control::Ask).unwrap();
+        assert_ne!(question(&worker), first);
+        assert_eq!(lock(&worker.shared.engine).state().page(), page, "the same words");
+        worker.transmit();
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn) if *drawn == page));
+
+        // Reports were lost: SHIFT does not count as held any more.
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Shift), Instant::now()));
+        assert!(lock(&worker.shared.engine).state().mikro.shift);
+        worker.mikro_said(Said::LetGo);
+        assert!(!lock(&worker.shared.engine).state().mikro.shift);
+
+        // One that could not be opened is closed, and the reason is told.
+        worker.mikro_said(Said::Failed("no such device".into()));
+        assert!(!worker.mikro.is_open());
+        let trouble = worker.mikro.look_after(true, &worker.shared.events);
+        assert_eq!(trouble.as_deref(), Some("The Maschine Mikro cannot be used: no such device."));
     }
 
     /// Asking the mixer for a recorder would close it as a mixer.

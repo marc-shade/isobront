@@ -15,7 +15,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Engine, Link as Status, State};
+use vs_engine::{Command, Control, Engine, Link as Status, State};
 use vs_link::{Client, Desk, Link, LinkError, MikroAt, Options, SendError, Target, settings_file};
 use vs_studio::{console::Console, theme};
 
@@ -63,6 +63,16 @@ impl Desk for Offline {
         let number = self.engine.lock().unwrap().command(command, self.since.elapsed())?;
         self.ctx.request_repaint();
         Ok(number)
+    }
+
+    /// A strip can be chosen without a recorder. All else here needs one.
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        if !matches!(control, Control::Select { .. }) {
+            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
+        }
+        self.engine.lock().unwrap().control(control, self.since.elapsed())?;
+        self.ctx.request_repaint();
+        Ok(())
     }
 }
 
@@ -268,4 +278,37 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vs_engine::Refusal;
+    use vs_proto::Strip;
+
+    /// The mixer's arrow keys choose a strip in the window without a
+    /// recorder too. Nothing else there is said to a recorder.
+    #[test]
+    fn offline_a_strip_is_chosen_and_nothing_else_is_asked() {
+        let mut engine = Engine::new(0x10);
+        engine.lost("Offline.");
+        let desk =
+            Offline { engine: Mutex::new(engine), since: Instant::now(), ctx: egui::Context::default() };
+        let before = desk.state().chosen;
+        desk.control(Control::Select { strip: Strip::Track(4) }).unwrap();
+        let state = desk.state();
+        assert_eq!((state.selected, state.chosen), (Strip::Track(4), before + 1));
+        let others = [
+            Control::Ask,
+            Control::Start { question: 1, tracks: 1 },
+            Control::Close { question: 1 },
+            Control::Mikro { on: true },
+        ];
+        for control in others {
+            let refused = desk.control(control);
+            assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))), "{control:?}");
+        }
+        let after = desk.state();
+        assert_eq!((&after.question, after.mikro.on, after.chosen), (&None, state.mikro.on, state.chosen));
+    }
 }

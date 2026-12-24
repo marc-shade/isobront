@@ -31,9 +31,14 @@ pub struct Transport {
     pub(crate) print: Option<Result<vs_engine::PrintTarget, String>>,
     pub(crate) monitor_only: bool,
     pub(crate) review_tracker: bool,
-    pub(crate) confirmed_print: Option<vs_engine::PrintTarget>,
+    /// The pass that got its yes, and the number of the question that it
+    /// was the answer to.
+    pub(crate) confirmed_print: Option<(vs_engine::PrintTarget, u64)>,
     asking_for_print: bool,
     reviewed: Option<vs_engine::PrintTarget>,
+    /// The question that got its answer here. The state can still have it
+    /// for a moment, and it is not answered a second time.
+    answered: Option<u64>,
 }
 
 impl Transport {
@@ -45,7 +50,7 @@ impl Transport {
             }
             None => Pass::Free,
             Some(Err(why)) => Pass::Held(why.clone()),
-            Some(Ok(target)) => Pass::Cued(transfer::heading(target.plan, target.destinations)),
+            Some(Ok(target)) => Pass::Cued(transfer::heading(target.plan, target.destinations), *target),
         }
     }
 
@@ -93,7 +98,7 @@ impl Transport {
             wanted = Some(Mmc::Record);
         }
         match wanted {
-            Some(Mmc::Record) => self.controls.push(Control::Ask { on: true }),
+            Some(Mmc::Record) => self.controls.push(Control::Ask),
             Some(action) => commands.push(Command::Transport { action, confirmed: false }),
             None => {}
         }
@@ -107,12 +112,16 @@ impl Transport {
             self.shown = None;
             return;
         };
-        let new = self.shown.replace(question.number) != Some(question.number);
+        let number = question.number;
+        if self.answered == Some(number) {
+            return;
+        }
+        let new = self.shown.replace(number) != Some(number);
         if new {
             (self.asking_for_print, self.reviewed) = (self.print.is_some(), None);
         }
         if state.link != Link::Online || self.asking_for_print != self.print.is_some() {
-            self.controls.push(Control::Ask { on: false });
+            self.close(number);
             return;
         }
         // A change to the reviewed pair, song or V-Tracks cannot silently
@@ -131,7 +140,7 @@ impl Transport {
         let elsewhere = question.pass.as_ref().filter(|_| self.print.is_none());
         let mut yes = question.answered && state.tracks_checked && matches!(self.print, Some(Ok(_)));
         let frame = Frame::window(ui.style()).inner_margin(20);
-        let modal = Modal::new(egui::Id::unique("record")).frame(frame).show(ui.ctx(), |ui| {
+        let modal = Modal::new(egui::Id::unique(("record", number))).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(state.question_text()).font(theme::text(18.0)));
             ui.label(
@@ -206,28 +215,39 @@ impl Transport {
                 }
             }
             ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let possible = !matches!(self.print, Some(Err(_))) && elsewhere.is_none();
-                if state.tracks_checked && tracks != 0 && possible {
-                    let text = RichText::new("Start recording").color(theme::ON_LIT);
-                    yes |= ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
-                }
-                let close = ui.button(if state.tracks_checked && tracks == 0 { "Close" } else { "Cancel" });
-                if close.clicked() {
-                    ui.close();
-                }
+            // For other tracks or another pass these are other buttons. A
+            // press that began before that is no click on them.
+            ui.push_id(format!("{tracks} {:?}", self.print), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let possible = !matches!(self.print, Some(Err(_))) && elsewhere.is_none();
+                    if state.tracks_checked && tracks != 0 && possible {
+                        let text = RichText::new("Start recording").color(theme::ON_LIT);
+                        yes |= ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
+                    }
+                    let name = if state.tracks_checked && tracks == 0 { "Close" } else { "Cancel" };
+                    if ui.button(name).clicked() {
+                        ui.close();
+                    }
+                });
             });
         });
         if yes {
             match &self.print {
-                Some(Ok(target)) => self.confirmed_print = Some(*target),
-                None => commands.push(Command::Record { tracks }),
+                Some(Ok(target)) => self.confirmed_print = Some((*target, number)),
+                None => self.controls.push(Control::Start { question: number, tracks }),
                 Some(Err(_)) => {}
             }
         }
         if yes || modal.should_close() {
-            self.controls.push(Control::Ask { on: false });
+            self.close(number);
         }
+    }
+
+    /// The question with this number is over: here at once, and everywhere
+    /// when the engine has heard of it. A yes that was refused closes it too.
+    fn close(&mut self, number: u64) {
+        self.controls.push(Control::Close { question: number });
+        self.answered = Some(number);
     }
 }
 

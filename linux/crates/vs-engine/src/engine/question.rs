@@ -3,7 +3,7 @@
 //! in both.
 
 use super::{Engine, ms};
-use crate::{Link, Refusal};
+use crate::{Link, PrintTarget, Refusal};
 use serde::{Deserialize, Serialize};
 use std::{mem, time::Duration};
 
@@ -33,8 +33,9 @@ pub enum Pass {
     Free,
     /// Why nothing can be recorded now.
     Held(String),
-    /// A pass is ready. A recording has to be that one.
-    Cued(String),
+    /// A pass is ready, in words and as the window checks it. A recording
+    /// has to be that one.
+    Cued(String, PrintTarget),
 }
 
 #[derive(Default)]
@@ -46,6 +47,9 @@ pub(super) struct Asked {
     ends: Option<Duration>,
     /// When the yes to a pass came.
     answered: Option<Duration>,
+    /// The pass that the open question is about. Its words can stay the same
+    /// while it becomes another one.
+    pub target: Option<PrintTarget>,
     pub pass: Pass,
 }
 
@@ -72,10 +76,11 @@ impl Engine {
         self.asked.count += 1;
         (self.asked.next_check, self.asked.answered) = (self.now + CHECK_EVERY, None);
         self.asked.ends = limit.map(|limit| self.now + limit);
-        let pass = match &self.asked.pass {
-            Pass::Cued(pass) => Some(pass.clone()),
-            Pass::Free | Pass::Held(_) => None,
+        let (pass, target) = match &self.asked.pass {
+            Pass::Cued(pass, target) => (Some(pass.clone()), Some(*target)),
+            Pass::Free | Pass::Held(_) => (None, None),
         };
+        self.asked.target = target;
         self.state.question = Some(Question { number: self.asked.count, pass, answered: false });
         self.read_tracks();
         Ok(())
@@ -89,11 +94,36 @@ impl Engine {
         }
     }
 
+    /// The window starts the Tracker pass that the open question is about.
+    /// A yes counts once, for this question and this pass. After a yes on
+    /// the Mikro it counts only for a moment.
+    pub fn record_pass(&mut self, target: PrintTarget, question: u64, now: Duration) -> Result<u64, Refusal> {
+        self.now = now;
+        if !target.matches(&self.state) {
+            return Err(Refusal::PrintChanged);
+        }
+        let Some(open) = self.state.question.as_ref().filter(|open| open.number == question) else {
+            return Err(Refusal::NotAsked);
+        };
+        if open.answered && !self.asked.answered.is_some_and(|at| now < at + TO_START) {
+            return Err(Refusal::NotAsked);
+        }
+        if self.asked.target != Some(target) {
+            self.state.question = None;
+            self.mikro_says("The Tracker pass changed. Ask again.");
+            return Err(Refusal::PrintChanged);
+        }
+        self.record_tracker(target)
+    }
+
     pub(super) fn look_after_question(&mut self) {
         if self.state.question.is_none() {
             return;
         }
-        if self.asked.answered.is_some_and(|at| self.now >= at + TO_START) {
+        if self.writing() {
+            // It began at the recorder itself. There is nothing to ask any more.
+            self.state.question = None;
+        } else if self.asked.answered.is_some_and(|at| self.now >= at + TO_START) {
             self.state.question = None;
             self.mikro_says("The window did not start the Tracker pass. Nothing was recorded.");
         } else if self.state.link != Link::Online || self.asked.ends.is_some_and(|end| self.now >= end) {
@@ -111,10 +141,16 @@ impl Engine {
             return;
         }
         let was_free = mem::replace(&mut self.asked.pass, pass.clone()) == Pass::Free;
-        if was_free != (self.asked.pass == Pass::Free) {
+        let Some(question) = &mut self.state.question else { return };
+        let same = matches!(pass, Pass::Cued(_, target) if self.asked.target == Some(*target));
+        if was_free != (*pass == Pass::Free) {
             self.state.question = None;
-        } else if let (Pass::Cued(pass), Some(question)) = (&self.asked.pass, &mut self.state.question) {
-            question.pass.get_or_insert_with(|| pass.clone());
+        } else if question.answered && !same {
+            // The yes was to the pass as it was.
+            self.state.question = None;
+            self.mikro_says("The Tracker pass changed. Ask again.");
+        } else if let (Pass::Cued(pass, target), None) = (pass, &question.pass) {
+            (question.pass, self.asked.target) = (Some(pass.clone()), Some(*target));
         }
     }
 }

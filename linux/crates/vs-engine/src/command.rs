@@ -8,9 +8,16 @@ use vs_proto::{AudioRead, Edit, Mix, Mmc, Param, Routes, Strip, SyncGen, TrackSt
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "control", rename_all = "snake_case")]
 pub enum Control {
-    /// Open or close the question before a recording. Yes to it is
-    /// [`Command::Record`]. See [`State::question`](crate::State::question).
-    Ask { on: bool },
+    /// Open the question before a recording. See
+    /// [`State::question`](crate::State::question).
+    Ask,
+    /// Yes in a window to the question with this number: record on these
+    /// tracks. Refused when that question is not open any more, so a no
+    /// that came first stays a no.
+    Start { question: u64, tracks: u16 },
+    /// Close that question, if the one with this number is still open.
+    /// Another one that was asked meanwhile stays.
+    Close { question: u64 },
     /// Choose the strip whose settings the window's panel shows and the
     /// Mikro's knob moves.
     Select { strip: Strip },
@@ -235,6 +242,8 @@ pub enum Refusal {
     OtherSong,
     Recording,
     RecordersPort,
+    PassWaits,
+    NotAsked,
 }
 
 impl fmt::Display for Refusal {
@@ -271,6 +280,11 @@ impl fmt::Display for Refusal {
                  agreed to. Check the tracks and try again."
             }
             Self::NeedsConfirmation => "This overwrites something on the recorder and needs to be confirmed.",
+            Self::PassWaits => {
+                "Nothing was recorded: the Tracker has the audio output. Start the recording in its window, \
+                 or release the output there first."
+            }
+            Self::NotAsked => "Nothing was recorded: the question was closed before the yes came.",
         })
     }
 }

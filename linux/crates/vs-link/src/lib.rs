@@ -18,7 +18,7 @@ mod worker;
 pub use client::Client;
 pub use error::{LinkError, SendError};
 pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles};
-pub use mikro::{MikroAt, Wire};
+pub use mikro::{MikroAt, Wire, picture as mikro_picture};
 pub use port::{PortInfo, Target, ports};
 pub use settings::settings_file;
 pub use worker::{Link, Options};
@@ -38,7 +38,8 @@ pub trait Desk: Send + Sync {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }
     /// Only a local owner can couple a confirmed recording to the audio clock.
-    fn record_tracker(&self, _target: vs_engine::PrintTarget) -> Result<u64, SendError> {
+    /// `question` is the number of the question that was answered with yes.
+    fn record_tracker(&self, _target: vs_engine::PrintTarget, _question: u64) -> Result<u64, SendError> {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }
     /// The question before a recording, the chosen strip, and the Mikro.

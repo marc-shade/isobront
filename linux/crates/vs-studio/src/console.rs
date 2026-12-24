@@ -16,9 +16,9 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
-use vs_engine::{Command, Control, Link, Motion, Playback, State};
-use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SongFiles};
-use vs_proto::{Action, Input, Mmc, Param, Strip};
+use vs_engine::{Command, Control, Link, Motion, Playback, Refusal, State};
+use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SendError, SongFiles};
+use vs_proto::{Action, Input, Mmc, Param};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
@@ -63,9 +63,10 @@ pub struct Console {
     gamepad: Gamepad,
     transport: Transport,
     mixer: Mixer,
-    /// The strip that the state named last. When it names another one, that
-    /// was chosen elsewhere.
-    chosen: Strip,
+    /// The number of the choice of a strip that the mixer shows: see
+    /// [`State::chosen`]. With another number a strip was chosen since, here
+    /// or elsewhere, and the last choice is the state's.
+    chosen: Option<u64>,
     error: Option<(String, f64)>,
     /// Whether the settings of the selected strip are shown. Until someone
     /// decides, they are when there is room.
@@ -306,7 +307,7 @@ impl Console {
         let mut state = desk.state();
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
-        if std::mem::replace(&mut self.chosen, state.selected) != state.selected {
+        if self.chosen.replace(state.chosen) != Some(state.chosen) {
             self.mixer.select(state.selected);
         }
         let selected = self.mixer.selected();
@@ -412,8 +413,8 @@ impl Console {
                 self.complain(ui, error.to_string());
             }
         }
-        if let Some(target) = self.transport.confirmed_print.take() {
-            match desk.record_tracker(target) {
+        if let Some((target, question)) = self.transport.confirmed_print.take() {
+            match desk.record_tracker(target, question) {
                 Ok(number) => self.tracker.recorded(number),
                 Err(error) => self.complain(ui, error.to_string()),
             }
@@ -425,11 +426,14 @@ impl Console {
             // The state has it from now on.
             ui.ctx().request_repaint();
         }
-        // Without a link to anything there is no choice to be made.
-        if self.mixer.selected() != selected
-            && desk.control(Control::Select { strip: self.mixer.selected() }).is_err()
-        {
-            self.mixer.select(state.selected);
+        if self.mixer.selected() != selected {
+            match desk.control(Control::Select { strip: self.mixer.selected() }) {
+                // The state has it a moment later, as a new choice.
+                Ok(()) => {}
+                // Without a link to anything the choice is this window's alone.
+                Err(SendError::Refused(Refusal::NotConnected)) => {}
+                Err(_) => self.mixer.select(state.selected),
+            }
         }
     }
 }

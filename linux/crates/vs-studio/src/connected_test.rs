@@ -29,8 +29,11 @@ impl Drop for Model {
 const ENTER: u32 = 1 << 7;
 const REC: u32 = 1 << 17;
 
-/// A Mikro that holds the buttons it is told to.
-struct Fingers(Receiver<u32>);
+/// The dots of a Mikro's display, as the parts that it was sent left them.
+type Display = Arc<Mutex<Vec<u8>>>;
+
+/// A Mikro that holds the buttons it is told to, and has a display.
+struct Fingers(Receiver<u32>, Display);
 
 impl vs_link::Wire for Fingers {
     fn read(&mut self, report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
@@ -40,7 +43,11 @@ impl vs_link::Wire for Fingers {
         report[5] = 0;
         Ok(6)
     }
-    fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+    fn write(&mut self, report: &[u8]) -> std::io::Result<()> {
+        // A part of the picture: the row where it begins, then two rows of dots.
+        if let [0xE0, 0, 0, row, 0, 128, 0, 2, 0, dots @ ..] = report {
+            self.1.lock().unwrap()[usize::from(*row) * 128..][..256].copy_from_slice(dots);
+        }
         Ok(())
     }
     fn light(&mut self, _: bool) -> std::io::Result<()> {
@@ -48,9 +55,22 @@ impl vs_link::Wire for Fingers {
     }
 }
 
-fn tap(mikro: &mpsc::Sender<u32>, button: u32) {
-    for held in [button, 0] {
-        mikro.send(held).unwrap();
+/// The hands on a Mikro, and what its display shows.
+struct Mikro {
+    held: mpsc::Sender<u32>,
+    display: Display,
+}
+
+impl Mikro {
+    fn tap(&self, button: u32) {
+        for held in [button, 0] {
+            self.held.send(held).unwrap();
+        }
+    }
+
+    /// Its display has exactly the dots of this page.
+    fn shows(&self, page: &vs_engine::Page) -> bool {
+        *self.display.lock().unwrap() == vs_link::mikro_picture(page)
     }
 }
 
@@ -165,11 +185,13 @@ fn connected_transfer() {
 
     let target = Target::Pipes { rx, tx };
     let mut app = App::new(&egui::Context::default(), target.clone(), true, true);
-    let (mikro, held) = mpsc::channel();
+    let (hands, held) = mpsc::channel();
+    let mikro = Mikro { held: hands, display: Arc::new(Mutex::new(vec![0; 128 * 8])) };
+    let display = mikro.display.clone();
     let mut held = Some(held);
     app.mikro = Some(Box::new(move || {
-        let mut held = held.take();
-        MikroAt::Model(Box::new(move || Some(Box::new(Fingers(held.take()?)))))
+        let (mut held, display) = (held.take(), display.clone());
+        MikroAt::Model(Box::new(move || Some(Box::new(Fingers(held.take()?, display.clone())))))
     }));
     let mut w =
         Harness::builder().with_size(vec2(1600.0, 900.0)).with_context_setup(theme::install).build_ui_state(
@@ -264,14 +286,7 @@ fn connected_transfer() {
     transfer_passes(&mut w, &client, &mikro, &dir, digital, true);
 }
 
-fn transfer_passes(
-    w: &mut Window,
-    client: &Client,
-    mikro: &mpsc::Sender<u32>,
-    dir: &Path,
-    digital: bool,
-    sparse: bool,
-) {
+fn transfer_passes(w: &mut Window, client: &Client, mikro: &Mikro, dir: &Path, digital: bool, sparse: bool) {
     let song = w.state().desk.state().session.song.clone();
     let backups = vs_link::RouteFiles::open().unwrap();
     let mut passes = Vec::new();
@@ -394,7 +409,9 @@ fn transfer_passes(
             "rate": reviewed.rate, "routes": prepared.routes().unwrap(),
             "status": reported(Param::Status), "takes": reported(Param::Take)
         }));
-        assert!(client.record_tracker(reviewed).is_err());
+        // A second program starts no pass, whatever question it names.
+        let refused = client.record_tracker(reviewed, 0);
+        assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))), "{refused:?}");
         assert!(PrintTarget::read(&prepared, plan, !digital, 44100).is_err());
         match (sparse, n) {
             (true, 0) => click(w, "Cue pair"),
@@ -406,7 +423,7 @@ fn transfer_passes(
         // One pass is asked for and started on the Mikro.
         let there = !sparse && n == 3;
         if there {
-            tap(mikro, REC);
+            mikro.tap(REC);
         } else {
             click(w, "Review…");
         }
@@ -439,10 +456,16 @@ fn transfer_passes(
         }
         assert_eq!(w.state().desk.state().record, Record::Off);
         if there {
-            // Its display has to name the tracks for a moment.
+            // Its display has to name the tracks for a moment, with every
+            // dot of the page that asks.
+            let asked = w.state().desk.state().page();
+            let text = asked.text();
+            assert!(text.starts_with("Record on") && text.ends_with("[ENTER starts it]"), "{text}");
+            wait(w, "the question on its display", |_, s| s.page() == asked && mikro.shows(&asked));
             let named = Instant::now();
             wait(w, "time to read", |_, _| named.elapsed() > Duration::from_millis(800));
-            tap(mikro, ENTER);
+            assert!(mikro.shows(&asked), "it still asks that");
+            mikro.tap(ENTER);
         } else {
             click(w, "Start recording");
         }

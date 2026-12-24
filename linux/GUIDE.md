@@ -205,7 +205,7 @@ Plug it in with USB. There is nothing to choose: the SESSION page says
 | Knob | moves that value of the chosen track. With SHIFT always in single steps |
 | REC held, and pads | arm and disarm these tracks |
 | REC | asks before it records. While it records: punches out |
-| ENTER | yes, to the question on the display |
+| ENTER | yes, to the question on the display. It glows when the display has shown the question long enough to read it, and counts only then |
 | MAIN | takes a question or a message away |
 
 A bright button is on. One that glows does something when you press it now. A
@@ -216,14 +216,22 @@ To record with it:
 1. Hold REC, press the pads of the tracks, and let go. In SELECT the pads of
    armed tracks blink.
 2. Press REC. The display names the armed tracks, as the recorder reports them.
-3. Press ENTER. Any other button or pad starts nothing.
+3. Press ENTER. Any other button or pad starts nothing. The recorder is asked
+   once more which tracks are armed. If someone armed another track meanwhile,
+   nothing is recorded: the display names the tracks as they are now, and you
+   answer again.
 
-The window shows the same question, and you can answer it there. A Tracker pass
-that is cued in the window is asked about with its name, and ENTER starts that
-pass.
+The window shows the same question, and you can answer it there. It is answered
+once: a yes for a question that was closed or replaced meanwhile starts
+nothing. A Tracker pass that is cued in the window is asked about with its
+name, and ENTER starts that pass. If the pass was changed after the question,
+the display says "The Tracker pass changed. Ask again." A Mikro that is pulled
+out or switched off closes the question, in the window too.
 
 While the recorder records, only PLAY, REC, the choice of a track and the knob
-work, so that a finger beside the button changes nothing.
+work, so that a finger beside the button changes nothing. MUTE, SOLO and F1 to
+F3 change nothing then: the one that is on stays lit, the others are dark.
+SELECT still makes the pads choose a track.
 
 "Use it" on the SESSION page switches it off, for example to use it with another
 program.

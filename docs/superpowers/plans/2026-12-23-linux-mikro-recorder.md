@@ -87,6 +87,30 @@ trait Desk { fn select(&self, strip: Strip) {} fn pass(&self, pass: Pass) {} }  
 - `vsctl mikro` prints the mode, the knob and the page. It does not list the lamps.
 - The lock file for an offline window comes with part 2, the first part that such a window has a use for.
 
+## What became different after the review
+
+A read-only review of `06a35b0..3d57819` found 20 things. These changed:
+
+- `Control` is `{ Ask, Start { question, tracks }, Close { question }, Select { strip }, Mikro { on } }`. A yes and a no carry the number of the question that they answer, and the engine takes each only for the question that is open. `Desk::record_tracker(target, question)` carries it too, and the cued target is kept with the question and compared.
+- `Command::Record` is still immediate, because the proof's test requires that. While a window has a Tracker pass cued or held, it is refused (`PassWaits`).
+- After ENTER the engine asks the recorder once more which tracks are armed, and records only when a status that was asked for after the press names the tracks that the display named. It waits 1.5 s for that.
+- The device's thread says `Drawing` before it writes the first dot of another page. From then on the display names nothing until `Drawn`. The same words for another question are another page.
+- A Record that waits to be sent is taken back when the recorder stops, and a stop goes out when the connection falls silent while it winds.
+- Steps of the knob that wait for a value belong to one strip and one setting, and are dropped when another is chosen or the recording begins. The half second in which the knob goes on from its own value is kept: it is in the README as a limit.
+- While it records, MUTE, SOLO and F1 to F3 change nothing, and their lamps say so. ENTER glows only when it counts.
+- A Mikro that goes away closes the open question, whoever asked it, as the design says. Before, a question of the window stayed.
+- `State::chosen` counts every choice of a strip. A window follows the state when the number changed, so the same strip chosen again elsewhere is followed too. The offline window chooses by itself.
+- The device's thread opens and closes the USB device. Nothing in the worker waits for it. The end of the program waits half a second for the dark display.
+- A report of another length than the Mikro sends is an error. A real one that is silent for a second is gone. After 60 ms without a look nothing counts as held (`LetGo`).
+- `vs_link::mikro_picture(page)` gives the dots of a page, and the models in the tests compare with it what was written to them.
+
+These did not change, with the reason:
+
+- The half second after a step of the knob (finding 9, first part): without it every step of a turn would wait for an answer of the recorder.
+- A change of an input that was accepted before another client started the recording (finding 10): the order in a poll is the same for every control in the program, the MIDImix and the window included.
+- The queue from the device's thread to the worker has no upper end (finding 17): the worker takes all of it at each look, and a late ENTER is refused by the time it was read at.
+- The window's own "Start recording" takes a status of the tracks that is up to 3 s old, which is the rule that the proof covers.
+
 ## Tasks
 
 - [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.

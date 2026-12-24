@@ -11,7 +11,7 @@ use crate::{Command, Link, Motion, Playback, Ports, Record, Refusal, State, Stri
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
 use effects::{INSERTS, Load, RETURNS, UnitBook, read_unit};
 use mikro::Player;
-use question::Asked;
+use question::{Asked, Pass};
 use sequencer::Sequencer;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -289,6 +289,8 @@ pub struct Engine {
     last_mtc: Option<Duration>,
     mtc_motion: bool,
     commanded: Option<Duration>,
+    /// How often the transport was told to stand, run or wind.
+    moved: u64,
     sample_rate: Option<u32>,
     /// The last position, and the first one at the same place.
     last: Option<Sample>,
@@ -340,6 +342,7 @@ impl Engine {
             last_mtc: None,
             mtc_motion: false,
             commanded: None,
+            moved: 0,
             sample_rate: None,
             last: None,
             still: None,
@@ -413,7 +416,7 @@ impl Engine {
         fresh.hands = std::mem::take(&mut self.hands);
         fresh.hands.forget();
         fresh.asked = self.asked.after_a_loss();
-        fresh.state.selected = self.state.selected;
+        (fresh.state.selected, fresh.state.chosen) = (self.state.selected, self.state.chosen);
         fresh.state.mikro = std::mem::take(&mut self.state.mikro);
         fresh.player = std::mem::take(&mut self.player);
         fresh.mikro_forgets();
@@ -522,9 +525,9 @@ impl Engine {
     }
 
     /// Start a locally cued Tracker print after the user confirmed the exact
-    /// destinations. There is deliberately no network or socket command.
-    pub fn record_tracker(&mut self, target: crate::PrintTarget, now: Duration) -> Result<u64, Refusal> {
-        self.now = now;
+    /// destinations: see [`record_pass`](Self::record_pass). There is
+    /// deliberately no network or socket command.
+    fn record_tracker(&mut self, target: crate::PrintTarget) -> Result<u64, Refusal> {
         if !target.matches(&self.state) {
             return Err(Refusal::PrintChanged);
         }
@@ -598,7 +601,12 @@ impl Engine {
             return Err(Refusal::NotConnected);
         }
         if command == Command::Identify {
+            // Nobody remembers afterwards that a wind button is held.
+            let winds = self.mikro_winds() && self.state.link == Link::Online;
             self.connected(self.now);
+            if winds {
+                self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
+            }
             return Ok(());
         }
         let stop = matches!(command, Command::Transport { action: Mmc::Stop, .. });
@@ -676,6 +684,10 @@ impl Engine {
             }
             Command::ReadTracks => self.read_tracks(),
             Command::Record { tracks } => {
+                // The pass that waits there would be recorded as silence.
+                if self.asked.pass != Pass::Free {
+                    return Err(Refusal::PassWaits);
+                }
                 self.check_record(tracks)?;
                 self.transport(Mmc::Record);
                 self.state.question = None;
@@ -787,6 +799,7 @@ impl Engine {
             self.state.motion = motion;
             self.state.motion_reported = false;
             self.mtc_motion = false;
+            self.moved += 1;
         }
         match action {
             Mmc::Record => {
@@ -842,6 +855,7 @@ impl Engine {
         }
         self.turn_on();
         self.knob_on();
+        self.yes_on();
     }
 
     fn message(&mut self, message: Incoming) {
@@ -912,7 +926,7 @@ impl Engine {
     fn pressed(&mut self, button: Mmc) {
         match button {
             Mmc::Stop => {
-                self.state.print = None;
+                self.cancel_print();
                 self.recorder_stopped();
                 self.moves(Motion::Stopped);
                 self.mtc_motion = false;
@@ -924,11 +938,20 @@ impl Engine {
                 self.ran = self.state.motion == Motion::Playing;
             }
             Mmc::PunchOut => {
-                self.state.print = None;
+                self.cancel_print();
                 self.state.record = Record::Off;
             }
             // Positions show winding, and for how long it lasts.
             _ => {}
+        }
+    }
+
+    /// The recorder ended the pass itself. If its Record still waits here, it
+    /// is not sent any more: nothing would end that recording.
+    fn cancel_print(&mut self) {
+        if self.state.print.take().is_some() {
+            let record = mmc(self.state.device, Mmc::Record);
+            self.urgent.retain(|message| *message != record);
         }
     }
 
@@ -1538,7 +1561,13 @@ impl Engine {
 
     fn silent(&mut self, why: &str) {
         if self.state.link != Link::Silent {
+            // It may only have stopped answering, and still wind for a button
+            // that is held. Letting go of that will not be known any more.
+            let winds = self.mikro_winds();
             self.forget_values();
+            if winds {
+                self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
+            }
             self.state.record = self.record_after_a_gap();
             self.state.link = Link::Silent;
             self.silent_since = self.now;
