@@ -218,11 +218,20 @@ impl Wire for Usb {
     }
 
     fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
-        let mut report = [0; HANDS_LONG];
-        report[0] = HANDS;
-        let length = self.device.get_input_report(&mut report).ok()?;
-        (length == HANDS_LONG).then_some(report)
+        asked(|room| self.device.get_input_report(room).ok())
     }
+}
+
+/// What it answers when it is asked which buttons are down. `get` asks it
+/// and says how many bytes came. It answers a request that it does not know
+/// with the 11 bytes of its screen setting, and an answer that is longer
+/// than the room for it ends all its answers until it is plugged in again.
+/// So there is room for its longest report.
+fn asked(get: impl FnOnce(&mut [u8]) -> Option<usize>) -> Option<[u8; HANDS_LONG]> {
+    let mut room = [0; REPORT];
+    room[0] = HANDS;
+    let length = get(&mut room)?;
+    room[..length.min(REPORT)].try_into().ok()
 }
 
 /// Light and contrast, each from 0 to 100, between numbers that never change.
@@ -1944,6 +1953,29 @@ mod tests {
         thread::sleep(LAG * 4);
         assert!(inbox.try_recv().is_err(), "it goes on as without an answer");
         assert!(!mikro.knows_enter(), "and nobody knows its buttons");
+    }
+
+    /// The real one answers a request that it does not know with the 11
+    /// bytes of its screen setting. An answer that is longer than the room
+    /// for it ends all its answers until it is plugged in again: that was
+    /// measured. So it is asked with room for more than its buttons, and
+    /// only an answer that is as long as they are counts.
+    #[test]
+    fn it_is_asked_with_room_for_more_than_it_should_answer() {
+        let confused = |room: &mut [u8]| {
+            let all = screen(true);
+            assert!(room.len() >= all.len(), "an answer that does not fit ends all its answers");
+            room[..all.len()].copy_from_slice(&all);
+            Some(all.len())
+        };
+        assert_eq!(asked(confused), None, "that is no answer about its buttons");
+        let right = |room: &mut [u8]| {
+            assert_eq!(room[0], HANDS, "it is asked for its buttons");
+            room[..HANDS_LONG].copy_from_slice(&[HANDS, 8, 0, 0, 0, 14]);
+            Some(HANDS_LONG)
+        };
+        assert_eq!(asked(right), Some([HANDS, 8, 0, 0, 0, 14]));
+        assert_eq!(asked(|_| None), None, "it did not answer");
     }
 
     /// With a Mikro on the USB and nothing held on it. Another program can

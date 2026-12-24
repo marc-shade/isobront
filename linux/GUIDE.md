@@ -243,6 +243,9 @@ hundredths of a second; with a Mikro that does not answer it lasts until a
 button is touched. A press of ENTER in that time starts nothing. Press it
 again.
 
+If the window keeps saying "The Maschine Mikro stopped working" with a
+protocol error, pull the Mikro's plug and put it in again.
+
 While the recorder records, only PLAY, REC, the choice of a track and the knob
 work, so that a finger beside the button changes nothing. MUTE, SOLO and F1 to
 F3 change nothing then: the one that is on stays lit, the others are dark.

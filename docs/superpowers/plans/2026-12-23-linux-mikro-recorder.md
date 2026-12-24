@@ -187,6 +187,7 @@ The guided run on the device (12-24) gave the tables of the buttons and the pads
 - **ENTER.** An answer that shows ENTER up ends the time in which nobody knows it (`unsure`), also at opening. `Touch::Found(Button::Enter)` is no yes in the engine. ENTER that was down before the loss and is down in the answer stays unknown.
 - **A late PLAY or REC that is found** has done its work: the engine keeps the buttons whose late press ended a recording (`Player::ended`) until the next loss, and a `Touch::Found` of one of them does nothing. If the late press could not be told to the recorder, the found one is a press.
 - **A Mikro that is slow to answer** (more than 30 ms) is not asked again while it is open, because its answer keeps the thread from reading.
+- **It is asked with room for its longest report** (65 bytes), and only an answer of 6 bytes counts (`asked`). A request with too little room for what the Mikro sends ends all its answers until its USB port is reset: a deliberate break of the test for the real one did that (it asked for the pads report with room for 6 bytes, and the Mikro sent 11). The measurements are in `linux/HARDWARE.md`. The program cannot reset the port, so the documents say to pull the plug.
 
 Known and left as they are, in place of the first and the fourth line of the list above:
 

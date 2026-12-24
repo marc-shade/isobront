@@ -281,6 +281,7 @@ and a pad struck softly, as one plays and hard. Every report was kept.
 | Asking for report 0x01 (`GET_REPORT`) with PLAY held | `01 08 00 00 00 0e`, ten times of ten, in 0.08 to 0.63 ms. The Mikro sent nothing by itself meanwhile. After PLAY was let go: `01 00 00 00 00 0e` |
 | The same with REC held while the device was closed and opened again | the first answer was `01 04 00 00 00 0e`. The Mikro sent nothing by itself after it was opened. The answer holds the knob's place too: after three clicks it was `0f`, `00` and `01`, as the reports that were sent |
 | The same through the program's own code (`hidapi`), with nothing held and VS Studio reading the Mikro beside it | 20 answers of 20, each with no button down and each in less than 30 ms (the test `the_real_one_answers_which_buttons_are_down`, which runs only when it is asked for) |
+| Asking it for a report that it does not have (report 0x20 by `GET_REPORT`) | with room for 65 bytes it answered with 11 bytes, its screen setting (`f8 80 00 40 00 01 00 01 50 2a 00`), and went on as before. With room for 6 bytes the answer did not fit (`EOVERFLOW`), the next request waited 5.3 s and failed, and every request after that failed at once with a protocol error (`EPROTO`), also the plain request for its description. Its pad reports went on, 751 in a second. A reset of its USB port brought the requests back, both times that this was done. Pulling the plug was not tried; it takes the Mikro's power away and its port is reset when the plug goes in again. Asked for report 0x01 with room for 65 bytes it answered the same 6 bytes, five times of five |
 | VS Studio with it and the virtual VS-1680, by hand | pads 2, 3, 4, 3 and 2 chose those tracks. PLAY started the recorder and PLAY again stopped it at 00:00:07.5 |
 | The same, seen with a camera | the display showed `00:00:07.5`, the lamps of pad 2, SELECT and F1 were lit, and PLAY glowed. After Play was sent from a terminal the display counted on (`00:00:09.8` in one picture) and PLAY was lit; after Stop it glowed again |
 
@@ -303,13 +304,26 @@ pads; how long a report really comes behind an answer was not measured. An
 answer that took more than 30 ms keeps the thread from reading, so that Mikro
 is not asked again while it is open.
 
+The program asks with room for 65 bytes and takes only an answer of 6 bytes
+(`asked`). The row above is why: an answer that is longer than the room for
+it ends all of the Mikro's answers until its port is reset. A test of this
+program had asked the real one that way, with room for 6 bytes, and the next
+start of VS Studio said "The Maschine Mikro stopped working" with a protocol
+error until the port was reset. With the larger room the same test request
+fails as a test should and the Mikro goes on answering.
+
 ## Gaps / not covered
 
 Of the Mikro: MUTE, SOLO, the knob, arming a track and a recording were not
 tried by hand on the real one, only with a model of it. A button that goes
 down while reports are lost was tried with the model only: on the real one
 only the answer itself was read, with nothing held, and how long a report of
-the buttons can come behind an answer is not known. How many counts one
+the buttons can come behind an answer is not known. That a request with too
+little room ends the Mikro's answers was seen with one request (report 0x20,
+6 bytes), twice; whether another program's requests, or anything else, can
+do the same was not tried, and the program cannot reset the port by itself.
+That pulling the plug brings the answers back was not tried either: only a
+reset of the port was. How many counts one
 click of the knob gives, what the pads beside a struck one show, and how a
 strike sounds for its pressure. The look of the pages other than the first.
 That a read which returns at once had a report waiting in the kernel, that the

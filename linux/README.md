@@ -321,6 +321,12 @@ Known limits:
   itself, and it can be older than the answer. The 25 ms are a guess, not a
   measurement. A Mikro that does not answer, or that takes more than 30 ms
   for it, is not asked again until it is plugged in again.
+- A Mikro can stop answering requests while its pads still report: a request
+  with too little room for the answer does that to it (measured, see
+  `HARDWARE.md`). VS Studio leaves room for its longest report, so its own
+  requests do not. If another program did it, VS Studio says "The Maschine
+  Mikro stopped working" with a protocol error, again and again. It cannot
+  reset the port. Pull the Mikro's plug and put it in again.
 - ENTER is the exception: one that is found down is no yes, in a report and
   in an answer. After the Mikro was plugged in, and after reports that the
   kernel can have lost, nobody knows whether ENTER is up until the answer
