@@ -499,7 +499,9 @@ impl Worker {
             Said::Touched(touch, at) if now.saturating_sub(since(at)) > STALE => {
                 engine.mikro_let_go(now);
                 // PLAY or REC that was pressed into a running take still ends it.
-                if let Touch::Press(button @ (Button::Play | Button::Rec)) = touch {
+                if let Touch::Press(button @ (Button::Play | Button::Rec))
+                | Touch::Found(button @ (Button::Play | Button::Rec)) = touch
+                {
                     engine.mikro_pressed_late(button, since(at), now);
                 }
             }
@@ -1326,6 +1328,34 @@ mod tests {
         let sent = drain(&mut heard);
         let is_mmc = |part: &[u8]| part[..2] == [0xF0, 0x7F] && part[3] == 6;
         assert!(!sent.windows(4).any(is_mmc), "{sent:02X?}");
+    }
+
+    /// PLAY or REC went down while the Mikro's reports were lost, and its
+    /// thread found it still down. That is heard too late here. It ends a
+    /// take all the same, as any press of it that is heard late.
+    #[test]
+    fn play_or_rec_that_was_found_down_and_is_heard_late_still_ends_a_take() {
+        use vs_proto::Mmc;
+        let _alone = crate::alone();
+        for (index, (button, ends)) in
+            [(Button::Play, Mmc::Stop), (Button::Rec, Mmc::PunchOut)].into_iter().enumerate()
+        {
+            let folder = Folder::new(&format!("found-late-{index}"));
+            let mut bench = Bench::online();
+            bench.engine.mikro_open(true, bench.now);
+            bench.arm(0b100);
+            bench.engine.command(Command::Record { tracks: 0b100 }, bench.now).unwrap();
+            bench.speed = 2.756;
+            bench.run(1500);
+            assert!(bench.engine.state().record.is_on());
+            let (mut worker, mut heard) = from_bench(&folder, bench);
+            worker.transmit();
+            drain(&mut heard);
+            let found = Instant::now() - STALE - Duration::from_millis(50);
+            worker.mikro_said(Said::Touched(Touch::Found(button), found));
+            worker.transmit();
+            assert!(told(&worker, &mut heard, ends), "{button:?}");
+        }
     }
 
     /// What the recorder says can wait here until this thread hears it. The

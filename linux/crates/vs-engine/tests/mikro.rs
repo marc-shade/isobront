@@ -2039,3 +2039,131 @@ fn a_press_that_is_told_late_ends_a_take_and_starts_nothing() {
         assert!(!b.engine.state().mikro.arming, "{button:?}");
     }
 }
+
+/// A button went down while reports were lost, and it is still down when
+/// all that was kept is read. Then it is held: with REC a pad arms its
+/// track, and PLAY starts the recorder once.
+#[test]
+fn a_button_that_is_found_down_after_lost_reports_is_held() {
+    let mut b = bench();
+    b.engine.mikro_let_go(b.now);
+    b.run(100);
+    touch(&mut b, Touch::Found(Button::Rec));
+    assert!(b.engine.state().mikro.arming);
+    strike(&mut b, 3);
+    assert_eq!(b.engine.state().armed(), 0b100, "the pad arms its track");
+    touch(&mut b, Touch::Release(Button::Rec));
+    assert_eq!(b.engine.state().question, None, "REC was held for the pads");
+
+    let mut b = bench();
+    b.engine.mikro_let_go(b.now);
+    b.run(100);
+    touch(&mut b, Touch::Found(Button::Play));
+    assert_eq!(told(&mut b), ["play"]);
+}
+
+/// PLAY or REC was pressed into a running take while reports were lost. It
+/// was told late, and that ended the take. When it is found still down
+/// after that, it is the same press, and it does nothing more.
+#[test]
+fn a_late_press_that_ended_a_take_does_nothing_more_when_it_is_found_down() {
+    for (button, does) in [(Button::Play, "stop"), (Button::Rec, "punch out")] {
+        let mut b = bench();
+        records(&mut b);
+        let pressed = b.now;
+        b.run(600);
+        b.sent.clear();
+        b.engine.mikro_let_go(b.now);
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(50);
+        assert_eq!(told(&mut b), [does], "{button:?}");
+        touch(&mut b, Touch::Found(button));
+        assert_eq!(told(&mut b), [""; 0], "{button:?}");
+        assert!(!b.engine.state().mikro.arming, "{button:?}");
+
+        // It was let go before anyone asked. Reports are lost once more
+        // later, and it is found down then: that is another press.
+        let mut b = bench();
+        records(&mut b);
+        let pressed = b.now;
+        b.run(600);
+        b.engine.mikro_let_go(b.now);
+        b.engine.mikro_pressed_late(button, pressed, b.now);
+        b.run(2000);
+        b.sent.clear();
+        b.engine.mikro_let_go(b.now);
+        b.run(100);
+        touch(&mut b, Touch::Found(button));
+        let did = !told(&mut b).is_empty() || b.engine.state().mikro.arming;
+        assert!(did, "{button:?}");
+    }
+
+    // Both were pressed into the take. Each one is the same press when it
+    // is found.
+    let mut b = bench();
+    records(&mut b);
+    let pressed = b.now;
+    b.run(600);
+    b.sent.clear();
+    b.engine.mikro_let_go(b.now);
+    b.engine.mikro_pressed_late(Button::Play, pressed, b.now);
+    b.engine.mikro_pressed_late(Button::Rec, pressed, b.now);
+    b.run(50);
+    assert_eq!(told(&mut b), ["stop", "punch out"]);
+    touch(&mut b, Touch::Found(Button::Rec));
+    touch(&mut b, Touch::Found(Button::Play));
+    assert_eq!(told(&mut b), [""; 0]);
+    assert!(!b.engine.state().mikro.arming);
+}
+
+/// ENTER that is found down after lost reports can be down since the loss.
+/// That is no yes, however long the question stood there since. Its next
+/// press is one.
+#[test]
+fn an_enter_that_is_found_down_when_it_is_asked_is_no_yes() {
+    let mut b = bench();
+    b.arm(0b1);
+    b.engine.control(Control::Ask, b.now).unwrap();
+    wait(&mut b, 600);
+    b.engine.mikro_let_go(b.now);
+    wait(&mut b, 600);
+    assert_eq!(lamp(&b, Button::Enter), 31, "a new press would count");
+    b.sent.clear();
+    touch(&mut b, Touch::Found(Button::Enter));
+    wait(&mut b, 300);
+    assert_eq!(told(&mut b), [""; 0]);
+    assert_eq!(b.engine.state().question.as_ref().map(|q| q.checking), Some(false), "it still asks");
+    touch(&mut b, Touch::Release(Button::Enter));
+    touch(&mut b, Touch::Press(Button::Enter));
+    wait(&mut b, 300);
+    assert_eq!(told(&mut b), ["record"]);
+}
+
+/// REC was pressed into a running take while reports were lost, and the
+/// recorder did not answer then: the take could not be ended. The recorder
+/// is back when REC is found still down. That press has not done its work,
+/// and it ends the take now.
+#[test]
+fn a_late_press_that_could_not_end_the_take_ends_it_when_it_is_found_down() {
+    let mut b = bench();
+    records(&mut b);
+    b.answering = false;
+    b.run(7000);
+    assert_ne!(b.engine.state().link, Link::Online);
+    assert!(b.engine.state().record.is_on());
+    b.run(600);
+    let pressed = b.now;
+    b.run(600);
+    b.sent.clear();
+    b.engine.mikro_let_go(b.now);
+    b.engine.mikro_pressed_late(Button::Rec, pressed, b.now);
+    b.run(50);
+    assert_eq!(told(&mut b), [""; 0], "nobody is there to be told");
+    b.answering = true;
+    b.run(3500);
+    assert_eq!(b.engine.state().link, Link::Online);
+    assert!(b.engine.state().record.is_on());
+    b.sent.clear();
+    touch(&mut b, Touch::Found(Button::Rec));
+    assert_eq!(told(&mut b), ["punch out"]);
+}

@@ -303,19 +303,33 @@ Known limits:
   them. Then nothing counts as held: winding ends, a yes from the Mikro that
   the recorder had not confirmed yet is taken back, and what was touched in
   the reports that were kept does nothing. ENTER counts again when the
-  question has stood on the display for a moment after that. The Mikro says
-  its buttons only when one changes, so a button that is still down counts
-  again with its next report, as one more press: PLAY held through this would
-  act twice, and REC or SHIFT may have to be pressed again. PLAY or REC that
+  question has stood on the display for a moment after that. PLAY or REC that
   went down in the reports that were kept still ends a recording that ran
   already.
-- ENTER is the exception: one that is found down is no yes. After the Mikro
-  was plugged in, and after reports that the kernel can have lost, nobody
-  knows whether ENTER is up until the Mikro reports its buttons once. Until
-  then the lamp of ENTER is dark. When ENTER is the first button that is
-  touched then, that press starts nothing and the next one does. When fewer
-  reports waited than the kernel keeps, none was lost, and ENTER counts as
-  before if the last of them shows it up.
+- The Mikro says its buttons only when one changes. So after such a loss, and
+  when it is plugged in, the program asks it which buttons are down and where
+  its knob is. A button that was up before the loss and is down in the answer
+  went down meanwhile: it does once what a press does, and it counts as held.
+  A button that was down before the loss can be held since then, so the
+  answer presses nothing for it. It counts again with the next report that
+  shows it down, as one more press: PLAY held through a loss acts twice if
+  another button is pressed before it is let go, and REC or SHIFT may have to
+  be pressed again. What is down when the Mikro is plugged in does nothing.
+  A press that began and ended within the lost reports is lost, but for PLAY
+  and REC that end a recording. The answer counts when the Mikro reports no
+  button for 25 ms after it: a report that comes sooner says the same by
+  itself, and it can be older than the answer. The 25 ms are a guess, not a
+  measurement. A Mikro that does not answer, or that takes more than 30 ms
+  for it, is not asked again until it is plugged in again.
+- ENTER is the exception: one that is found down is no yes, in a report and
+  in an answer. After the Mikro was plugged in, and after reports that the
+  kernel can have lost, nobody knows whether ENTER is up until the answer
+  counts or the Mikro reports its buttons once. Until then the lamp of ENTER
+  is dark, and that is a few hundredths of a second with a Mikro that
+  answers. When ENTER is the first button that is touched in that time, or
+  it was held through the loss, that press starts nothing and the next one
+  does. When fewer reports waited than the kernel keeps, none was lost, and
+  ENTER counts as before if the last of them shows it up.
 - When the program could not listen to the Mikro for half a second, what was
   touched before does nothing and nothing counts as held. Only PLAY and REC
   still end a recording that ran already when they were pressed. A wind also ends

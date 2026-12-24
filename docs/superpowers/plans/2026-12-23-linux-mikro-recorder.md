@@ -178,6 +178,24 @@ Known and left as they are:
 - A Record can be agreed to while the recorder winds.
 - The 63 kept reports and the 750 reports a second were counted on one unit.
 
+## What became different after the buttons were measured
+
+The guided run on the device (12-24) gave the tables of the buttons and the pads, and showed that the Mikro answers `GET_REPORT` for report 0x01 with what is down. Where this section says something else than the sections above, this section counts.
+
+- **The device is asked which buttons are down** (Q1, the rest of N15; over with this: the third "did not change" above, and the line that says it is not built). `Wire::ask` reads report 0x01 when the device is opened, and after a loss once all that the kernel kept is read. A button that was up before the loss and is down in the answer is told as `Touch::Found`: the engine presses it once and holds it. A button that was down before the loss can be held since then. It stays unknown until a report shows it, as before.
+- **The answer waits for the reports.** The answer and the reports come on two ways. The answer counts when nothing waits in the kernel 25 ms after it came and no report of the buttons came since (`LAG`). Such a report says all of it and takes the answer's place. A new loss drops an answer that waits.
+- **ENTER.** An answer that shows ENTER up ends the time in which nobody knows it (`unsure`), also at opening. `Touch::Found(Button::Enter)` is no yes in the engine. ENTER that was down before the loss and is down in the answer stays unknown.
+- **A late PLAY or REC that is found** has done its work: the engine keeps the buttons whose late press ended a recording (`Player::ended`) until the next loss, and a `Touch::Found` of one of them does nothing. If the late press could not be told to the recorder, the found one is a press.
+- **A Mikro that is slow to answer** (more than 30 ms) is not asked again while it is open, because its answer keeps the thread from reading.
+
+Known and left as they are, in place of the first and the fourth line of the list above:
+
+- ENTER starts nothing while nobody knows whether it is up: for about 25 ms after opening and after a loss with a Mikro that answers, until the next report of the buttons with one that does not, and for as long as it is held through a loss.
+- After a late PLAY acted as Stop, a PLAY that is still held starts playback only if a report shows it down before an answer counted.
+- A button that is held through a loss is pressed once more by the next report that shows it down.
+- A press that began and ended within lost reports is lost, but for PLAY and REC that end a recording.
+- The 25 ms are a guess. On the real Mikro only the answer was read (20 of 20, nothing held). No button was held through a loss there.
+
 ## Tasks
 
 - [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.

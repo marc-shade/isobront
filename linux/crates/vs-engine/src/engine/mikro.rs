@@ -118,6 +118,9 @@ pub enum Touch {
         pressure: u16,
     },
     Lift(u8),
+    /// This button went down while reports were lost, and it is still down
+    /// now that all of them are read.
+    Found(Button),
 }
 
 /// What the pads do.
@@ -268,6 +271,9 @@ pub(super) struct Player {
     unsure: bool,
     /// Since when the recorder records.
     records: Option<Duration>,
+    /// PLAY and REC, when a press of it that was told late ended the
+    /// recording. That press has done its work if it is found still down.
+    ended: Vec<Button>,
 }
 
 impl Engine {
@@ -356,6 +362,7 @@ impl Engine {
         self.now = now;
         self.end_winding(None);
         self.player.rec = None;
+        self.player.ended.clear();
         (self.state.mikro.shift, self.state.mikro.arming) = (false, false);
         self.take_back_mikros_yes("The Mikro's reports were lost. Nothing was recorded.");
         if let Some(named) = &mut self.player.named {
@@ -400,6 +407,9 @@ impl Engine {
             Touch::Turn(steps) => self.turn_knob(steps, at),
             Touch::Hit { pad, .. } if pad < 16 => self.hit(pad),
             Touch::Hit { .. } | Touch::Lift(_) => {}
+            // It can be down since the loss, and that is no yes.
+            Touch::Found(Button::Enter) => {}
+            Touch::Found(button) => self.found_down(button, at),
         }
     }
 
@@ -454,10 +464,24 @@ impl Engine {
         if !self.state.mikro.open || !ran || !self.state.record.is_on() {
             return;
         }
-        match button {
-            Button::Play => _ = self.run(Mmc::Stop),
-            Button::Rec => _ = self.run(Mmc::PunchOut),
-            _ => {}
+        let ended = match button {
+            Button::Play => self.run(Mmc::Stop),
+            Button::Rec => self.run(Mmc::PunchOut),
+            _ => false,
+        };
+        if ended {
+            self.player.ended.push(button);
+        }
+    }
+
+    /// A button that went down while reports were lost is pressed. But PLAY
+    /// or REC that ended a recording when it was told late is the same
+    /// press, and it has done its work.
+    fn found_down(&mut self, button: Button, at: Duration) {
+        if let Some(place) = self.player.ended.iter().position(|ended| *ended == button) {
+            self.player.ended.swap_remove(place);
+        } else {
+            self.press_button(button, at);
         }
     }
 

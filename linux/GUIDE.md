@@ -235,11 +235,13 @@ before the recording has begun takes the yes back, and so does winding at the
 recorder. A Mikro that is pulled out or switched off closes the question, in
 the window too.
 
-ENTER is dark right after the Mikro was plugged in, until you touch any other
-button once: it reports its buttons only when one changes, so until then
-nobody knows whether ENTER is held. The same holds after a moment in which the
-computer was too busy to read it. If ENTER is the first button that you press
-then, that press starts nothing. Press it again.
+ENTER is dark for a moment right after the Mikro was plugged in, and after a
+moment in which the computer was too busy to read it. The Mikro reports its
+buttons only when one changes, so the program asks it which ones are down, and
+until the answer counts nobody knows whether ENTER is held. That takes a few
+hundredths of a second; with a Mikro that does not answer it lasts until a
+button is touched. A press of ENTER in that time starts nothing. Press it
+again.
 
 While the recorder records, only PLAY, REC, the choice of a track and the knob
 work, so that a finger beside the button changes nothing. MUTE, SOLO and F1 to

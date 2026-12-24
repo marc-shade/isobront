@@ -107,6 +107,10 @@ const PICTURE: Duration = Duration::from_millis(50);
 /// this much time of them can wait: after one long time without a look, or
 /// after several shorter ones.
 const GAP: Duration = Duration::from_millis(60);
+/// How long a report of its buttons can come behind an answer and be older
+/// than it. This is not measured: its pads come every 1.3 ms, and a report
+/// of the buttons waits for no more than a few of them.
+const LAG: Duration = Duration::from_millis(25);
 const KEPT: usize = 64;
 /// The pads send a report every 1.33 ms. It is taken for a little less, so
 /// that what waits in the kernel is never taken for less than it is.
@@ -143,6 +147,12 @@ pub trait Wire: Send {
     /// knows. The read can come back long after that, and what was sent
     /// meanwhile waits there.
     fn found_empty(&self) -> Option<Instant> {
+        None
+    }
+    /// Asks it which buttons are down and where its knob stands: its report
+    /// with them, as they are now. None if it does not answer. A model that
+    /// is not asked says None.
+    fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
         None
     }
 }
@@ -206,6 +216,13 @@ impl Wire for Usb {
     fn found_empty(&self) -> Option<Instant> {
         self.empty
     }
+
+    fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
+        let mut report = [0; HANDS_LONG];
+        report[0] = HANDS;
+        let length = self.device.get_input_report(&mut report).ok()?;
+        (length == HANDS_LONG).then_some(report)
+    }
 }
 
 /// Light and contrast, each from 0 to 100, between numbers that never change.
@@ -226,6 +243,11 @@ fn find(devices: &Path) -> Option<PathBuf> {
 }
 
 // ---- reports ----
+
+/// Whether this button is one of those that are down.
+fn among(down: u32, button: Button) -> bool {
+    BUTTONS.iter().any(|(bit, it)| *it == button && down >> bit & 1 != 0)
+}
 
 /// What the hands did, from one report to the next.
 #[derive(Default)]
@@ -249,7 +271,24 @@ impl Hands {
 
     /// Whether the last report with the buttons had this one down.
     fn holds(&self, button: Button) -> bool {
-        BUTTONS.iter().any(|(bit, it)| *it == button && self.down >> bit & 1 != 0)
+        among(self.down, button)
+    }
+
+    /// It answered which buttons are down now and where its knob is. No
+    /// report said that since it forgot them. A button that was up before
+    /// reports were lost went down meanwhile: it is found, and held from
+    /// now on. One that was down before can be held since then, and that is
+    /// no press of it. It stays as unknown as it was. Gives what is down.
+    fn answered(&mut self, report: &[u8; HANDS_LONG], before: u32, mut found: impl FnMut(Button)) -> u32 {
+        let [_, a, b, c, d, knob] = *report;
+        let down = u32::from_le_bytes([a, b, c, d]);
+        (self.down, self.knob) = (down & !before, Some(knob & 15));
+        for (bit, button) in BUTTONS {
+            if self.down >> bit & 1 != 0 {
+                found(button);
+            }
+        }
+        down
     }
 
     /// A report of another length than it sends is none. Then nobody knows
@@ -408,6 +447,17 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
     // How many of those that the kernel kept were read, and whether one of
     // them said which buttons are down.
     let (mut read, mut seen) = (0, false);
+    // It is to be asked which buttons are down: when it is opened, and when
+    // reports were lost and all that the kernel kept is read. One that
+    // takes long to answer is not asked again.
+    let (mut owed, mut answers) = (true, true);
+    // What it answered, and when. That counts only if no report of its
+    // buttons comes for a while: such a report can be older than the answer
+    // or newer, and it says all of it by itself.
+    let mut answer: Option<([u8; HANDS_LONG], Instant)> = None;
+    // The buttons that were down before reports were lost, or before it was
+    // opened, and that no report has shown since.
+    let mut earlier = u32::MAX;
     loop {
         let before = Instant::now();
         let length = wire.read(&mut report, LOOK)?;
@@ -435,6 +485,10 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
             if kept == 0 {
                 say(Said::LetGo);
                 (read, seen) = (0, false);
+                earlier |= hands.down;
+                // What it answered is from before the loss. It is asked
+                // again when all that was kept is read.
+                (owed, answer) = (answers, None);
             } else {
                 // More were lost while it read these.
                 read = KEPT;
@@ -464,10 +518,30 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
                 say(Said::Touched(touch, looked));
             }
             if report[..length].first() == Some(&HANDS) {
-                unsure = None;
+                // It said all of it by itself.
+                (unsure, owed, answer, earlier) = (None, false, None, 0);
             }
             if let Some(found) = empty {
                 told = found;
+            }
+            // All that it sent before it answered is read by then.
+            let due =
+                |asked: Instant| empty.is_some_and(|found| found.saturating_duration_since(asked) >= LAG);
+            if owed {
+                owed = false;
+                let began = Instant::now();
+                answer =
+                    wire.ask().filter(|report| report[0] == HANDS).map(|report| (report, Instant::now()));
+                // Nobody looks meanwhile, and reports are lost when that takes long.
+                answers = began.elapsed() <= GAP / 2;
+            } else if let Some((report, _)) = answer.take_if(|(_, asked)| due(*asked)) {
+                let found = |button| say(Said::Touched(Touch::Found(button), looked));
+                let down = hands.answered(&report, earlier, found);
+                earlier &= down;
+                // ENTER that can be down since before the loss is as unknown as it was.
+                if !among(earlier, Button::Enter) {
+                    unsure = None;
+                }
             }
         } else {
             // From before the loss: it is old, and a press in it can have
@@ -976,11 +1050,32 @@ mod tests {
         /// When the last read found nothing that was kept, if it did: the
         /// report that it read was not there when the read began.
         empty: Option<Instant>,
+        /// What it answers when it is asked which buttons are down. None for
+        /// one that does not answer.
+        asked: Option<Answers>,
+    }
+
+    /// What a model answers, and where the reports go that it sends then.
+    type Answers = (Arc<Mutex<Asked>>, Sender<Vec<u8>>);
+
+    /// What a model answers that is asked which buttons are down.
+    #[derive(Default)]
+    struct Asked {
+        /// Its report with them, as they are now. Anything else is no answer.
+        now: Vec<u8>,
+        /// What it sends when it has answered. A real one can have sent a
+        /// report before its answer that comes only behind it.
+        late: Vec<Vec<u8>>,
+        /// How long it takes to answer.
+        slow: Duration,
+        /// When it answered the last time.
+        came: Option<Instant>,
     }
 
     impl Model {
         fn new(reports: Receiver<Vec<u8>>, heard: &Arc<Mutex<Heard>>) -> Self {
-            Self { reports, heard: heard.clone(), slow: Duration::ZERO, quiet: None, empty: None }
+            let (slow, quiet) = (Duration::ZERO, None);
+            Self { reports, heard: heard.clone(), slow, quiet, empty: None, asked: None }
         }
     }
 
@@ -1042,6 +1137,27 @@ mod tests {
         fn found_empty(&self) -> Option<Instant> {
             self.empty
         }
+        fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
+            let (asked, reports) = self.asked.as_ref()?;
+            let slow = asked.lock().unwrap().slow;
+            thread::sleep(slow);
+            let mut asked = asked.lock().unwrap();
+            for late in asked.late.drain(..) {
+                reports.send(late).unwrap();
+            }
+            asked.came = Some(Instant::now());
+            asked.now.as_slice().try_into().ok()
+        }
+    }
+
+    /// One that answers when it is asked which buttons are down, and what it
+    /// answers. The test changes that as its buttons change.
+    fn plugged_and_asked(now: Vec<u8>) -> (MikroAt, Sender<Vec<u8>>, Arc<Mutex<Asked>>) {
+        let (sender, reports) = mpsc::channel();
+        let asked = Arc::new(Mutex::new(Asked { now, ..Asked::default() }));
+        let answers = Some((asked.clone(), sender.clone()));
+        let mut one = Some(Model { asked: answers, ..Model::new(reports, &Arc::default()) });
+        (MikroAt::Model(Box::new(move || one.take().map(|model| Box::new(model) as _))), sender, asked)
     }
 
     /// One that can be plugged in once, and its other ends.
@@ -1526,6 +1642,323 @@ mod tests {
         let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
         // The release of a press can be lost by then.
         until(|| !mikro.knows_enter());
+    }
+
+    /// Its buttons are told only when they change. So it is asked for them
+    /// when it is opened. Those that are down then were down before, and that
+    /// is no press: they are told when a report shows them, as without an
+    /// answer. But the knob is known from then on, and its first turn is told.
+    #[test]
+    fn it_is_asked_where_its_knob_is_when_it_is_opened() {
+        let (at, sender, _asked) = plugged_and_asked(held(&[Rec, Enter], 7));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        // Longer than it waits for a report that is older than the answer.
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "what was down before it was opened is no press");
+        assert!(!mikro.knows_enter(), "ENTER is down, and nobody knows since when");
+        sender.send(held(&[Rec, Enter], 8)).unwrap();
+        assert_eq!(touched(&inbox, 3), [Touch::Press(Enter), Touch::Press(Rec), Touch::Turn(1)]);
+    }
+
+    /// One that answers that ENTER is up: its next press is a new one, though
+    /// no report said yet which buttons are down.
+    #[test]
+    fn enter_that_it_answers_is_up_counts_when_it_goes_down() {
+        let (at, sender, _asked) = plugged_and_asked(held(&[], 0));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        until(|| mikro.knows_enter());
+        assert!(inbox.try_recv().is_err(), "nothing is down");
+        let sent = Instant::now();
+        sender.send(held(&[Enter], 0)).unwrap();
+        let told = touched_at(&inbox, 1);
+        assert_eq!(told[0].0, Touch::Press(Enter));
+        assert!(told[0].1 >= sent, "it was up, so this press is new");
+    }
+
+    /// A button that goes down while reports are lost is in what the kernel
+    /// kept, and nothing of that is told. No report comes for it again while
+    /// it stays down. So it is asked which buttons are down when all that was
+    /// kept is read. One that was up before the loss and is down now went
+    /// down meanwhile. One that was down before can be held since then, and
+    /// that is no press of it: it stays as unknown as without an answer.
+    #[test]
+    fn a_button_that_went_down_while_reports_were_lost_is_found_when_it_is_asked() {
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        sender.send(held(&[Shift], 3)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Shift)]);
+
+        // Nobody looked for a while. REC went down meanwhile, and SHIFT is
+        // down all the time.
+        asked.lock().unwrap().now = held(&[Shift, Rec], 3);
+        sender.send(away(100)).unwrap();
+        sender.send(held(&[Shift, Rec], 3)).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        let (_, Said::Late(Rec, _)) = next_of_all(&inbox) else {
+            panic!("REC among what was kept is said as late")
+        };
+        assert_eq!(touched(&inbox, 1), [Touch::Found(Rec)], "and it is still down when it is asked");
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "SHIFT was down before, and that is no press of it");
+
+        // The next report tells SHIFT as pressed once more, as without an
+        // answer. REC is known by now.
+        sender.send(held(&[Shift, Rec, Mute], 3)).unwrap();
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Shift), Touch::Press(Mute)]));
+        sender.send(held(&[Shift, Mute], 3)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Release(Rec)]);
+    }
+
+    /// Its answer and its reports come on two ways. A report of its buttons
+    /// that comes soon behind an answer can be older than the answer or
+    /// newer, and nobody knows which. Then the report counts, as without an
+    /// answer, and the answer does not.
+    #[test]
+    fn a_report_of_the_buttons_that_comes_behind_its_answer_counts_and_the_answer_does_not() {
+        // MUTE is down when it is asked after a loss. Then its pads come, and
+        // behind them a report that shows MUTE up again.
+        let (soon, waiting) = (
+            vec![held_up(1), pressed(&[]), held_up(2), held(&[], 3)],
+            // Nobody looks for a moment, and both wait in the kernel by then.
+            vec![away(35), pressed(&[]), held(&[], 3)],
+        );
+        for late in [soon, waiting] {
+            let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+            let (events, inbox) = mpsc::channel();
+            let mut mikro = Mikro::default();
+            opened(&mut mikro, at, &events, &inbox);
+            until(|| mikro.knows_enter());
+            {
+                let mut asked = asked.lock().unwrap();
+                (asked.now, asked.late) = (held(&[Mute], 3), late);
+            }
+            sender.send(away(100)).unwrap();
+            sender.send(pressed(&[])).unwrap();
+            let (_, Said::LetGo) = next_of_all(&inbox) else {
+                panic!("it says first that reports were lost")
+            };
+            thread::sleep(LAG * 4);
+            assert!(inbox.try_recv().is_err(), "it is up by its report, whatever it answered before");
+        }
+    }
+
+    /// A report of its buttons came behind all that was kept. It says all
+    /// of it, and so it is not asked.
+    #[test]
+    fn it_is_not_asked_when_a_report_said_which_buttons_are_down() {
+        let (at, sender, asked) = plugged_and_asked(held(&[], 15));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        until(|| mikro.knows_enter());
+        asked.lock().unwrap().now = held(&[Shift, Rec], 15);
+        sender.send(away(100)).unwrap();
+        for _ in 0..KEPT {
+            sender.send(pressed(&[])).unwrap();
+        }
+        sender.send(held(&[Shift, Rec], 15)).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Shift), Touch::Press(Rec)]));
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "they are told once");
+    }
+
+    /// A button that was down before one loss, and that was let go since, is
+    /// like any other in the next loss: it is found when it went down then.
+    #[test]
+    fn a_button_that_was_let_go_since_the_last_loss_is_found_in_the_next_one() {
+        let lose = |sender: &Sender<Vec<u8>>, inbox: &Receiver<Event>| {
+            sender.send(away(100)).unwrap();
+            sender.send(pressed(&[])).unwrap();
+            let (_, Said::LetGo) = next_of_all(inbox) else { panic!("it says first that reports were lost") };
+        };
+        // It came up while reports were lost, and its answer shows that.
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        sender.send(held(&[Shift], 3)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Shift)]);
+        lose(&sender, &inbox);
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "nothing is down");
+        asked.lock().unwrap().now = held(&[Shift], 3);
+        lose(&sender, &inbox);
+        assert_eq!(touched(&inbox, 1), [Touch::Found(Shift)]);
+
+        // It stayed down, and then a report showed it come up.
+        let (at, sender, asked) = plugged_and_asked(held(&[Shift], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        sender.send(held(&[Shift], 3)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Shift)]);
+        lose(&sender, &inbox);
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "it was down before");
+        sender.send(held(&[Shift, Mute], 3)).unwrap();
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Shift), Touch::Press(Mute)]));
+        sender.send(held(&[], 3)).unwrap();
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Release(Shift), Touch::Release(Mute)]));
+        asked.lock().unwrap().now = held(&[Shift], 3);
+        lose(&sender, &inbox);
+        assert_eq!(touched(&inbox, 1), [Touch::Found(Shift)]);
+    }
+
+    /// What is held through two losses was down before both. It is found
+    /// in neither.
+    #[test]
+    fn a_button_that_is_held_through_two_losses_is_not_found() {
+        let (at, sender, _asked) = plugged_and_asked(held(&[Shift], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        sender.send(held(&[Shift], 3)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Shift)]);
+        for _ in 0..2 {
+            sender.send(away(100)).unwrap();
+            sender.send(pressed(&[])).unwrap();
+            let (_, Said::LetGo) = next_of_all(&inbox) else {
+                panic!("it says first that reports were lost")
+            };
+            thread::sleep(LAG * 4);
+            assert!(inbox.try_recv().is_err(), "it was down before");
+        }
+    }
+
+    /// ENTER is held while reports are lost, and it comes up just when it is
+    /// asked. A report from before that comes behind the answer, and it
+    /// shows ENTER down. That is no new press of it.
+    #[test]
+    fn enter_in_a_report_that_is_older_than_the_answer_is_no_new_press() {
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        until(|| mikro.knows_enter());
+        let sent = Instant::now();
+        sender.send(held(&[Enter], 3)).unwrap();
+        let told = touched_at(&inbox, 1);
+        assert_eq!(told[0].0, Touch::Press(Enter));
+        assert!(told[0].1 >= sent, "it was up, so this press is new");
+        {
+            let mut asked = asked.lock().unwrap();
+            asked.now = held(&[Mute], 3);
+            asked.late = vec![held_up(2), held(&[Enter, Mute], 3), held(&[Mute], 3)];
+        }
+        sender.send(away(100)).unwrap();
+        sender.send(pressed(&[])).unwrap();
+        let lost = Instant::now();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        let told = touched_at(&inbox, 3);
+        let touches: Vec<Touch> = told.iter().map(|(touch, _)| *touch).collect();
+        assert_eq!(touches, [Touch::Press(Enter), Touch::Press(Mute), Touch::Release(Enter)]);
+        assert!(told[0].1 < lost, "ENTER can be down since before the loss");
+        assert!(told[1].1 >= lost, "MUTE is new");
+    }
+
+    /// As many reports were kept as the kernel can keep, and no more come
+    /// behind them. It is asked then too.
+    #[test]
+    fn it_is_asked_too_after_as_many_reports_as_the_kernel_keeps() {
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        until(|| mikro.knows_enter());
+        asked.lock().unwrap().now = held(&[Rec], 3);
+        sender.send(away(100)).unwrap();
+        sender.send(held(&[Rec], 3)).unwrap();
+        for _ in 0..KEPT - 1 {
+            sender.send(pressed(&[])).unwrap();
+        }
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        let (_, Said::Late(Rec, _)) = next_of_all(&inbox) else {
+            panic!("REC among what was kept is said as late")
+        };
+        assert_eq!(touched(&inbox, 1), [Touch::Found(Rec)]);
+        // The kernel can have lost a report with ENTER. It answered that
+        // ENTER is up.
+        until(|| mikro.knows_enter());
+    }
+
+    /// One that takes long to answer keeps its thread from looking, and
+    /// reports are lost by that. It is not asked again, and what it answered
+    /// is from before that loss.
+    #[test]
+    fn one_that_takes_long_to_answer_is_not_asked_again() {
+        let (at, _sender, asked) = plugged_and_asked(held(&[], 3));
+        asked.lock().unwrap().slow = GAP + Duration::from_millis(20);
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("its answer kept it from looking") };
+        thread::sleep(Duration::from_millis(400));
+        assert!(inbox.try_recv().is_err(), "it was asked once");
+        assert!(!mikro.knows_enter(), "and its answer does not count: reports were lost since");
+    }
+
+    /// It can take a moment to answer. A report that it sent before can
+    /// come behind the answer all the same. So the time in which such a
+    /// report counts runs from when the answer came, not from when it was
+    /// asked.
+    #[test]
+    fn the_time_for_a_report_behind_its_answer_runs_from_when_the_answer_came() {
+        let (at, sender, asked) = plugged_and_asked(held(&[], 3));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        until(|| mikro.knows_enter());
+        {
+            let mut asked = asked.lock().unwrap();
+            (asked.now, asked.slow) = (held(&[Mute], 3), LAG + Duration::from_millis(1));
+        }
+        sender.send(away(100)).unwrap();
+        sender.send(pressed(&[])).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        let (_, Said::Touched(Touch::Found(Mute), found)) = next_of_all(&inbox) else {
+            panic!("MUTE went down meanwhile")
+        };
+        let came = asked.lock().unwrap().came.expect("it was asked");
+        assert!(
+            found.saturating_duration_since(came) >= LAG,
+            "{:?} after its answer",
+            found.saturating_duration_since(came)
+        );
+    }
+
+    /// An answer that is no report of its buttons is none.
+    #[test]
+    fn an_answer_that_is_no_report_of_its_buttons_is_none() {
+        let (at, _sender, _asked) = plugged_and_asked(vec![PADS, 0, 0, 0, 0, 0]);
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        thread::sleep(LAG * 4);
+        assert!(inbox.try_recv().is_err(), "it goes on as without an answer");
+        assert!(!mikro.knows_enter(), "and nobody knows its buttons");
+    }
+
+    /// With a Mikro on the USB and nothing held on it. Another program can
+    /// have it open meanwhile.
+    #[test]
+    #[ignore = "needs a Maschine Mikro on the USB"]
+    fn the_real_one_answers_which_buttons_are_down() {
+        let path = find(Path::new("/sys/class/hidraw")).expect("no Mikro is plugged in");
+        let mut usb = Usb::open(&path).unwrap();
+        for _ in 0..20 {
+            let began = Instant::now();
+            let answer = usb.ask().expect("it did not answer");
+            let took = began.elapsed();
+            assert!(took < GAP / 2, "it took {took:?}");
+            assert_eq!(answer[..5], [HANDS, 0, 0, 0, 0], "no button is down");
+        }
     }
 
     /// No single time without a look is as long as the kernel can keep

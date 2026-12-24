@@ -280,20 +280,36 @@ and a pad struck softly, as one plays and hard. Every report was kept.
 | Pad 6 struck hard, four times | 2968, 3457, 3270 and 2770, each within the first five values. None reached 4095 |
 | Asking for report 0x01 (`GET_REPORT`) with PLAY held | `01 08 00 00 00 0e`, ten times of ten, in 0.08 to 0.63 ms. The Mikro sent nothing by itself meanwhile. After PLAY was let go: `01 00 00 00 00 0e` |
 | The same with REC held while the device was closed and opened again | the first answer was `01 04 00 00 00 0e`. The Mikro sent nothing by itself after it was opened. The answer holds the knob's place too: after three clicks it was `0f`, `00` and `01`, as the reports that were sent |
+| The same through the program's own code (`hidapi`), with nothing held and VS Studio reading the Mikro beside it | 20 answers of 20, each with no button down and each in less than 30 ms (the test `the_real_one_answers_which_buttons_are_down`, which runs only when it is asked for) |
 | VS Studio with it and the virtual VS-1680, by hand | pads 2, 3, 4, 3 and 2 chose those tracks. PLAY started the recorder and PLAY again stopped it at 00:00:07.5 |
 | The same, seen with a camera | the display showed `00:00:07.5`, the lamps of pad 2, SELECT and F1 were lit, and PLAY glowed. After Play was sent from a terminal the display counted on (`00:00:09.8` in one picture) and PLAY was lit; after Stop it glowed again |
 
 What the program makes of these: the tables of the buttons and the pads in
 `vs-link/src/mikro.rs` are these, and two tests there read the reports above.
 A strike's loudness comes from its pressure (`vs-engine/src/engine/pads.rs`):
-200 and less is the softest, 3400 and more the loudest. The program does not
-ask for report 0x01 yet. After lost reports and when the device is opened it
-could say exactly what is down, and ENTER would count at once.
+200 and less is the softest, 3400 and more the loudest.
+
+The program asks for report 0x01 when the device is opened, and after lost
+reports once all that the kernel kept is read (`Wire::ask`). A button that
+was up before the loss and is down in the answer is told as found
+(`Touch::Found`): it is pressed once and held. A button that was down before
+the loss stays unknown until a report shows it. ENTER that the answer shows up
+counts from then on; ENTER that is found down is no yes. The answer and the
+reports come on two ways, so the answer counts only when no report of the
+buttons comes for 25 ms after it and nothing waits in the kernel: such a
+report can be older than the answer or newer, and it says all of it by
+itself. The 25 ms are a guess from the 1.3 ms between two reports of the
+pads; how long a report really comes behind an answer was not measured. An
+answer that took more than 30 ms keeps the thread from reading, so that Mikro
+is not asked again while it is open.
 
 ## Gaps / not covered
 
 Of the Mikro: MUTE, SOLO, the knob, arming a track and a recording were not
-tried by hand on the real one, only with a model of it. How many counts one
+tried by hand on the real one, only with a model of it. A button that goes
+down while reports are lost was tried with the model only: on the real one
+only the answer itself was read, with nothing held, and how long a report of
+the buttons can come behind an answer is not known. How many counts one
 click of the knob gives, what the pads beside a struck one show, and how a
 strike sounds for its pressure. The look of the pages other than the first.
 That a read which returns at once had a report waiting in the kernel, that the
