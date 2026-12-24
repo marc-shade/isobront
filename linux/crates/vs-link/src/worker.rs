@@ -27,6 +27,8 @@ const BUSY: Duration = Duration::from_millis(2);
 const IDLE: Duration = Duration::from_millis(20);
 /// How often to look at which interfaces are plugged in.
 const SCAN: Duration = Duration::from_secs(1);
+/// A touch of the Mikro that this thread hears of later than this does nothing.
+const STALE: Duration = Duration::from_millis(500);
 /// How long a silent port is kept. Then the next one is tried, or the same one
 /// is opened again: after a USB reset an open port can stay silent.
 const TURN: Duration = Duration::from_secs(5);
@@ -474,17 +476,27 @@ impl Worker {
     fn mikro_said(&mut self, said: Said) {
         let now = self.shared.now();
         let mut engine = lock(&self.shared.engine);
+        let since = |at: Instant| at.saturating_duration_since(self.shared.started);
         match said {
-            // The engine hears of it at the next look, as of one switched on.
-            Said::Opened => self.mikro.opened(),
-            Said::Failed(why) => self.mikro.failed(&why),
-            Said::Touched(touch, at) => {
-                let at = at.saturating_duration_since(self.shared.started);
-                engine.mikro_touched_at(touch, at, now);
+            // The engine hears of it now: a touch can come right behind this.
+            Said::Opened => {
+                self.mikro.opened();
+                if engine.state().mikro.open != self.mikro.is_open() {
+                    engine.mikro_open(self.mikro.is_open(), now);
+                }
             }
+            Said::Failed(why) => self.mikro.failed(&why),
+            // This thread could not listen for a while. What a touch from
+            // then meant is over, and a release can be as old as it.
+            Said::Touched(_, at) if now.saturating_sub(since(at)) > STALE => engine.mikro_let_go(now),
+            Said::Touched(touch, at) => engine.mikro_touched_at(touch, since(at), now),
             Said::LetGo => engine.mikro_let_go(now),
             Said::Drawing => engine.mikro_draws(now),
-            Said::Drawn(page) => engine.mikro_drawn(&page, now),
+            Said::Drawn(page, at) => {
+                if !engine.mikro_drawn(&page, since(at), now) {
+                    self.mikro.show_again();
+                }
+            }
             Said::Gone(why) => {
                 self.mikro.gone(&why);
                 engine.mikro_open(false, now);
@@ -494,6 +506,10 @@ impl Worker {
 
     fn transmit(&mut self) {
         let mut engine = lock(&self.shared.engine);
+        if self.mikro.is_stuck() {
+            // Nobody hears now that a button is let go. So none is held.
+            engine.mikro_let_go(self.shared.now());
+        }
         let messages = engine.poll(self.shared.now());
         let played = engine.played();
         self.due = engine.next_due();
@@ -1030,11 +1046,7 @@ mod tests {
         assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
         // Its thread says that when it opened it. Nobody hears it here.
         worker.mikro_said(Said::Opened);
-        let device = {
-            let mut engine = lock(&worker.shared.engine);
-            engine.mikro_open(true, worker.shared.now());
-            engine.state().device
-        };
+        let device = lock(&worker.shared.engine).state().device;
         let has = |bytes: &[u8], command| {
             let wanted = mmc(device, command);
             bytes.windows(wanted.len()).any(|part| part == wanted)
@@ -1053,6 +1065,128 @@ mod tests {
         assert!(has(&after, Mmc::Stop), "{after:02X?}");
         let trouble = worker.mikro.look_after(false, &worker.shared.events);
         assert_eq!(trouble, None, "switched off, it is no trouble");
+    }
+
+    /// A worker with a recorder and this Mikro, which its thread has opened.
+    /// What goes to the recorder is checked with the second thing.
+    fn with_mikro(folder: &Folder, wire: impl crate::mikro::Wire + 'static) -> (Worker, File) {
+        let (path, heard) = folder.pipe("recorder");
+        let mut worker = online(&path);
+        worker.next_scan = Duration::MAX;
+        let mut wire = Some(Box::new(wire) as Box<dyn crate::mikro::Wire>);
+        worker.mikro.use_it(crate::MikroAt::Model(Box::new(move || wire.take())));
+        assert_eq!(worker.mikro.look_after(true, &worker.shared.events), None);
+        assert!(!lock(&worker.shared.engine).state().mikro.open, "its thread has not said so yet");
+        (worker, heard)
+    }
+
+    /// Whether this was sent to the recorder since the last time.
+    fn told(worker: &Worker, heard: &mut File, command: vs_proto::Mmc) -> bool {
+        let wanted = vs_proto::mmc(lock(&worker.shared.engine).state().device, command);
+        drain(heard).windows(wanted.len()).any(|part| part == wanted)
+    }
+
+    /// Its thread says that it opened it, and the first touch comes right
+    /// behind that: nobody looked in between.
+    #[test]
+    fn the_first_touch_of_a_mikro_counts() {
+        use vs_engine::{Button, Touch};
+        let _alone = crate::alone();
+        let folder = Folder::new("first");
+        let (mut worker, _heard) = with_mikro(&folder, Quiet);
+        worker.mikro_said(Said::Opened);
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Shift), Instant::now()));
+        assert!(lock(&worker.shared.engine).state().mikro.shift);
+    }
+
+    /// This thread was kept from listening for a while. What was touched
+    /// long before it listens again does nothing. And nothing counts as held
+    /// after that: a release can be as old.
+    #[test]
+    fn a_touch_that_is_heard_too_late_does_nothing() {
+        use vs_engine::{Button, Touch};
+        use vs_proto::Mmc;
+        let _alone = crate::alone();
+        let folder = Folder::new("stale");
+        let (mut worker, mut heard) = with_mikro(&folder, Quiet);
+        worker.mikro_said(Said::Opened);
+        worker.transmit();
+        drain(&mut heard);
+        let old = || Instant::now() - STALE - Duration::from_millis(50);
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Play), old()));
+        worker.transmit();
+        assert!(!told(&worker, &mut heard, Mmc::Play), "it would begin to play only now");
+
+        let now = Instant::now();
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Shift), now));
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Ahead), now));
+        worker.transmit();
+        assert!(told(&worker, &mut heard, Mmc::Forward));
+        worker.mikro_said(Said::Touched(Touch::Turn(1), old()));
+        assert!(!lock(&worker.shared.engine).state().mikro.shift, "nothing is held after that");
+        worker.transmit();
+        assert!(told(&worker, &mut heard, Mmc::Stop), "and the wind ends");
+
+        // One that waited for less than that counts.
+        let young = Instant::now() - STALE + Duration::from_millis(100);
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Shift), young));
+        assert!(lock(&worker.shared.engine).state().mikro.shift);
+    }
+
+    /// A Mikro that says nothing, and takes no report while it is jammed.
+    struct Jammed(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::mikro::Wire for Jammed {
+        fn read(&mut self, _report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+            thread::sleep(limit);
+            Ok(0)
+        }
+        fn write(&mut self, _report: &[u8]) -> std::io::Result<()> {
+            while self.0.load(std::sync::atomic::Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+        fn light(&mut self, _on: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Its thread waits in a report that the Mikro does not take. It cannot
+    /// hear that the wind button is let go, so the worker ends the wind.
+    #[test]
+    fn a_mikro_that_takes_no_report_stops_winding() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use vs_engine::{Button, Touch};
+        use vs_proto::Mmc;
+        let _alone = crate::alone();
+        let folder = Folder::new("jammed");
+        let jammed = Arc::new(AtomicBool::new(false));
+        let (mut worker, mut heard) = with_mikro(&folder, Jammed(jammed.clone()));
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Opened));
+        // Its lamps and its first page are written while it takes them.
+        for _ in 0..20 {
+            worker.transmit();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!worker.mikro.is_stuck());
+        drain(&mut heard);
+
+        jammed.store(true, Ordering::Relaxed);
+        worker.mikro_said(Said::Touched(Touch::Press(Button::Ahead), Instant::now()));
+        worker.transmit();
+        assert!(told(&worker, &mut heard, Mmc::Forward));
+        worker.transmit();
+        assert!(!told(&worker, &mut heard, Mmc::Stop), "it winds while its thread looks");
+        // The lamp of the button is to light now, and that report is not taken.
+        let began = Instant::now();
+        while !worker.mikro.is_stuck() {
+            assert!(began.elapsed() < Duration::from_secs(5), "its thread still looks");
+            thread::sleep(Duration::from_millis(1));
+        }
+        worker.transmit();
+        assert!(told(&worker, &mut heard, Mmc::Stop));
+        jammed.store(false, Ordering::Relaxed);
     }
 
     /// Tells the worker what the Mikro's thread says, as its loop does, up to
@@ -1115,7 +1249,7 @@ mod tests {
         }
         bench.run(300);
         let page = bench.engine.state().page();
-        bench.engine.mikro_drawn(&page, bench.now);
+        assert!(bench.engine.mikro_drawn(&page, bench.now, bench.now));
         bench.run(400);
         let Bench { engine, now, .. } = bench;
         let mut worker = worker(engine, now, Some(recorder(&path)));
@@ -1139,13 +1273,23 @@ mod tests {
         let question = |worker: &Worker| lock(&worker.shared.engine).state().question.clone().unwrap().number;
         let first = question(&worker);
         worker.transmit();
-        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn) if *drawn == page));
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn, _) if *drawn == page));
+        assert_eq!(enter(&worker), 0, "it stands there only since now");
+
+        // It says that it shows a page which is not the one to show by then.
+        // That page is not taken. So it is told the right one once more,
+        // also when that is the page that it was told last.
+        let other = vs_engine::Page::Text { lines: vec!["Other".into()], foot: None };
+        worker.mikro_said(Said::Drawn(other, Instant::now()));
+        worker.transmit();
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn, _) if *drawn == page));
+
         worker.shared.control(Control::Close { question: first }).unwrap();
         worker.shared.control(Control::Ask).unwrap();
         assert_ne!(question(&worker), first);
         assert_eq!(lock(&worker.shared.engine).state().page(), page, "the same words");
         worker.transmit();
-        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn) if *drawn == page));
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Drawn(drawn, _) if *drawn == page));
 
         // Reports were lost: SHIFT does not count as held any more.
         worker.mikro_said(Said::Touched(Touch::Press(Button::Shift), Instant::now()));

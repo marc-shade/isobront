@@ -2,7 +2,12 @@
 //! and knob do, and what its lamps show. How it is reached is not known here.
 //! What its display shows is in `page.rs`.
 
-use super::{Engine, STATUS, ms, page::Page, question::Pass, read_group};
+use super::{
+    Engine, ms,
+    page::Page,
+    question::{OTHER_TRACKS, Pass},
+    read_group,
+};
 use crate::{Command, Control, Link, Motion, Playback, Refusal, State};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -12,15 +17,12 @@ use vs_proto::{Bus, Mmc, Param, SendPart, Strip, TrackStatus, Unit};
 const QUESTION: Duration = ms(30_000);
 /// The display has named the tracks for this long before a yes counts for them.
 const READ: Duration = ms(300);
-/// How long the recorder has to say which tracks are armed, after a yes.
-const YES_WAITS: Duration = ms(1500);
 /// How long a sentence takes the place of the page.
 const MESSAGE: Duration = ms(2500);
 /// Steps of the knob that wait for the recorder longer than this are dropped.
 const STEPS_KEPT: Duration = ms(1000);
-/// For how long the knob owns the value that it set: see `surface.rs`.
-const GRIP: Duration = ms(500);
-/// A value that the recorder said this long ago is asked for again.
+/// A value that the recorder said this long ago is asked for again. One that
+/// the knob set itself counts as long, so that it goes on while it turns.
 const FRESH: Duration = ms(250);
 /// Steps that come faster than this count twice, and four times.
 const QUICK: Duration = ms(40);
@@ -234,15 +236,6 @@ struct Winding {
     moved: u64,
 }
 
-/// ENTER was pressed for these tracks. Recording waits until the recorder
-/// has said once more, after the press, that it is those.
-#[derive(Clone, Copy)]
-struct Yes {
-    question: u64,
-    tracks: u16,
-    at: Duration,
-}
-
 #[derive(Clone, Copy)]
 struct Named {
     question: u64,
@@ -265,7 +258,6 @@ pub(super) struct Player {
     set: Option<(Strip, Param, Duration)>,
     /// The tracks that the open question names on the display.
     named: Option<Named>,
-    yes: Option<Yes>,
     /// The open question was asked here.
     mine: Option<u64>,
 }
@@ -276,17 +268,14 @@ impl Engine {
         self.now = now;
         match control {
             Control::Ask => return self.ask_to_record(None),
-            Control::Start { question, tracks } => {
-                let open = self.state.question.as_ref();
-                if !open.is_some_and(|open| open.number == question) {
-                    return Err(Refusal::NotAsked);
-                }
-                self.command(Command::Record { tracks }, now)?;
-            }
+            Control::Start { question, tracks } => return self.say_yes(question, tracks, now, false),
             Control::Close { question } => {
-                let open = self.state.question.take_if(|open| open.number == question);
-                if open.is_some_and(|question| question.answered) {
-                    self.mikro_says("The Tracker pass did not start. The window says why.");
+                let open = self.state.question.as_ref().filter(|open| open.number == question);
+                if let Some(answered) = open.map(|open| open.answered) {
+                    self.close_question();
+                    if answered {
+                        self.mikro_says("The Tracker pass did not start. The window says why.");
+                    }
                 }
             }
             Control::Select { strip } if Strip::from_index(strip.index()) != Some(strip) => {
@@ -314,9 +303,15 @@ impl Engine {
         self.state.mikro.arming = false;
     }
 
-    /// A wind button is held. The recorder winds until it is let go.
-    pub(super) const fn mikro_winds(&self) -> bool {
-        self.player.winding.is_some()
+    /// A wind button is held, and the recorder still winds for it: nobody
+    /// told the transport anything else since.
+    pub(super) fn mikro_winds(&self) -> bool {
+        self.player.winding.is_some_and(|winding| winding.moved == self.moved)
+    }
+
+    /// What the display named until now is not what a yes would be said to.
+    pub(super) fn mikro_names_nothing(&mut self) {
+        self.player.named = None;
     }
 
     /// It was plugged in, or went away. Then nothing is held any more. One
@@ -327,7 +322,7 @@ impl Engine {
         self.end_winding(None);
         let went = self.state.mikro.open && !open;
         if went || self.state.question.as_ref().is_some_and(|q| self.player.mine == Some(q.number)) {
-            self.state.question = None;
+            self.close_question();
         }
         self.player = Player::default();
         let mikro = &mut self.state.mikro;
@@ -336,12 +331,19 @@ impl Engine {
 
     /// Reports from it were lost, so a button that was let go meanwhile may
     /// still count as held. Nothing is held any more: a button that really
-    /// is has to be pressed again.
+    /// is has to be pressed again. A press that took a yes back can be lost
+    /// too, so a yes from there does not count any more. And ENTER counts
+    /// only for what stood on the display for a moment after this: a button
+    /// that is still down is told as pressed once more.
     pub fn mikro_let_go(&mut self, now: Duration) {
         self.now = now;
         self.end_winding(None);
         self.player.rec = None;
         (self.state.mikro.shift, self.state.mikro.arming) = (false, false);
+        self.take_back_mikros_yes("The Mikro's reports were lost. Nothing was recorded.");
+        if let Some(named) = &mut self.player.named {
+            named.since = now;
+        }
     }
 
     /// The display begins to show another page. What it named until now is
@@ -362,22 +364,28 @@ impl Engine {
         if !self.state.mikro.open {
             return;
         }
+        // It can record by now, or the time for an answer can be over.
+        self.close_old_question();
+        let at = at.min(now);
         match touch {
-            Touch::Press(button) => self.press_button(button),
+            Touch::Press(button) => self.press_button(button, at),
             Touch::Release(button) => self.release_button(button),
-            Touch::Turn(steps) => self.turn_knob(steps, at.min(now)),
+            Touch::Turn(steps) => self.turn_knob(steps, at),
             Touch::Hit { pad, .. } if pad < 16 => self.hit(pad),
             Touch::Hit { .. } | Touch::Lift(_) => {}
         }
     }
 
-    /// This page went to the display. Only what the state still says was read there.
-    pub fn mikro_drawn(&mut self, page: &Page, now: Duration) {
+    /// This page went to the display at `at`. Only what the state still
+    /// says was read there. False if the display has to show another page by
+    /// now: then it is told so once more, also if that is the same page as
+    /// the one before this.
+    pub fn mikro_drawn(&mut self, page: &Page, at: Duration, now: Duration) -> bool {
         self.now = now;
         if *page != self.state.page() {
             // Something else is there now, so nothing of this is read any more.
             self.player.named = None;
-            return;
+            return false;
         }
         let question = self.state.question.as_ref().filter(|_| self.state.tracks_checked);
         let question = question.filter(|_| self.state.mikro.message.is_none()).map(|q| q.number);
@@ -387,7 +395,8 @@ impl Engine {
             .player
             .named
             .filter(same)
-            .or_else(|| question.map(|question| Named { question, tracks, since: self.now }));
+            .or_else(|| question.map(|question| Named { question, tracks, since: at.min(now) }));
+        true
     }
 
     pub(super) fn mikro_says(&mut self, text: impl Into<String>) {
@@ -401,10 +410,7 @@ impl Engine {
         if self.now >= self.player.message_ends {
             self.state.mikro.message = None;
         }
-        if self.player.turned.is_some_and(|at| self.now - at >= STEPS_KEPT) {
-            self.drop_steps();
-        }
-        self.yes_on();
+        self.drop_old_steps();
     }
 
     fn told(&mut self, command: Command) -> bool {
@@ -429,21 +435,21 @@ impl Engine {
     }
 
     /// Takes away what covers the page. True if this press was the answer to that.
-    fn uncover(&mut self, button: Option<Button>) -> bool {
+    fn uncover(&mut self, button: Option<Button>, at: Duration) -> bool {
         let message = self.state.mikro.message.take().is_some();
         if self.state.question.is_some() {
             match button {
-                Some(Button::Enter) => self.yes(),
-                _ => (self.state.question, self.player.yes) = (None, None),
+                Some(Button::Enter) => self.yes(at),
+                _ => self.close_question(),
             }
             return true;
         }
         message && button == Some(Button::Main)
     }
 
-    fn press_button(&mut self, button: Button) {
+    fn press_button(&mut self, button: Button, at: Duration) {
         self.state.mikro.shift |= button == Button::Shift;
-        if self.uncover(Some(button)) {
+        if self.uncover(Some(button), at) {
             return;
         }
         match button {
@@ -468,10 +474,10 @@ impl Engine {
             // Choosing a track is all that the pads do while it records.
             Button::Select => self.state.mikro.mode = MikroMode::Select,
             Button::F1 | Button::F2 | Button::F3 | Button::Mute | Button::Solo if !self.may_change() => {}
-            Button::F1 => self.state.mikro.turns = Turns::Level,
-            Button::F2 => self.state.mikro.turns = Turns::Pan,
-            Button::F3 if self.state.mikro.turns == Turns::Fx1 => self.state.mikro.turns = Turns::Fx2,
-            Button::F3 => self.state.mikro.turns = Turns::Fx1,
+            Button::F1 => self.turn_to(Turns::Level),
+            Button::F2 => self.turn_to(Turns::Pan),
+            Button::F3 if self.state.mikro.turns == Turns::Fx1 => self.turn_to(Turns::Fx2),
+            Button::F3 => self.turn_to(Turns::Fx1),
             Button::Mute => self.state.mikro.mode = MikroMode::Mute,
             Button::Solo => self.state.mikro.mode = MikroMode::Solo,
             _ => {}
@@ -513,87 +519,66 @@ impl Engine {
         }
     }
 
-    /// ENTER, while the question is open. It counts only for the tracks that
-    /// the display has named for a moment, and only once.
-    fn yes(&mut self) {
+    /// ENTER, pressed at `at` while the question is open. It counts only for
+    /// the tracks that the display had named for a moment by then, and only once.
+    fn yes(&mut self, at: Duration) {
         let Some(question) = self.state.question.clone() else { return };
-        if question.answered || self.player.yes.is_some() {
+        if question.answered || self.asked.yes_waits() || self.yes_to_another_pass() {
             return;
+        }
+        if let Some(why) = question.held {
+            return self.mikro_says(why);
         }
         self.check_tracks();
         if !self.state.tracks_checked {
             return;
         }
         if self.state.armed() == 0 {
-            self.state.question = None;
-            return;
+            return self.close_question();
         }
-        let Some(tracks) = self.enter_counts() else { return };
-        if let Pass::Held(why) = &self.asked.pass {
-            return self.mikro_says(why.clone());
+        if matches!(&self.asked.pass, Pass::Cued(_, target) if target.destinations != self.state.armed()) {
+            return self.mikro_says(OTHER_TRACKS);
         }
-        // Someone can have armed another track on the recorder since it was
-        // asked the last time. So it is asked once more, in front of all else.
-        self.player.yes = Some(Yes { question: question.number, tracks, at: self.now });
-        self.asks.retain(|ask| *ask != STATUS);
-        self.asks.push_front(STATUS);
-        self.tracks_wanted = true;
+        let Some(tracks) = self.enter_counts(at) else { return };
+        if let Err(why) = self.say_yes(question.number, tracks, at, true) {
+            self.mikro_says(why.to_string());
+        }
     }
 
-    /// The tracks that ENTER would say yes to now: those that the display
-    /// has named for long enough to read them.
-    fn enter_counts(&self) -> Option<u16> {
-        let question = self.state.question.as_ref().filter(|q| !q.answered)?;
+    /// The tracks that ENTER would say yes to at `at`: those that the
+    /// display has named for long enough by then to read them.
+    fn enter_counts(&self, at: Duration) -> Option<u16> {
+        let question = self.state.question.as_ref().filter(|q| !q.answered && q.held.is_none())?;
         let now = (question.number, self.state.armed());
         let named = self.player.named.filter(|n| (n.question, n.tracks) == now)?;
-        (self.state.tracks_checked && self.now - named.since >= READ).then_some(named.tracks)
-    }
-
-    /// The recorder said something, or time passed: a yes that waited for the
-    /// armed tracks can count now.
-    pub(super) fn yes_on(&mut self) {
-        let Some(yes) = self.player.yes else { return };
-        let open = self.state.question.as_ref().is_some_and(|q| q.number == yes.question && !q.answered);
-        if !open {
-            self.player.yes = None;
-            return;
-        }
-        if !self.tracks_at.is_some_and(|read| read > yes.at) {
-            if self.now - yes.at >= YES_WAITS {
-                self.player.yes = None;
-                self.mikro_says(
-                    "The recorder did not say in time which tracks are armed. Nothing was recorded.",
-                );
-            } else if !self.tracks_wanted {
-                // That was the answer to a question from before the press.
-                self.read_tracks();
-            }
-            return;
-        }
-        self.player.yes = None;
-        self.check_tracks();
-        // Other tracks than those are on the display in a moment.
-        if self.enter_counts() != Some(yes.tracks) {
-            return;
-        }
-        match self.asked.pass.clone() {
-            Pass::Held(why) => self.mikro_says(why),
-            Pass::Cued(pass, target)
-                if self.state.question.as_ref().is_some_and(|q| q.pass.as_ref() == Some(&pass))
-                    && self.asked.target == Some(target) =>
-            {
-                self.answer_pass();
-            }
-            Pass::Cued(..) => {
-                self.state.question = None;
-                self.mikro_says("The Tracker pass changed. Ask again.");
-            }
-            Pass::Free => _ = self.told(Command::Record { tracks: yes.tracks }),
-        }
+        let of_pass = match &self.asked.pass {
+            Pass::Free => true,
+            Pass::Held(_) => false,
+            Pass::Cued(_, target) => target.destinations == named.tracks,
+        };
+        let read = at.checked_sub(named.since).is_some_and(|shown| shown >= READ);
+        (self.state.tracks_checked && named.tracks != 0 && of_pass && read).then_some(named.tracks)
     }
 
     fn drop_steps(&mut self) {
         (self.player.steps, self.player.asked) = (0, None);
+    }
+
+    /// Steps that waited too long for the recorder's answer move nothing.
+    fn drop_old_steps(&mut self) {
+        if self.player.turned.is_some_and(|at| self.now.saturating_sub(at) >= STEPS_KEPT) {
+            self.drop_steps();
+        }
+    }
+
+    /// The knob turns another setting from now on. Steps for the one before
+    /// are over, and how quickly they came says nothing about the next ones.
+    fn turn_to(&mut self, turns: Turns) {
+        if self.state.mikro.turns != turns {
+            self.state.mikro.turns = turns;
+            self.drop_steps();
+            self.player.turned = None;
+        }
     }
 
     fn choose(&mut self, by: i8) {
@@ -606,6 +591,11 @@ impl Engine {
     /// Every choice counts, so that all who show the chosen strip follow the
     /// last one.
     fn select(&mut self, strip: Strip) {
+        if self.state.selected != strip {
+            // Steps of the knob were for the strip before.
+            self.drop_steps();
+            self.player.turned = None;
+        }
         self.state.selected = strip;
         self.state.chosen += 1;
     }
@@ -627,7 +617,7 @@ impl Engine {
     }
 
     fn hit(&mut self, track: u8) {
-        if self.uncover(None) {
+        if self.uncover(None, self.now) {
             return;
         }
         let strip = Strip::Track(track);
@@ -677,6 +667,7 @@ impl Engine {
 
     /// The recorder said something: steps that waited for that can go on.
     pub(super) fn knob_on(&mut self) {
+        self.drop_old_steps();
         self.drop_steps_for_another();
         if self.player.asked.is_some() {
             self.move_value();
@@ -702,21 +693,20 @@ impl Engine {
             let why = if offline { Refusal::NotConnected } else { Refusal::ValueUnknown };
             return self.mikro_says(why.to_string());
         };
-        let owns = |(s, p, at): (Strip, Param, Duration)| (s, p) == (strip, param) && self.now - at < GRIP;
+        if self.writing() && self.player.asked.is_some() {
+            // Steps that waited for the recorder's answer when the recording
+            // began move nothing, also if the answer comes now.
+            return self.drop_steps();
+        }
+        let owns = |(s, p, at): (Strip, Param, Duration)| (s, p) == (strip, param) && self.now - at < FRESH;
         let heard = self.hands.when_heard(strip, param);
         let old = heard.is_none_or(|heard| self.now - heard >= FRESH);
-        if old && !self.player.set.is_some_and(owns) {
-            if !self.writing() {
-                if self.player.asked.replace((strip, param)).is_none() {
-                    self.ask(read_group(param));
-                }
-                return;
+        // While it records it is asked nothing, and the last value counts.
+        if old && !self.player.set.is_some_and(owns) && !self.writing() {
+            if self.player.asked.replace((strip, param)).is_none() {
+                self.ask(read_group(param));
             }
-            // While it records it is asked nothing, and the last value counts.
-            // Steps from before, which still wait for their answer, do not.
-            if self.player.asked.is_some() {
-                return self.drop_steps();
-            }
+            return;
         }
         let steps = std::mem::take(&mut self.player.steps);
         self.player.asked = None;
@@ -775,7 +765,7 @@ impl Engine {
             Button::Previous => works(state.selected != Strip::Track(0), false),
             Button::Next => works(state.selected != Strip::Track(15), false),
             Button::Main => works(state.question.is_some() || mikro.message.is_some(), false),
-            Button::Enter => works(self.enter_counts().is_some() && self.player.yes.is_none(), true),
+            Button::Enter => works(self.enter_counts(self.now).is_some() && !self.asked.yes_waits(), true),
             Button::Play => works(online || state.takes_stop(), state.motion == Motion::Playing),
             Button::Rec if state.question.is_some() => works(blinks, true),
             Button::Rec => works(online, recording || mikro.arming),

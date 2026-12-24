@@ -47,6 +47,17 @@ fn next_number() -> u64 {
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// A question as the engine opens it, about this pass of another window.
+fn question(pass: Option<&str>) -> Question {
+    Question {
+        number: next_number(),
+        pass: pass.map(Into::into),
+        held: None,
+        checking: false,
+        answered: false,
+    }
+}
+
 /// Loud from this block on, and silent before.
 const LOUD: u32 = 20_000;
 
@@ -58,13 +69,14 @@ impl Desk for Fake {
     /// one: but for the yes, which is remembered as the recording that the
     /// engine starts for it.
     fn control(&self, control: Control) -> Result<(), SendError> {
-        let (state, sent, ..) = &mut *self.0.lock().unwrap();
+        let (state, sent, refuse, _) = &mut *self.0.lock().unwrap();
         match control {
             Control::Ask if state.question.is_some() => {}
-            Control::Ask => {
-                state.question = Some(Question { number: next_number(), pass: None, answered: false });
-            }
+            Control::Ask => state.question = Some(question(None)),
             Control::Start { question, tracks } => {
+                if let Some(refusal) = refuse {
+                    return Err((*refusal).into());
+                }
                 if state.question.take_if(|open| open.number == question).is_none() {
                     return Err(Refusal::NotAsked.into());
                 }
@@ -425,10 +437,7 @@ fn a_question_from_elsewhere_is_the_windows_too() {
         s.strips[2][Param::Status] = Value::Reported(2);
     });
     let mut w = window(&fake, 1600.0, 1.0);
-    let asked = |pass: Option<&str>| {
-        let question = Question { number: next_number(), pass: pass.map(Into::into), answered: false };
-        fake.change(|s| s.question = Some(question));
-    };
+    let asked = |pass: Option<&str>| fake.change(|s| s.question = Some(question(pass)));
     asked(None);
     w.run();
     assert!(shown(&w, "Record on track 3?") && shown(&w, "Start recording"));
@@ -548,6 +557,19 @@ fn a_choice_that_nobody_took_goes_back_to_the_one_that_all_have() {
     assert_eq!(fake.state().selected, Strip::Track(0));
 }
 
+/// As a mouse does it: it stays where it is from the press to the release,
+/// and frames are drawn between the two.
+fn mouse(w: &mut Harness<'_, Console>, pos: Pos2, pressed: bool) {
+    w.event(Event::PointerMoved(pos));
+    w.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    w.step();
+}
+
 /// The yes of a window is for the question that the window showed, and for
 /// the tracks that it named.
 #[test]
@@ -558,19 +580,7 @@ fn a_yes_is_for_what_was_asked_when_the_button_went_down() {
         s.strips[2][Param::Status] = Value::Reported(2);
     });
     let mut w = window(&fake, 1600.0, 1.0);
-    // As a mouse does it: it stays where it is from the press to the release,
-    // and frames are drawn between the two.
     let start = |w: &Harness<'_, Console>| w.get_by_label("Start recording").rect();
-    let mouse = |w: &mut Harness<'_, Console>, pos, pressed| {
-        w.event(Event::PointerMoved(pos));
-        w.event(Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-        w.step();
-    };
     w.key_press(Key::R);
     w.run();
     let pos = start(&w).center();
@@ -597,7 +607,7 @@ fn a_yes_is_for_what_was_asked_when_the_button_went_down() {
     // The question is closed elsewhere and asked again while the button is down.
     let pos = start(&w).center();
     mouse(&mut w, pos, true);
-    let again = Question { number: next_number(), pass: None, answered: false };
+    let again = question(None);
     fake.change(|s| s.question = Some(again.clone()));
     w.run_steps(3);
     assert!(start(&w).contains(pos), "the button of the new question is under the mouse");
@@ -608,7 +618,7 @@ fn a_yes_is_for_what_was_asked_when_the_button_went_down() {
 
     // A click that was on its way when the question changed.
     w.get_by_label("Start recording").click();
-    let third = Question { number: next_number(), pass: None, answered: false };
+    let third = question(None);
     fake.change(|s| s.question = Some(third.clone()));
     w.run();
     assert_eq!(fake.take(), []);
@@ -633,13 +643,23 @@ fn a_question_is_answered_once() {
         w.run();
         let asked = fake.state().question.clone().expect("the key asks");
         w.get_by_label(answer).click();
-        w.run();
+        // Up to the frame that tells the desk, and no further: the window
+        // has not seen yet that the question is gone.
+        for _ in 0..10 {
+            if fake.state().question.is_some() {
+                w.step();
+            }
+        }
         let started = if answer == "Cancel" { vec![] } else { vec![Command::Record { tracks: 0b100 }] };
         assert_eq!(fake.take(), started);
         // The state of a moment ago.
         fake.change(|s| s.question = Some(asked.clone()));
         w.run();
-        assert!(!shown(&w, "Record on track 3?"), "{answer}: it is not asked again");
+        assert!(!shown(&w, "Start recording"), "{answer}: it is not answered again");
+        // A no is over at once. A yes counts when the recorder has said once
+        // more which tracks are armed, and the question waits for that.
+        assert_eq!(shown(&w, "Record on track 3?"), answer != "Cancel", "{answer}");
+        assert_eq!(shown(&w, CHECKING), answer != "Cancel", "{answer}");
         assert_eq!(fake.take(), [], "{answer}");
         assert_eq!(fake.state().question, Some(asked), "{answer}: and nothing more is said to it");
         fake.change(|s| s.question = None);
@@ -648,6 +668,244 @@ fn a_question_is_answered_once() {
     w.key_press(Key::R);
     w.run();
     assert!(shown(&w, "Record on track 3?"), "the next one is asked");
+}
+
+/// What the question says while a yes waits for the recorder.
+const CHECKING: &str = "Asking the recorder once more which tracks are armed.";
+
+/// A desk whose engine has taken a yes and asks the recorder before it
+/// counts. Its state shows that when a test says so.
+struct Asking(Fake, Arc<Mutex<Vec<Control>>>);
+
+impl Desk for Asking {
+    fn state(&self) -> Arc<State> {
+        self.0.state()
+    }
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        self.0.send(command)
+    }
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        if matches!(control, Control::Start { .. }) {
+            self.1.lock().unwrap().push(control);
+            return Ok(());
+        }
+        self.0.control(control)
+    }
+}
+
+/// The window records nothing by itself. Its yes goes to the engine, which
+/// asks the recorder once more, and the question stays open until then.
+#[test]
+fn a_yes_waits_until_the_recorder_was_asked_once_more() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let mut w = window_at("asking", Asking(fake.clone(), said.clone()), vec2(1600.0, 900.0), 1.0);
+    w.key_press(Key::R);
+    w.run();
+    let asked = fake.state().question.clone().expect("the key asks");
+    let yes = Control::Start { question: asked.number, tracks: 0b100 };
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(*said.lock().unwrap(), [yes]);
+    assert_eq!(fake.take(), [], "the window records nothing itself");
+    assert_eq!(fake.state().question, Some(asked.clone()), "and it does not close the question");
+    assert!(shown(&w, "Record on track 3?") && shown(&w, CHECKING));
+    assert!(!shown(&w, "Start recording"), "one yes is enough");
+    // The state shows that the recorder is asked, and then that the yes did
+    // not count: other tracks were armed, or it did not answer.
+    fake.change(|s| s.question.as_mut().unwrap().checking = true);
+    w.run();
+    assert!(shown(&w, CHECKING) && !shown(&w, "Start recording"));
+    fake.change(|s| s.question.as_mut().unwrap().checking = false);
+    w.run();
+    assert!(shown(&w, "Start recording") && !shown(&w, CHECKING), "it can be said again at once");
+
+    // A state that never shows what became of the yes. The engine lets no
+    // yes wait for two seconds, so the window does not either.
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(*said.lock().unwrap(), [yes, yes]);
+    w.run_steps(100);
+    assert!(shown(&w, CHECKING) && !shown(&w, "Start recording"), "not before the engine has given up");
+    w.run_steps(30);
+    assert!(shown(&w, "Start recording") && !shown(&w, CHECKING));
+
+    // A no while the yes waits is a no.
+    w.get_by_label("Start recording").click();
+    w.run();
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.state().question, None);
+    assert_eq!(fake.take(), []);
+
+    // A yes from elsewhere, as from the Mikro, waits here in the same way.
+    let mut elsewhere = question(None);
+    elsewhere.checking = true;
+    fake.change(|s| s.question = Some(elsewhere.clone()));
+    w.run();
+    assert!(shown(&w, "Record on track 3?") && shown(&w, CHECKING) && !shown(&w, "Start recording"));
+    assert_eq!(said.lock().unwrap().len(), 3, "nothing was said to it here");
+}
+
+/// A yes that the engine does not take leaves the question as it is.
+#[test]
+fn a_refused_yes_says_why_and_can_be_said_again() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::R);
+    w.run();
+    let asked = fake.state().question.clone().expect("the key asks");
+    fake.0.lock().unwrap().2 = Some(Refusal::Busy);
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(w.query_by_label_contains("still asked to confirm the last change").is_some());
+    assert_eq!(fake.state().question, Some(asked), "nobody closed it");
+    assert!(shown(&w, "Start recording") && !shown(&w, CHECKING), "and yes can be said again");
+    fake.0.lock().unwrap().2 = None;
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b100 }]);
+}
+
+/// While the window with the Tracker's audio says why nothing can be
+/// recorded, no window offers a yes.
+#[test]
+fn nobody_can_say_yes_while_the_tracker_holds_the_recording() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    let why = "HDMI is for listening. Choose S/PDIF or RCA line to record.";
+    let mut held = question(None);
+    held.held = Some(why.into());
+    fake.change(|s| s.question = Some(held.clone()));
+    w.run();
+    assert!(shown(&w, "Record on track 3?") && shown(&w, why));
+    assert!(!shown(&w, "Start recording"));
+    // The reason goes, and the same question can be answered.
+    held.held = None;
+    fake.change(|s| s.question = Some(held.clone()));
+    w.run();
+    assert!(shown(&w, "Start recording") && !shown(&w, why));
+    // Other tracks are armed than those of a pass that is cued elsewhere.
+    let others = "The armed tracks are not those of the Tracker pass.";
+    let mut cued = question(Some("Mono mix to T4"));
+    cued.held = Some(others.into());
+    fake.change(|s| s.question = Some(cued));
+    w.run();
+    assert!(shown(&w, "Mono mix to T4") && shown(&w, others));
+    assert!(!shown(&w, "Start recording"));
+    assert!(!shown(&w, "Start it in the window that has the Tracker."), "nobody can start it now");
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.state().question, None);
+    assert_eq!(fake.take(), []);
+}
+
+/// A no stays a no, and the place of a button stays its own, whatever comes
+/// onto the question between the press and the release.
+#[test]
+fn a_press_on_cancel_is_never_a_yes() {
+    let fake = Fake::online();
+    // Track 3 was armed when the recorder said so last. Nobody asked since.
+    fake.change(|s| s.strips[2][Param::Status] = Value::Reported(2));
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::R);
+    w.run();
+    assert!(shown(&w, "Checking the tracks") && !shown(&w, "Start recording"));
+    let cancel = w.get_by_label("Cancel").rect();
+    mouse(&mut w, cancel.center(), true);
+    // The recorder answers while the button is down, and a yes can be said.
+    // The text above the buttons has two lines now, and had one.
+    fake.change(|s| s.tracks_checked = true);
+    w.run_steps(2);
+    let start = w.get_by_label("Start recording").rect();
+    let now = w.get_by_label("Cancel").rect();
+    // Less than half a point, which is how exactly a window is laid out.
+    let moved = (now.min - cancel.min).length().max((now.max - cancel.max).length());
+    assert!(moved < 0.5, "the no is where it was: {cancel:?} {now:?}");
+    assert!(start.left() >= cancel.right(), "and the yes is beside it");
+    mouse(&mut w, cancel.center(), false);
+    w.run();
+    assert_eq!(fake.take(), [], "nothing is recorded");
+    assert_eq!(fake.state().question, None, "the press was a no");
+
+    // A press on the place where the yes comes is no yes.
+    fake.change(|s| s.tracks_checked = false);
+    w.key_press(Key::R);
+    w.run();
+    assert!(!shown(&w, "Start recording"));
+    mouse(&mut w, start.center(), true);
+    fake.change(|s| s.tracks_checked = true);
+    w.step();
+    assert!(w.get_by_label("Start recording").rect().contains(start.center()), "the yes has its place");
+    mouse(&mut w, start.center(), false);
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(fake.state().question.is_some(), "and the question waits for an answer");
+
+    // A reason why nothing can be recorded comes between the press and the
+    // release of a no. The button is the same one, a little lower.
+    let hold = |on: bool| {
+        fake.change(|s| s.question.as_mut().unwrap().held = on.then(|| "The Tracker pass waits.".into()));
+    };
+    let before = w.get_by_label("Cancel").rect();
+    hold(true);
+    w.run();
+    let both = before.intersect(w.get_by_label("Cancel").rect());
+    assert!(both.is_positive(), "the button is still under a pointer that does not move");
+    hold(false);
+    w.run();
+    mouse(&mut w, both.center(), true);
+    hold(true);
+    w.step();
+    assert!(shown(&w, "The Tracker pass waits.") && !shown(&w, "Start recording"));
+    mouse(&mut w, both.center(), false);
+    w.run();
+    assert_eq!(fake.state().question, None, "a no counts whatever came meanwhile");
+    assert_eq!(fake.take(), []);
+}
+
+/// Another desk counts its questions and its choices anew. What the window
+/// remembers of the desk before says nothing about them.
+#[test]
+fn another_desk_begins_with_its_own_question_and_strip() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    let mut w = window_at("replaced", Alone(fake.clone()), vec2(1600.0, 900.0), 1.0);
+    // The window's own choice of a strip, which reaches nobody.
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert!(shown(&w, "Track 2 low gain"));
+    assert_eq!((fake.state().selected, fake.state().chosen), (Strip::Track(0), 0));
+    // And its own no, to a desk that never hears of it.
+    fake.change(|s| s.question = Some(question(None)));
+    w.run();
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert!(!shown(&w, "Record on track 3?"), "it was answered here");
+    assert!(fake.state().question.is_some());
+
+    // The desk after it has a question with the same number, and its strip
+    // was chosen as often as that of the desk before: never.
+    w.state_mut().desk_replaced();
+    w.run();
+    assert!(shown(&w, "Record on track 3?") && shown(&w, "Start recording"), "it is another question");
+    assert!(shown(&w, "Track 1 low gain") && !shown(&w, "Track 2 low gain"), "and the strip is the desk's");
 }
 
 #[test]

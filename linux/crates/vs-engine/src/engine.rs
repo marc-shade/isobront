@@ -201,6 +201,9 @@ struct Sample {
 struct Outstanding {
     ask: Ask,
     sent: Duration,
+    /// When it was sent for the first time. An answer after a repeat can be
+    /// the late one to that, so what it says is no newer than this.
+    first: Duration,
     attempt: u8,
     /// Which bytes of a data read have arrived.
     got: Vec<bool>,
@@ -231,6 +234,17 @@ impl Slot {
         };
         Some(Ask::Data { addr, count })
     }
+}
+
+/// A Record that waits to be sent.
+#[derive(Clone, Copy, Debug)]
+struct Unsent {
+    /// The tracks that were armed when it was agreed to.
+    armed: u16,
+    /// It starts a Tracker pass.
+    pass: bool,
+    /// What the recorder did before, as far as known.
+    before: (Record, Motion, bool),
 }
 
 /// Bookkeeping for one value we may change.
@@ -266,6 +280,8 @@ pub struct Engine {
     mtc: Mtc,
     now: Duration,
     urgent: VecDeque<Vec<u8>>,
+    /// The Record among them, until it is sent or taken back.
+    unsent: Option<Unsent>,
     /// Values changed not long ago.
     changes: BTreeMap<Slot, Change>,
     units: [UnitBook; 4],
@@ -304,10 +320,14 @@ pub struct Engine {
     /// for that.
     failed: Option<Ask>,
     retried: Option<Ask>,
+    /// A question that is asked again, and when it was asked first.
+    first_try: Option<(Ask, Duration)>,
     silent_since: Duration,
     /// Someone wants the tracks checked, and when that was last asked.
     tracks_wanted: bool,
     tracks_at: Option<Duration>,
+    /// When the V-Tracks were last asked for.
+    takes_at: Option<Duration>,
     song: [u8; 13],
     seq: Sequencer,
     hands: Hands,
@@ -324,6 +344,7 @@ impl Engine {
             mtc: Mtc::default(),
             now: Duration::ZERO,
             urgent: VecDeque::new(),
+            unsent: None,
             changes: Default::default(),
             units: Default::default(),
             audio: AudioBook::default(),
@@ -351,9 +372,11 @@ impl Engine {
             failures: 0,
             failed: None,
             retried: None,
+            first_try: None,
             silent_since: Duration::ZERO,
             tracks_wanted: false,
             tracks_at: None,
+            takes_at: None,
             song: [b' '; 13],
             seq: Sequencer::default(),
             hands: Hands::default(),
@@ -385,6 +408,7 @@ impl Engine {
         self.now = now;
         self.outstanding = None;
         self.asks.clear();
+        self.first_try = None;
         self.next_probe = now;
     }
 
@@ -433,6 +457,12 @@ impl Engine {
 
     /// Forgets everything that was read, and every change not sent yet.
     fn forget_values(&mut self) {
+        // A Record that was agreed to for what is forgotten now is not sent.
+        self.take_record_back();
+        if self.mikro_winds() {
+            // Letting go of the button that winds it will not be known any more.
+            self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
+        }
         self.state.print = None;
         self.state.strips = [StripState::default(); STRIPS];
         self.state.eq_mode = Value::Unknown;
@@ -453,15 +483,16 @@ impl Engine {
         self.last = None;
         self.still = None;
         self.tracks_wanted = false;
-        self.tracks_at = None;
+        (self.tracks_at, self.takes_at) = (None, None);
         self.changes = Default::default();
         self.meters = Change::default();
         self.hands.forget();
         self.mikro_forgets();
-        self.state.question = None;
+        self.close_question();
         self.restore = None;
         self.state.restoring = None;
         self.asks.clear();
+        self.first_try = None;
     }
 
     /// True when [`poll`](Self::poll) has work within the next few milliseconds.
@@ -536,8 +567,8 @@ impl Engine {
             return Err(Refusal::Busy);
         }
         self.state.print = Some(crate::PrintRun::waiting(&self.state, target, self.now));
-        self.state.question = None;
-        self.transport(Mmc::Record);
+        self.close_question();
+        self.record(true);
         self.state.commands += 1;
         Ok(self.state.commands)
     }
@@ -601,11 +632,14 @@ impl Engine {
             return Err(Refusal::NotConnected);
         }
         if command == Command::Identify {
-            // Nobody remembers afterwards that a wind button is held.
+            // Nobody remembers afterwards that a wind button is held. A Stop
+            // that still waits to be sent is owed to the recorder too.
+            let stop = mmc(self.state.device, Mmc::Stop);
             let winds = self.mikro_winds() && self.state.link == Link::Online;
+            let owed = winds || self.urgent.contains(&stop);
             self.connected(self.now);
-            if winds {
-                self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
+            if owed {
+                self.urgent.push_back(stop);
             }
             return Ok(());
         }
@@ -689,8 +723,8 @@ impl Engine {
                     return Err(Refusal::PassWaits);
                 }
                 self.check_record(tracks)?;
-                self.transport(Mmc::Record);
-                self.state.question = None;
+                self.record(false);
+                self.close_question();
             }
             Command::Transport { action: Mmc::Recall(8..) | Mmc::Store(8..), .. } => {
                 return Err(Refusal::OutOfRange);
@@ -775,7 +809,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Queues the Record that was agreed to for the tracks that are armed now.
+    fn record(&mut self, pass: bool) {
+        let before = (self.state.record, self.state.motion, self.state.motion_reported);
+        let armed = self.state.armed();
+        self.transport(Mmc::Record);
+        self.unsent = Some(Unsent { armed, pass, before });
+    }
+
+    /// A Record that was not sent yet is not sent any more. True if there
+    /// was one.
+    fn take_record_back(&mut self) -> bool {
+        let Some(unsent) = self.unsent.take() else { return false };
+        let record = mmc(self.state.device, Mmc::Record);
+        self.urgent.retain(|message| *message != record);
+        self.state.print = None;
+        (self.state.record, self.state.motion, self.state.motion_reported) = unsent.before;
+        if !unsent.pass {
+            // The song had begun with it.
+            self.end_song();
+        }
+        true
+    }
+
+    /// Whether the tracks that a Record was agreed to are still the armed
+    /// ones when it is sent. That they were is checked where it is taken.
+    fn check_unsent(&mut self) {
+        let Some(unsent) = self.unsent else { return };
+        if self.state.armed() != unsent.armed {
+            self.take_record_back();
+            let why = "Other tracks are armed than those that were agreed to. Nothing was recorded.";
+            self.state.notice = why.into();
+            self.mikro_says(why);
+        }
+    }
+
     fn transport(&mut self, action: Mmc) {
+        if matches!(action, Mmc::Stop | Mmc::PunchOut | Mmc::Rewind | Mmc::Forward | Mmc::LocateZero) {
+            // What ends a recording comes before one that did not begin yet.
+            self.take_record_back();
+            self.take_back_yes();
+        }
         if action != Mmc::Record {
             self.state.print = None;
         }
@@ -874,6 +948,9 @@ impl Engine {
         } else {
             self.clock(&message);
         }
+        if matches!(message, Incoming::Start | Incoming::Continue | Incoming::Stop) {
+            self.panel_moved();
+        }
         match message {
             Incoming::Start | Incoming::Continue => self.moves(Motion::Playing),
             Incoming::Stop => self.pressed(Mmc::Stop),
@@ -922,6 +999,14 @@ impl Engine {
         }
     }
 
+    /// The transport was told something on the recorder itself. What we told
+    /// it shortly before can come back as that, so then it does not count.
+    fn panel_moved(&mut self) {
+        if !self.just_commanded() {
+            self.moved += 1;
+        }
+    }
+
     /// A transport button was pressed on the recorder.
     fn pressed(&mut self, button: Mmc) {
         match button {
@@ -946,13 +1031,12 @@ impl Engine {
         }
     }
 
-    /// The recorder ended the pass itself. If its Record still waits here, it
-    /// is not sent any more: nothing would end that recording.
+    /// Stop or punch out came from the recorder itself. A Record that still
+    /// waits here is not sent any more, and a yes from before is none.
     fn cancel_print(&mut self) {
-        if self.state.print.take().is_some() {
-            let record = mmc(self.state.device, Mmc::Record);
-            self.urgent.retain(|message| *message != record);
-        }
+        self.take_record_back();
+        self.state.print = None;
+        self.take_back_yes();
     }
 
     fn just_commanded(&self) -> bool {
@@ -1015,7 +1099,10 @@ impl Engine {
     fn reply(&mut self, reply: Reply) {
         match reply {
             Reply::Identity(identity) => self.identified(identity),
-            Reply::Pressed(button) => self.pressed(button),
+            Reply::Pressed(button) => {
+                self.panel_moved();
+                self.pressed(button);
+            }
             Reply::Timecode(time) => self.state.timecode = Some(time),
             Reply::Remote(data) => self.remote_reply(&data),
             // Not the answer to a probe, but a sign of life.
@@ -1280,7 +1367,7 @@ impl Engine {
         let Some(open) = &mut self.outstanding else {
             return;
         };
-        let (ask, asked) = (open.ask, open.sent);
+        let (ask, asked, first) = (open.ask, open.sent, open.first);
         let Ask::Data { addr, .. } = ask else {
             return;
         };
@@ -1307,7 +1394,9 @@ impl Engine {
             }
         } else if ask == STATUS && self.tracks_wanted {
             self.tracks_wanted = false;
-            self.tracks_at = Some(asked);
+            self.tracks_at = Some(first);
+        } else if ask == read_group(Param::Take) {
+            self.takes_at = Some(first);
         }
         if let Some(restore) = self.restore.filter(|r| r.step == Step::Check && ask == read_row(r.row)) {
             self.row_read(restore);
@@ -1403,15 +1492,23 @@ impl Engine {
         if self.state.link == Link::Lost {
             return Vec::new();
         }
-        let mut out: Vec<_> = self.urgent.drain(..).collect();
+        self.check_unsent();
+        // What was asked for before a recording goes out before it.
+        let record = mmc(self.state.device, Mmc::Record);
+        let before = self.urgent.iter().position(|message| *message == record).unwrap_or(self.urgent.len());
+        let mut out: Vec<_> = self.urgent.drain(..before).collect();
         self.recording(self.writing());
         self.send_changes(&mut out);
+        out.extend(self.urgent.drain(..));
+        self.unsent = None;
         self.send_loads(&mut out);
         self.send_edit(&mut out);
         self.restore_routes(&mut out);
         self.run_task(&mut out);
         self.schedule();
         self.send_ask(&mut out);
+        // A Stop for a recorder that went silent just now does not wait.
+        out.extend(self.urgent.drain(..));
         self.check_tracks();
         out
     }
@@ -1562,18 +1659,15 @@ impl Engine {
     fn silent(&mut self, why: &str) {
         if self.state.link != Link::Silent {
             // It may only have stopped answering, and still wind for a button
-            // that is held. Letting go of that will not be known any more.
-            let winds = self.mikro_winds();
+            // that is held. So it is told to stop: see there.
             self.forget_values();
-            if winds {
-                self.urgent.push_back(mmc(self.state.device, Mmc::Stop));
-            }
             self.state.record = self.record_after_a_gap();
             self.state.link = Link::Silent;
             self.silent_since = self.now;
             self.recorder_silent();
         }
         self.asks.clear();
+        self.first_try = None;
         self.failures = 0;
         self.state.identity = None;
         self.state.notice = why.into();
@@ -1591,11 +1685,13 @@ impl Engine {
         let attempt = match &self.outstanding {
             Some(open) if self.now - open.sent < patience => return,
             Some(open) => {
-                let (ask, attempt) = (open.ask, open.attempt);
+                let (ask, attempt, first) = (open.ask, open.attempt, open.first);
                 if matches!(ask, Ask::Position | Ask::Audio(_)) && !self.may_write() {
                     return;
                 }
                 self.outstanding = None;
+                // Its late answer could pass for the one to the next question.
+                self.yes_unanswered(ask);
                 let unit = ask.start().and_then(Unit::locate).is_some();
                 let limit = match (ask, self.state.link) {
                     _ if unit => 1,
@@ -1607,6 +1703,7 @@ impl Engine {
                 };
                 if attempt < limit {
                     self.asks.push_front(ask);
+                    self.first_try = Some((ask, first));
                     attempt + 1
                 } else if ask == Ask::Identity {
                     self.silent(SILENT);
@@ -1674,7 +1771,9 @@ impl Engine {
 
     fn wait_for(&mut self, ask: Ask, attempt: u8, count: usize) {
         let got = vec![false; count];
+        let again = self.first_try.take_if(|(again, _)| *again == ask);
+        let first = again.map_or(self.now, |(_, first)| first);
         self.outstanding =
-            Some(Outstanding { ask, sent: self.now, attempt, got, points: Vec::new(), packet: 0 });
+            Some(Outstanding { ask, sent: self.now, first, attempt, got, points: Vec::new(), packet: 0 });
     }
 }

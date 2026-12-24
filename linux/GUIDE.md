@@ -69,7 +69,9 @@ says what to check, and it connects by itself when the recorder is back.
 1. Arm the tracks (coloured word on the track, or on the recorder).
 2. Press `R` or the record button. The question names the armed tracks, read
    from the recorder at that moment.
-3. Answer "Start recording".
+3. Answer "Start recording". The recorder is asked once more which tracks are
+   armed, and the question says so for a moment. If other tracks are armed by
+   then, nothing is recorded: the question names them, and you answer again.
 
 The recorder cannot report that it records. The display says "Record sent"
 until it stops. Look at the recorder's REC light.
@@ -221,12 +223,16 @@ To record with it:
    nothing is recorded: the display names the tracks as they are now, and you
    answer again.
 
-The window shows the same question, and you can answer it there. It is answered
-once: a yes for a question that was closed or replaced meanwhile starts
-nothing. A Tracker pass that is cued in the window is asked about with its
-name, and ENTER starts that pass. If the pass was changed after the question,
-the display says "The Tracker pass changed. Ask again." A Mikro that is pulled
-out or switched off closes the question, in the window too.
+The window shows the same question, and you can answer it there, with the same
+check. It is answered once: a yes for a question that was closed or replaced
+meanwhile starts nothing. A Tracker pass that is cued in the window is asked
+about with its name, and ENTER starts that pass. While something holds the pass
+back, the question says what: other tracks are armed than those of the pass,
+or the pass was changed after the question ("The Tracker pass changed. Ask
+again."). Then ENTER is dark and the window offers no "Start recording". A
+pass that changes after the yes closes the question. Stop, from anywhere,
+before the recording has begun takes the yes back. A Mikro that is pulled out
+or switched off closes the question, in the window too.
 
 While the recorder records, only PLAY, REC, the choice of a track and the knob
 work, so that a finger beside the button changes nothing. MUTE, SOLO and F1 to

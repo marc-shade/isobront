@@ -51,11 +51,21 @@ impl Default for Shown {
 struct Model {
     reports: Receiver<Vec<u8>>,
     shown: Arc<Mutex<Shown>>,
+    /// The report that was read last was not there when the read began.
+    waited: bool,
 }
 
 impl Wire for Model {
     fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
-        match self.reports.recv_timeout(limit) {
+        // As the kernel does: what it kept is there at once.
+        let kept = self.reports.try_recv();
+        self.waited = kept.is_err();
+        match kept.or_else(|_| self.reports.recv_timeout(limit)) {
+            // Nobody reads its reports for so many milliseconds.
+            Ok(sent) if sent.first() == Some(&0) => {
+                sleep(Duration::from_millis(sent[1].into()));
+                self.read(report, limit)
+            }
             Ok(sent) => {
                 report[..sent.len()].copy_from_slice(&sent);
                 Ok(sent.len())
@@ -81,6 +91,9 @@ impl Wire for Model {
         self.shown.lock().unwrap().light = on;
         Ok(())
     }
+    fn waited(&self) -> bool {
+        self.waited
+    }
 }
 
 /// The hands on it. It is plugged in again each time after it was pulled out.
@@ -96,7 +109,7 @@ impl Hands {
         let next = move || {
             let (sender, reports) = mpsc::channel();
             *cable.lock().unwrap() = Some(sender);
-            Some(Box::new(Model { reports, shown: shown.clone() }) as Box<dyn Wire>)
+            Some(Box::new(Model { reports, shown: shown.clone(), waited: true }) as Box<dyn Wire>)
         };
         (hands, MikroAt::Model(Box::new(next)))
     }
@@ -273,6 +286,43 @@ fn it_records_after_its_display_asked_and_enter_was_pressed() {
     });
     assert!(link.state().question.is_none());
     soon("REC", || hands.lamp(REC_LAMP) == BRIGHT);
+    hands.tap(PLAY);
+    until(&link, "stop", |s| s.motion == Motion::Stopped && s.record == Record::Off);
+}
+
+/// Nobody read its reports for a while, and ENTER was pressed meanwhile. That
+/// press is as old as the loss, and a press that took it back can be among
+/// what was lost. So it starts nothing.
+#[test]
+fn enter_from_before_lost_reports_records_nothing() {
+    let bench = Bench::new();
+    let link = bench.online();
+    let (hands, at) = Hands::new();
+    link.use_mikro(at);
+    until(&link, "Mikro", |s| s.mikro.open);
+    hands.hold(REC);
+    hands.strike(THIRD);
+    until(&link, "arm", |s| s.armed() == 0b100);
+    hands.hold(0);
+    sleep(Duration::from_millis(100));
+    hands.tap(REC);
+    until(&link, "question", |s| s.question.is_some() && s.tracks_checked);
+    let asked = link.state().page();
+    soon("the question on the display", || hands.shows(&asked));
+    sleep(Duration::from_millis(600));
+
+    hands.send(vec![0, 100]);
+    hands.tap(ENTER);
+    sleep(Duration::from_millis(1000));
+    let state = link.state();
+    assert_eq!((state.record, state.motion), (Record::Off, Motion::Stopped), "{}", state.notice);
+    assert!(state.question.is_some(), "it still asks");
+
+    // The question stood there for a moment since then, and ENTER is pressed now.
+    hands.tap(ENTER);
+    until(&link, "recording", |s| {
+        s.record == Record::Sent && s.motion == Motion::Playing && s.motion_reported
+    });
     hands.tap(PLAY);
     until(&link, "stop", |s| s.motion == Motion::Stopped && s.record == Record::Off);
 }

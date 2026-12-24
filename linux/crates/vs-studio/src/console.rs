@@ -99,6 +99,13 @@ impl Console {
         self.tracker.connection_result(result);
     }
 
+    /// Another desk counts its questions and its choices of a strip anew.
+    /// What the window remembers by their numbers is about the desk before.
+    pub fn desk_replaced(&mut self) {
+        self.chosen = None;
+        self.transport.forget_question();
+    }
+
     /// A fader held while the recorder went away or opened another song must
     /// not carry its old value over.
     fn let_go(&mut self, ui: &Ui, state: &State) {
@@ -420,7 +427,11 @@ impl Console {
             }
         }
         for control in std::mem::take(&mut self.transport.controls) {
+            let yes = matches!(control, Control::Start { .. });
             if let Err(error) = desk.control(control) {
+                if yes {
+                    self.transport.refused();
+                }
                 self.complain(ui, error.to_string());
             }
             // The state has it from now on.

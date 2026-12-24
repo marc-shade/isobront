@@ -244,7 +244,8 @@ from the device and tried on it, with a camera on its lamps and its display.
 |---|---|
 | All 52 lamps of buttons and pads | each one lit alone. All pads have a warm light, pads 9 to 16 a blue one too |
 | Time of a write | a quarter of the picture 5.0 ms (at most 8.7), all lamps 1.0 ms (at most 3.8) |
-| Reports the kernel keeps for a reader that does not look | 64 (`hidraw`), which is 85 ms of the pads' reports. Later ones are dropped, so a button's release can be lost. The program therefore takes nothing as held after 60 ms without a look, and once more after the 64 reports that were kept: a press among them can have lost its release |
+| Reports the kernel keeps for a reader that does not look | 64 (`hidraw`), which is 85 ms of the pads' reports. Later ones are dropped, so a button's release can be lost. The program therefore keeps count of how much time of reports can wait there: the time between two looks adds to it while a report was already waiting, and each pad report that is read takes 1.25 ms off. After a look that came more than 60 ms late, or when more than 60 ms of them wait, it takes nothing as held, tells nothing of the up to 64 reports that were kept (a press among them can have lost its release), and takes the first report after them as what is down |
+| Asking it for a report (`GET_REPORT`) | 0x01 answers with the six bytes of the buttons and the knob, `01 00 00 00 00 0f`, in 0.09 to 0.40 ms, with no button held. 0x20 answers with 11 bytes that begin with F8, not with the pads. With a button held this was not tried. The program does not ask yet; after lost reports it could say exactly what is down |
 | VS Studio with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
 
 What the program makes of these: a report 0x01 that is not 6 bytes long or a
@@ -256,7 +257,9 @@ only a part of is an error. All of it is tried with a model of the device.
 ## Gaps / not covered
 
 Of the Mikro: the bits of the buttons, the knob, the order of the pads and their
-pressure, and the look of the pages. The real VS-1680 was not used with it.
+pressure, and the look of the pages. That a read which returns at once had a
+report waiting in the kernel, that the pads send 750 reports a second on every
+unit, and how long the kernel lets a write wait. The real VS-1680 was not used with it.
 
 Of the MIDImix on the real recorder: the columns 2 to 8 except REC ARM 2, the
 middle knobs, a control that moved something on tracks 9 to 16, and moves

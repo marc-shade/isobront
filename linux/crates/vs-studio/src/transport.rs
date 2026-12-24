@@ -3,8 +3,9 @@
 use crate::{adjust::keys_are_free, theme, tracker::transfer, widgets};
 use egui::{
     Align, Align2, Color32, Event, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role,
-    Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Sense, Shape, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
+use std::time::Duration;
 use vs_engine::{Command, Control, Link, Motion, Pass, Record, State};
 use vs_proto::{Mmc, VTrack};
 
@@ -20,6 +21,20 @@ const BUTTONS: [(Mmc, &str, Key); 7] = [
 
 /// A bar narrower than this shows less.
 const NARROW: f32 = 1120.0;
+/// How long a yes of this window can wait for the recorder, at the most. The
+/// engine lets no yes wait as long as this.
+const SAID: f64 = 2.0;
+/// The room of "Start recording", whether the button is there or not. So no
+/// button comes under the pointer when it appears or goes.
+const START: f32 = 150.0;
+
+/// A yes that this window said, until the state shows what became of it.
+struct Said {
+    /// When, in the time of the window.
+    at: f64,
+    /// The state showed that the recorder is asked for it.
+    seen: bool,
+}
 
 #[derive(Default)]
 pub struct Transport {
@@ -39,6 +54,9 @@ pub struct Transport {
     /// The question that got its answer here. The state can still have it
     /// for a moment, and it is not answered a second time.
     answered: Option<u64>,
+    /// The yes to the open question that was said here. The engine asks the
+    /// recorder once more before it counts.
+    said: Option<Said>,
 }
 
 impl Transport {
@@ -109,7 +127,8 @@ impl Transport {
     /// The question before recording, while it is open.
     fn ask(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
         let Some(question) = &state.question else {
-            self.shown = None;
+            // It is over for all. A later one can have its number again.
+            self.forget_question();
             return;
         };
         let number = question.number;
@@ -119,6 +138,7 @@ impl Transport {
         let new = self.shown.replace(number) != Some(number);
         if new {
             (self.asking_for_print, self.reviewed) = (self.print.is_some(), None);
+            (self.answered, self.said) = (None, None);
         }
         if state.link != Link::Online || self.asking_for_print != self.print.is_some() {
             self.close(number);
@@ -134,27 +154,60 @@ impl Transport {
         if new && let Some(Ok(target)) = self.print {
             transfer::inspect(transfer::selected(state, target.plan, target.destinations), commands);
         }
+        let now = ui.input(|i| i.time);
+        // The yes of this window is over when the state shows that the
+        // recorder is not asked for it any more.
+        self.said.take_if(|said| {
+            said.seen |= question.checking;
+            said.seen && !question.checking || now - said.at >= SAID
+        });
+        if let Some(said) = &self.said {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64((said.at + SAID - now).max(0.0)));
+        }
+        let checking = question.checking || self.said.is_some();
         let tracks = state.armed();
+        let own = self.pass();
         // The yes can also come from the Mikro, which leaves the start to the
         // window that has the pass.
         let elsewhere = question.pass.as_ref().filter(|_| self.print.is_none());
-        let mut yes = question.answered && state.tracks_checked && matches!(self.print, Some(Ok(_)));
+        // Why nobody can say yes now. This window knows its own reason first.
+        let held = match &own {
+            Pass::Held(why) => Some(why.as_str()),
+            Pass::Free | Pass::Cued(..) => question.held.as_deref(),
+        };
+        let possible = state.tracks_checked
+            && tracks != 0
+            && held.is_none()
+            && elsewhere.is_none()
+            && !checking
+            && !question.answered;
+        let mut said = false;
         let frame = Frame::window(ui.style()).inner_margin(20);
         let modal = Modal::new(egui::Id::unique(("record", number))).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new(state.question_text()).font(theme::text(18.0)));
-            ui.label(
-                RichText::new(if !state.tracks_checked {
-                    "Reading from the recorder which tracks are armed."
-                } else if tracks == 0 {
-                    "Arm the tracks you want to record on first."
-                } else {
-                    "This replaces what is there now, from the current position on."
-                })
-                .color(theme::DIM),
-            );
-            match &self.print {
-                Some(Ok(target)) => {
+            let about = if !state.tracks_checked {
+                "Reading from the recorder which tracks are armed."
+            } else if question.answered {
+                "The Tracker pass starts."
+            } else if checking {
+                "Asking the recorder once more which tracks are armed."
+            } else if tracks == 0 {
+                "Arm the tracks you want to record on first."
+            } else {
+                "This replaces what is there now, from the current position on."
+            };
+            // Two lines, whether the text has one or two: the buttons stay
+            // where they are when the recorder answers.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let lines = ui.painter().layout("\n".into(), font, theme::DIM, f32::INFINITY).size().y;
+            let room = vec2(ui.available_width(), lines);
+            ui.allocate_ui(room, |ui| {
+                ui.set_min_size(room);
+                ui.label(RichText::new(about).color(theme::DIM));
+            });
+            match &own {
+                Pass::Cued(_, target) => {
                     ui.add_space(8.0);
                     let plan = target.plan;
                     ui.colored_label(theme::LCD, transfer::heading(plan, target.destinations));
@@ -203,51 +256,80 @@ impl Transport {
                         ui.colored_label(theme::MUTE, "Confirm Digital In Lock on the recorder first.");
                     }
                 }
-                Some(Err(why)) => {
-                    ui.colored_label(theme::MUTE, why);
-                }
-                None => {
+                Pass::Held(_) => {}
+                Pass::Free => {
                     if let Some(pass) = elsewhere {
                         ui.add_space(8.0);
                         ui.colored_label(theme::LCD, pass);
-                        ui.colored_label(theme::MUTE, "Start it in the window that has the Tracker.");
+                        if held.is_none() {
+                            ui.colored_label(theme::MUTE, "Start it in the window that has the Tracker.");
+                        }
                     }
                 }
             }
+            if let Some(why) = held {
+                ui.colored_label(theme::MUTE, why);
+            }
             ui.add_space(12.0);
-            // For other tracks or another pass these are other buttons. A
-            // press that began before that is no click on them.
-            ui.push_id(format!("{tracks} {:?}", self.print), |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let possible = !matches!(self.print, Some(Err(_))) && elsewhere.is_none();
-                    if state.tracks_checked && tracks != 0 && possible {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Each button is a widget of its own, whatever is drawn beside
+                // it: a press that began on one is never a click on the other.
+                // For other tracks or another pass the yes is another button,
+                // and a press that began before that is no click on it.
+                let yes = ("record yes", number, tracks, format!("{:?}", self.print));
+                // As high as a button is, so the row is the same with and without it.
+                let high =
+                    ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+                let slot = vec2(START, high.max(ui.spacing().interact_size.y));
+                ui.scope_builder(UiBuilder::new().scope_id(egui::Id::unique(yes)), |ui| {
+                    if possible {
                         let text = RichText::new("Start recording").color(theme::ON_LIT);
-                        yes |= ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
+                        said = ui.add_sized(slot, egui::Button::new(text).fill(theme::RECORD)).clicked();
+                    } else {
+                        ui.allocate_space(slot);
                     }
-                    let name = if state.tracks_checked && tracks == 0 { "Close" } else { "Cancel" };
+                });
+                let name = if state.tracks_checked && tracks == 0 { "Close" } else { "Cancel" };
+                ui.scope_builder(UiBuilder::new().scope_id(egui::Id::unique(("record no", number))), |ui| {
                     if ui.button(name).clicked() {
                         ui.close();
                     }
                 });
             });
         });
-        if yes {
-            match &self.print {
-                Some(Ok(target)) => self.confirmed_print = Some((*target, number)),
-                None => self.controls.push(Control::Start { question: number, tracks }),
-                Some(Err(_)) => {}
-            }
+        if modal.should_close() {
+            // A no in the frame in which the yes came wins.
+            return self.close(number);
         }
-        if yes || modal.should_close() {
+        if let (true, Pass::Cued(_, target)) = (question.answered && state.tracks_checked, &own) {
+            // The recorder said once more that the tracks are those of the
+            // pass. Only this window can start it.
+            self.confirmed_print = Some((*target, number));
             self.close(number);
+        } else if said {
+            // The engine asks the recorder once more which tracks are armed
+            // before the yes counts. The question stays open until then.
+            self.controls.push(Control::Start { question: number, tracks });
+            self.said = Some(Said { at: now, seen: false });
         }
     }
 
     /// The question with this number is over: here at once, and everywhere
-    /// when the engine has heard of it. A yes that was refused closes it too.
+    /// when the engine has heard of it.
     fn close(&mut self, number: u64) {
         self.controls.push(Control::Close { question: number });
         self.answered = Some(number);
+    }
+
+    /// The engine did not take the yes of this window. It can be said again.
+    pub(crate) fn refused(&mut self) {
+        self.said = None;
+    }
+
+    /// What is remembered by the number of a question is about a question
+    /// that is over, or about the desk before this one.
+    pub(crate) fn forget_question(&mut self) {
+        (self.shown, self.answered, self.said) = (None, None, None);
     }
 }
 
@@ -475,4 +557,184 @@ fn connection(ui: &mut Ui, state: &State, narrow: bool) {
         theme::DIM,
     );
     response.on_hover_text(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Modifiers, PointerButton};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use vs_engine::{PrintPlan, PrintTarget, Question, Value};
+    use vs_proto::Param;
+
+    const NUMBER: u64 = 7;
+    const HDMI: &str = "HDMI is for listening. Choose S/PDIF or RCA line to record.";
+
+    type Window = Harness<'static, (Transport, State)>;
+
+    /// The bar of the window that has the Tracker's audio, with a pass to
+    /// tracks 1 and 2 cued and the question about it open.
+    fn owner() -> (Window, PrintTarget) {
+        let plan = PrintPlan::Individual { pair: 0, bank: 0 };
+        let target = PrintTarget {
+            plan,
+            destinations: 0b11,
+            digital: false,
+            rate: 44_100,
+            takes: [0, 0],
+            epoch: 0,
+            revision: 0,
+        };
+        let mut state = State { link: Link::Online, motion: Motion::Stopped, ..State::default() };
+        (state.motion_reported, state.tracks_checked) = (true, true);
+        for track in 0..2 {
+            state.strips[track][Param::Status] = Value::Reported(2);
+        }
+        state.question = Some(Question {
+            number: NUMBER,
+            pass: Some(transfer::heading(plan, target.destinations)),
+            held: None,
+            checking: false,
+            answered: false,
+        });
+        let transport = Transport { print: Some(Ok(target)), ..Transport::default() };
+        let mut window = Harness::builder()
+            .with_size(vec2(1600.0, 900.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, (transport, state): &mut (Transport, State)| {
+                    transport.ui(ui, state, &mut false);
+                },
+                (transport, state),
+            );
+        window.run();
+        (window, target)
+    }
+
+    fn question(window: &mut Window) -> &mut Question {
+        window.state_mut().1.question.as_mut().expect("it is open")
+    }
+
+    /// The button of a mouse that is at `pos` already, and one frame with it.
+    /// A frame is drawn for every event, so there is only this one.
+    fn mouse(window: &mut Window, pos: Pos2, pressed: bool) {
+        window.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        window.step();
+    }
+
+    const YES: Control = Control::Start { question: NUMBER, tracks: 0b11 };
+    const CLOSE: Control = Control::Close { question: NUMBER };
+
+    /// The window with the pass records nothing for its own click either.
+    /// It starts the pass when the engine says that the recorder was asked
+    /// once more, whoever said the yes.
+    #[test]
+    fn the_pass_starts_when_the_engine_has_the_answer() {
+        let (mut w, target) = owner();
+        assert!(w.query_by_label("Record on tracks 1 and 2?").is_some());
+        w.get_by_label("Start recording").click();
+        w.run();
+        assert_eq!(w.state().0.controls, [YES]);
+        assert_eq!(w.state().0.confirmed_print, None, "not before the recorder was asked once more");
+        question(&mut w).checking = true;
+        w.run();
+        assert!(w.query_by_label("Start recording").is_none());
+        assert_eq!((&w.state().0.controls[..], w.state().0.confirmed_print), (&[YES][..], None));
+        (question(&mut w).checking, question(&mut w).answered) = (false, true);
+        w.run();
+        assert_eq!(w.state().0.confirmed_print, Some((target, NUMBER)));
+        assert_eq!(w.state().0.controls, [YES, CLOSE], "the question is over for this window");
+
+        // The yes came from the Mikro.
+        let (mut w, target) = owner();
+        question(&mut w).answered = true;
+        w.run();
+        assert_eq!(w.state().0.confirmed_print, Some((target, NUMBER)));
+        assert_eq!(w.state().0.controls, [CLOSE]);
+    }
+
+    /// A no in the frame in which the answer is seen first wins over it.
+    #[test]
+    fn a_no_in_the_frame_of_the_answer_starts_nothing() {
+        let (mut w, _) = owner();
+        question(&mut w).answered = true;
+        w.key_press(Key::Escape);
+        w.run();
+        assert_eq!(w.state().0.confirmed_print, None, "nothing is started");
+        assert_eq!(w.state().0.controls, [CLOSE], "and the question is closed for all");
+
+        // The button went down before the answer came, and comes up in the
+        // frame that shows the answer first.
+        let (mut w, _) = owner();
+        let cancel = w.get_by_label("Cancel").rect().center();
+        w.event(Event::PointerMoved(cancel));
+        w.step();
+        mouse(&mut w, cancel, true);
+        assert!(w.state().0.controls.is_empty());
+        question(&mut w).answered = true;
+        mouse(&mut w, cancel, false);
+        assert_eq!(w.state().0.confirmed_print, None);
+        assert_eq!(w.state().0.controls, [CLOSE]);
+        w.run();
+        assert_eq!((w.state().0.confirmed_print, &w.state().0.controls[..]), (None, &[CLOSE][..]));
+
+        // A button that is only held starts nothing and stops nothing.
+        let (mut w, target) = owner();
+        w.event(Event::PointerMoved(cancel));
+        w.step();
+        mouse(&mut w, cancel, true);
+        question(&mut w).answered = true;
+        w.step();
+        assert_eq!(w.state().0.confirmed_print, Some((target, NUMBER)));
+    }
+
+    /// With the Tracker on HDMI nothing can be recorded. The window says so
+    /// before the engine has heard of it, and starts nothing.
+    #[test]
+    fn a_window_that_only_listens_offers_no_yes() {
+        let (mut w, _) = owner();
+        assert!(w.query_by_label("Start recording").is_some());
+        w.state_mut().0.monitor_only = true;
+        w.run();
+        assert!(w.query_by_label(HDMI).is_some() && w.query_by_label("Start recording").is_none());
+        question(&mut w).answered = true;
+        w.run();
+        assert_eq!(w.state().0.confirmed_print, None);
+        assert!(w.state().0.controls.is_empty());
+    }
+
+    /// A question that is over for all is forgotten here too. A later one can
+    /// have its number again, when the program behind the window began anew.
+    #[test]
+    fn a_later_question_with_the_number_of_an_old_one_is_shown() {
+        let (mut w, _) = owner();
+        let open = w.state().1.question.clone();
+        w.key_press(Key::Escape);
+        w.run();
+        assert_eq!(w.state().0.controls, [CLOSE]);
+        assert!(w.query_by_label("Record on tracks 1 and 2?").is_none(), "it is over here at once");
+        w.state_mut().1.question = None;
+        w.run();
+        w.state_mut().1.question = open;
+        w.run();
+        assert!(w.query_by_label("Record on tracks 1 and 2?").is_some());
+        assert!(w.query_by_label("Start recording").is_some());
+    }
+
+    /// In the frame in which the pass starts, nobody is offered a yes to it.
+    #[test]
+    fn a_pass_that_starts_offers_no_yes() {
+        let (mut w, target) = owner();
+        question(&mut w).answered = true;
+        w.step();
+        assert!(w.query_by_label("The Tracker pass starts.").is_some());
+        assert!(w.query_by_label("Start recording").is_none());
+        assert_eq!(w.state().0.confirmed_print, Some((target, NUMBER)));
+    }
 }

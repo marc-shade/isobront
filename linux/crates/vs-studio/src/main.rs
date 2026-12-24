@@ -145,6 +145,12 @@ impl App {
         Self { console, desk, target, next, mikro: None }
     }
 
+    /// Every other desk than the first comes through here.
+    fn replace(&mut self, desk: Connection) {
+        self.desk = desk;
+        self.console.desk_replaced();
+    }
+
     fn update_connection(&mut self, ctx: &egui::Context) {
         if self.next.is_none() && self.console.request_connection() {
             // A shared connection already has a song. Never replace it with
@@ -164,7 +170,7 @@ impl App {
                         let mut engine = editor.engine.lock().unwrap();
                         let result = link.import_editor(&mut engine);
                         drop(engine);
-                        result.map(|()| self.desk = Connection::Owner(link)).map_err(|e| e.to_string())
+                        result.map(|()| self.replace(Connection::Owner(link))).map_err(|e| e.to_string())
                     }
                     Err(LinkError::InUse) => Err(
                         "The VS is already in use. Save in Arrange (6) and open the song in the connected Tracker (8).".into()
@@ -174,7 +180,7 @@ impl App {
                 };
                 self.console.connection_result(result);
             } else {
-                self.desk = opened.unwrap_or_else(|e| Connection::Shared(Failed::new(&e.to_string())));
+                self.replace(opened.unwrap_or_else(|e| Connection::Shared(Failed::new(&e.to_string()))));
             }
             if let (Connection::Owner(link), Some(mikro)) = (&self.desk, &mut self.mikro) {
                 link.use_mikro(mikro());

@@ -348,7 +348,14 @@ fn exercise(dir: &Path, digital: bool) {
         eprintln!("PASS V-Track changed during review. New confirmation required.");
     }
     click(&mut w, "Start recording");
-    wait(&link, "MIDI Start", |s| s.print.is_some_and(|p| p.started.is_some()));
+    // The yes goes to the engine, which asks the recorder once more which
+    // tracks are armed. The window starts the pass when it sees the answer.
+    let said = Instant::now();
+    while !link.state().print.is_some_and(|p| p.started.is_some()) {
+        assert!(said.elapsed() < Duration::from_secs(24), "Waiting for MIDI Start: {}", link.state().notice);
+        w.step();
+        sleep(Duration::from_millis(10));
+    }
     assert_eq!(link.state().session.playback, Playback::Stopped);
     assert_eq!(link.state().record, Record::Sent);
     assert!(link.send(Command::Song(SongCommand::Tempo { bpm: 100 })).is_err());

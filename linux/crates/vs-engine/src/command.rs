@@ -13,7 +13,9 @@ pub enum Control {
     Ask,
     /// Yes in a window to the question with this number: record on these
     /// tracks. Refused when that question is not open any more, so a no
-    /// that came first stays a no.
+    /// that came first stays a no. Nothing is recorded yet: the recorder is
+    /// asked once more which tracks are armed, and the yes counts only for
+    /// these.
     Start { question: u64, tracks: u16 },
     /// Close that question, if the one with this number is still open.
     /// Another one that was asked meanwhile stays.

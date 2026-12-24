@@ -209,6 +209,11 @@ mod tests {
         looks_like("question", &question);
         let refusal = vs_engine::Refusal::TracksUnchecked.to_string();
         looks_like("refusal", &Page::Text { lines: vs_engine::wrap(&refusal, 7), foot: None });
+        // The question about a Tracker pass, as the connected test waits for it.
+        let lines = ["Record on tracks 11", "and 12?", "Individual pair 2 of", "4 to T11 + T12"];
+        let tracker =
+            Page::Text { lines: lines.map(Into::into).into(), foot: Some("ENTER starts it".into()) };
+        looks_like("tracker", &tracker);
     }
 
     /// Whatever a page holds, nothing is drawn beside the display.

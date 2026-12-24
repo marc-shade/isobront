@@ -72,6 +72,27 @@ impl Mikro {
     fn shows(&self, page: &vs_engine::Page) -> bool {
         *self.display.lock().unwrap() == vs_link::mikro_picture(page)
     }
+
+    /// Its display as text: two rows of dots in a line, as the pictures that
+    /// were looked at once are kept.
+    fn dots(&self) -> String {
+        let display = self.display.lock().unwrap();
+        let set = |x: usize, y: usize| display[y / 8 * 128 + x] >> (y % 8) & 1 != 0;
+        let mut text = String::new();
+        for y in (0..64).step_by(2) {
+            let line: String = (0..128)
+                .map(|x| match (set(x, y), set(x, y + 1)) {
+                    (false, false) => '.',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (true, true) => '█',
+                })
+                .collect();
+            text += line.trim_end_matches('.');
+            text.push('\n');
+        }
+        text
+    }
 }
 
 type Window<'a> = Harness<'a, App>;
@@ -432,6 +453,11 @@ fn transfer_passes(w: &mut Window, client: &Client, mikro: &Mikro, dir: &Path, d
             let state = w.state().desk.state();
             let pass = state.question.as_ref().and_then(|question| question.pass.clone());
             assert!(pass.is_some_and(|pass| state.page().text().contains(&pass[..4])));
+            // The whole pass, written here from the plan and its two tracks:
+            // the fourth one sends the second pair to tracks 11 and 12.
+            assert_eq!(plan, PrintPlan::Individual { pair: 1, bank: 1 });
+            let pass = state.question.as_ref().and_then(|question| question.pass.as_deref());
+            assert_eq!(pass, Some("Individual   pair 2 of 4   to T11 + T12"));
         }
         if sparse {
             let track = [2, 7][n];
@@ -461,17 +487,30 @@ fn transfer_passes(w: &mut Window, client: &Client, mikro: &Mikro, dir: &Path, d
             let asked = w.state().desk.state().page();
             let text = asked.text();
             assert!(text.starts_with("Record on") && text.ends_with("[ENTER starts it]"), "{text}");
+            // Every line of it, written here and not taken from the program.
+            let lines = ["Record on tracks 11", "and 12?", "Individual pair 2 of", "4 to T11 + T12"];
+            let wanted = vs_engine::Page::Text {
+                lines: lines.map(Into::into).into(),
+                foot: Some("ENTER starts it".into()),
+            };
+            assert_eq!(asked, wanted);
             wait(w, "the question on its display", |_, s| s.page() == asked && mikro.shows(&asked));
             let named = Instant::now();
             wait(w, "time to read", |_, _| named.elapsed() > Duration::from_millis(800));
             assert!(mikro.shows(&asked), "it still asks that");
+            // Its dots are those of the kept picture. No program draws this one.
+            let picture = include_str!("../../vs-link/src/mikro/pages/tracker.txt");
+            assert!(mikro.dots() == picture, "the display shows\n{}", mikro.dots());
             mikro.tap(ENTER);
         } else {
             click(w, "Start recording");
         }
-        // The window takes the question away in the frame after the state has none.
+        // The window takes the question away in the frame after the state has
+        // none. Its button goes sooner: while the recorder is asked once more.
         wait(w, "MIDI Start", |w, s| {
-            s.print.is_some_and(|run| run.started.is_some()) && w.query_by_label("Start recording").is_none()
+            s.print.is_some_and(|run| run.started.is_some())
+                && w.query_by_label("Start recording").is_none()
+                && w.query_by_label_contains("Record on track").is_none()
         });
         assert!(w.state().desk.state().question.is_none());
         assert_eq!(w.state().desk.state().print.unwrap().target, reviewed);

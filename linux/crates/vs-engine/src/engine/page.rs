@@ -128,20 +128,22 @@ impl State {
         }
         if let Some(question) = &self.question {
             let armed = self.tracks_checked && self.armed() != 0;
-            let more = match &question.pass {
+            let more = match (&question.held, &question.pass) {
                 _ if !self.tracks_checked => "",
+                (Some(held), _) => held,
                 _ if !armed => "Hold REC and press a pad to arm it.",
-                Some(pass) => pass,
-                None => "This replaces what is there now.",
+                (None, Some(pass)) => pass,
+                (None, None) => "This replaces what is there now.",
             };
             let mut lines = wrap(&self.question_text(), LINES - 1);
             let room = LINES - 1 - lines.len();
             if room > 0 && !more.is_empty() {
                 lines.extend(wrap(more, room));
             }
-            let foot = match question.answered {
-                true => Some("Starting the pass".into()),
-                false => armed.then(|| "ENTER starts it".into()),
+            let foot = match (question.answered, question.checking) {
+                (true, _) => Some("Starting the pass".into()),
+                (false, true) => Some("Checking the tracks".into()),
+                (false, false) => (armed && question.held.is_none()).then(|| "ENTER starts it".into()),
             };
             return Page::Text { lines, foot };
         }

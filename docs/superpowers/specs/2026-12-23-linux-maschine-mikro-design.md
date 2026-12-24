@@ -68,6 +68,8 @@ The rule stays as it is: `Record` is refused unless it names exactly the tracks 
 - What holds back REC in the window at this moment (local audio that plays, HDMI listening, the Tracker page without a cued pass) also holds it back on the Mikro, with the same sentence on the display.
 - While it is open the tracks are read again every second. ENTER counts only for the tracks that were on the display when it was pressed; if they changed meanwhile, the new ones are shown and it has to be pressed again.
 - ENTER does nothing until the recorder has said which tracks are armed.
+- Added after the reviews: a yes, on the Mikro or in the window, counts only when the recorder has said once more, after the yes, that the same tracks are armed. Until then the question stays open and says that it waits. With other tracks nothing is recorded, and the question names them.
+- Added after the reviews: while something holds a Tracker pass back, the question says what, and nobody can say yes.
 - Any other button or pad, a lost recorder, and an unplugged Mikro cancel it. One that was asked on the Mikro also ends after 30 seconds without an answer.
 - When a Tracker pass is cued in the window, the question names the pass and its tracks. ENTER is then the window's own "Start recording" for that pass, never a plain recording. The window checks the pass again before it starts. If it does not take the answer within a second, for example because it is hidden and not drawn, nothing is recorded and the display says that.
 

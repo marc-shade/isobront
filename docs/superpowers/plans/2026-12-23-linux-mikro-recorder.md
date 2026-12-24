@@ -109,7 +109,41 @@ These did not change, with the reason:
 - The half second after a step of the knob (finding 9, first part): without it every step of a turn would wait for an answer of the recorder.
 - A change of an input that was accepted before another client started the recording (finding 10): the order in a poll is the same for every control in the program, the MIDImix and the window included.
 - The queue from the device's thread to the worker has no upper end (finding 17): the worker takes all of it at each look, and a late ENTER is refused by the time it was read at.
-- The window's own "Start recording" takes a status of the tracks that is up to 3 s old, which is the rule that the proof covers.
+- The window's own "Start recording" takes a status of the tracks that is up to 3 s old, which is the rule that the proof covers. (Over since the second review: see below.)
+
+## What became different after the second review
+
+A second read-only review, of `3d57819..ca1075e`, said to hold the branch before recording. Where this section says something else than the two lists above, this section counts. These changed:
+
+- **One yes for the window and the Mikro.** `Control::Start { question, tracks }` and ENTER both go to `Engine::say_yes`. Nothing is recorded at once: the status of the tracks, and for a Tracker pass its V-Tracks, are asked for in front of all other questions. The yes counts when the answer to a question that was sent after the yes names the same tracks. It is good for 1.5 s from when it was said (`YES_GOOD`), for a Tracker pass for 1 s (`TO_START`), in which the window also has to start the pass. The window's "Start recording" sends no `Command::Record` any more. `Command::Record` itself is as it was, because the proof's test requires that.
+- `Question` has `held` (why nobody can say yes now), `checking` (a yes waits for the recorder) and `answered`. The question also opens while the Tracker holds the recording back, and shows the reason: the window's own one, "The armed tracks are not those of the Tracker pass." or "The Tracker pass changed. Ask again."
+- A pass that changes under a yes, waiting or answered, closes the question with that last sentence. A question without a yes stays open for the window that reviews the pass, held, and a yes to it closes it. When the pass that it was asked about is cued again, the reason goes away.
+- The time of an answer is the time at which its question was first sent (`Outstanding.first`). A late answer to a repeated question says nothing newer.
+- A Record that waits to be sent (`Unsent`) is checked again when it goes out: the armed tracks must still be those of the moment at which it was agreed to. That those were the agreed ones is checked in one place only, `check_record`. A second comparison with the agreed tracks hid the proof's wrong change `records-on-other-tracks`, and the gate could not try it. It is taken back by Stop or punch out, from here or from the recorder, by a wind or a return to zero, and when the song or the recorder changes. The same take a waiting yes back: "Stop came before the recording began. Nothing was recorded."
+- What was asked for before a recording goes out before it in the same poll. A Stop for a recorder that fell silent goes out in that poll, and before the next request for its identity.
+- A press on the Mikro first closes a question that is over (the recorder records by now, or the time for an answer ended), so PLAY and REC do their work.
+- The Mikro's wind ends when anything else tells the transport something, also at the recorder's panel. What the program itself told it within 0.8 s can come back as that and does not count. A recorder or song that goes away gets a Stop if the Mikro winds.
+- The knob goes on from its own value for a quarter of a second (`FRESH`), not for half. Steps that wait are dropped when the strip or the setting changes, after a second, and when a recording begins.
+- ENTER is judged by the time of its press, not by when it was heard. `mikro_drawn(page, at, now)` returns whether the page is still the one to show. If it is not, the device is told the page once more.
+- **Lost reports.** The device's thread keeps count of how much time of reports can wait in the kernel (64 reports, 85 ms). After a look that came more than 60 ms late, or with more than 60 ms waiting, it says `LetGo` once, tells nothing of the reports that were kept, and takes the first report after them as what is held and where the knob is. The engine then holds nothing, takes back a yes from the Mikro, and lets ENTER count only when the question has stood there for 0.3 s more.
+- The worker lets go when the device's thread has not looked for 100 ms (a report that the device does not take), and drops touches that it hears of more than 500 ms late. `Said::Opened` opens the engine at once, so the first touch counts.
+- **Window.** "Start recording" has a room of its own, and Cancel never moves sideways. Both have ids of their own, so a press on one is never a release on the other. While the recorder is asked, the question says so and has no Start. A refused yes leaves the question open. A no in the frame in which the answer comes wins. The window that has the Tracker starts the pass when the state says `answered`. With another desk (`App::replace`) it forgets what it remembered by a question's number.
+- The connected test compares the Mikro's question about the Tracker pass with lines that are written in the test, and its display with a kept picture, `vs-link/src/mikro/pages/tracker.txt`.
+
+These did not change, with the reason:
+
+- The form that `Control::Ask` had on the socket before (`{"control":"ask","on":false}`) is not read as a no. It was only in commits of this branch, which was never installed.
+- A change that was accepted before a recording still goes out, before it. It is the user's value and is not dropped. When the recording begins at the recorder itself, such a change can go out a moment after its start: within one look of the worker (2 to 20 ms) and one gap between writes (30 ms). To drop it would be worse: a track that was armed, or taken out of recording, just before would stay as it was for the whole take. Only a change of a V-Track is dropped then and read back, as before.
+- The queue from the device's thread to the worker still has no upper end. Touches that wait in it for too long are dropped by their age.
+
+Known and left as they are:
+
+- The recorder's answers carry no number. One to a question from before a yes is told from a later one only by the time at which its question was sent.
+- A Stop at the recorder's panel within 0.8 s of the Mikro's own wind command counts as the echo of that command.
+- After lost reports a button that was held through them is told as pressed once more, so PLAY would act twice. After a stall of the worker or of the device's thread, a held SHIFT or REC counts only when it is pressed again or another button changes.
+- The count of what waits in the kernel takes 750 pad reports a second, and that a read which returns at once had a report waiting. Neither was tried on the real device, and the kernel's limit for a write was not either.
+- If the state never shows what became of the window's own yes, "Start recording" comes back after 2 s.
+- `GET_REPORT` for report 0x01 answers on the real device within 0.4 ms, with no button held (`hidapi` has `get_input_report`). With a button held it could say exactly what is down after a loss. That was not tried and is not built.
 
 ## Tasks
 

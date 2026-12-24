@@ -81,11 +81,18 @@ const LOOK: Duration = Duration::from_millis(5);
 const WORKS: Duration = Duration::from_secs(3);
 /// The display takes a new picture this often at most.
 const PICTURE: Duration = Duration::from_millis(50);
-/// The kernel keeps 64 reports, which is 85 ms of them. After a longer time
-/// without a look the later ones are lost, and a button's release can be one
-/// of them.
+/// The kernel keeps 64 reports, which is 85 ms of them. When more than that
+/// wait there the later ones are lost, and a button's release can be one of
+/// them. So nothing counts any more once this much time of them can wait:
+/// after one long time without a look, or after several shorter ones.
 const GAP: Duration = Duration::from_millis(60);
 const KEPT: usize = 64;
+/// The pads send a report every 1.33 ms. It is taken for a little less, so
+/// that what waits in the kernel is never taken for less than it is.
+const PERIOD: Duration = Duration::from_micros(1250);
+/// Its thread looks every few milliseconds. One that did not for this long
+/// is stuck, and cannot hear that a button was let go.
+const STALLED: Duration = Duration::from_millis(100);
 /// A real one that sends nothing for so long does not work any more.
 const SILENT: Duration = Duration::from_secs(1);
 /// How long the end of the program waits for it to go dark.
@@ -105,6 +112,12 @@ pub trait Wire: Send {
     fn quiet(&self) -> Option<Duration> {
         None
     }
+    /// False if the report that was read last had waited in the kernel. Then
+    /// more can wait there, and they are older than they seem. A model that
+    /// keeps nothing says true.
+    fn waited(&self) -> bool {
+        true
+    }
 }
 
 /// Opens the one that was found. That can take a while, so its thread does it.
@@ -118,34 +131,49 @@ pub enum MikroAt {
     Model(Box<dyn FnMut() -> Option<Box<dyn Wire>> + Send>),
 }
 
-struct Usb(HidDevice);
+struct Usb {
+    device: HidDevice,
+    /// The last read found nothing that the kernel had kept.
+    waited: bool,
+}
 
 impl Usb {
     fn open(path: &Path) -> Result<Self, String> {
         let name = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
         let api = HidApi::new().map_err(|e| e.to_string())?;
-        api.open_path(&name).map(Self).map_err(|e| e.to_string())
+        let device = api.open_path(&name).map_err(|e| e.to_string())?;
+        Ok(Self { device, waited: true })
     }
 }
 
 impl Wire for Usb {
     fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
-        self.0.read_timeout(report, limit.as_millis() as i32).map_err(io::Error::other)
+        // What the kernel kept is there at once.
+        let kept = self.device.read_timeout(report, 0).map_err(io::Error::other)?;
+        self.waited = kept == 0;
+        if kept > 0 {
+            return Ok(kept);
+        }
+        self.device.read_timeout(report, limit.as_millis() as i32).map_err(io::Error::other)
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {
-        match self.0.write(report).map_err(io::Error::other)? {
+        match self.device.write(report).map_err(io::Error::other)? {
             taken if taken == report.len() => Ok(()),
             taken => Err(io::Error::other(format!("it took {taken} of {} bytes", report.len()))),
         }
     }
 
     fn light(&mut self, on: bool) -> io::Result<()> {
-        self.0.send_feature_report(&screen(on)).map_err(io::Error::other)
+        self.device.send_feature_report(&screen(on)).map_err(io::Error::other)
     }
 
     fn quiet(&self) -> Option<Duration> {
         Some(SILENT)
+    }
+
+    fn waited(&self) -> bool {
+        self.waited
     }
 }
 
@@ -180,6 +208,14 @@ struct Hands {
 }
 
 impl Hands {
+    /// Reports were lost. It says its buttons and its knob only when they
+    /// change, so nobody knows them now: no button counts as held until a
+    /// report shows it down, and the knob is somewhere. The pads are in each
+    /// of their reports.
+    const fn forget(&mut self) {
+        (self.down, self.knob) = (0, None);
+    }
+
     /// A report of another length than it sends is none. Then nobody knows
     /// what is held, and that is an error.
     fn hear(&mut self, report: &[u8], mut touched: impl FnMut(Touch)) -> io::Result<()> {
@@ -281,6 +317,8 @@ struct Wanted {
     about: Option<u64>,
     /// It is to go dark, and nobody asks it anything more.
     ends: bool,
+    /// When its thread looked last. Only the thread writes this.
+    alive: Instant,
 }
 
 /// What it shows.
@@ -296,12 +334,13 @@ pub(crate) enum Said {
     Failed(String),
     /// And when it was touched: this can wait a while until it is heard.
     Touched(Touch, Instant),
-    /// Reports were lost. Which buttons are held is not known any more.
+    /// Reports were lost. Which buttons are held is not known any more, and
+    /// what was touched until all is read that the kernel kept is not told.
     LetGo,
     /// The display begins to change.
     Drawing,
-    /// This page is on the display.
-    Drawn(Page),
+    /// This page is on the display, since then.
+    Drawn(Page, Instant),
     Gone(String),
 }
 
@@ -313,33 +352,51 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
     let mut report = [0; REPORT];
     wire.light(true)?;
     let (mut looked, mut heard) = (Instant::now(), Instant::now());
+    // How much time of its reports can wait in the kernel.
+    let mut behind = Duration::ZERO;
     // How many of the next reports the kernel can have kept from before it
     // lost some.
     let mut kept = 0;
     loop {
         let length = wire.read(&mut report, LOOK)?;
-        let late = looked.elapsed() > GAP;
+        let since = looked.elapsed();
         looked = Instant::now();
+        // One that had to be waited for was the only one there. And no more
+        // than the kernel keeps can wait there.
+        behind = if wire.waited() { Duration::ZERO } else { (behind + since).min(PERIOD * KEPT as u32) };
+        if length == REPORT {
+            behind = behind.saturating_sub(PERIOD);
+        }
         if length > 0 {
             heard = looked;
         } else if wire.quiet().is_some_and(|limit| heard.elapsed() > limit) {
             return Err(io::Error::other("it sends nothing any more"));
         }
-        if late {
-            say(Said::LetGo);
-            kept = if length == 0 { 0 } else { KEPT };
-        }
-        hands.hear(&report[..length], |touch| say(Said::Touched(touch, looked)))?;
-        if kept > 0 {
-            // A press among those that were kept can have lost its release.
-            // So after the last of them nothing is held either.
-            kept = if length == 0 { 0 } else { kept - 1 };
+        // While it reads what was kept, only another long time adds to that.
+        if since > GAP || (kept == 0 && behind > GAP) {
             if kept == 0 {
                 say(Said::LetGo);
             }
+            kept = KEPT;
+        } else if kept > 0 && (length == 0 || wire.waited()) {
+            // None waits in the kernel any more, so this one is new.
+            kept = 0;
+            hands.forget();
+        }
+        if kept == 0 {
+            hands.hear(&report[..length], |touch| say(Said::Touched(touch, looked)))?;
+        } else {
+            // From before the loss: it is old, and a press in it can have
+            // lost its release. The pads are followed, and nothing is told.
+            hands.hear(&report[..length], |_| ())?;
+            kept -= 1;
+            if kept == 0 {
+                hands.forget();
+            }
         }
         let (lit, number, page) = {
-            let wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            wanted.alive = looked;
             if wanted.ends {
                 break;
             }
@@ -372,7 +429,7 @@ fn run(wire: &mut dyn Wire, wanted: &Mutex<Wanted>, mut say: impl FnMut(Said)) -
         if *part == PARTS
             && let Some((page, ..)) = drawing.take()
         {
-            say(Said::Drawn(page));
+            say(Said::Drawn(page, Instant::now()));
         }
     }
     wire.write(&lamps(&Lamps::default()))?;
@@ -414,7 +471,8 @@ struct Open {
 
 impl Open {
     fn new(open: Opener, generation: u64, events: Sender<Event>) -> Result<Self, String> {
-        let first = Wanted { lamps: Lamps::default(), number: 0, page: None, about: None, ends: false };
+        let (lamps, alive) = (Lamps::default(), Instant::now());
+        let first = Wanted { lamps, number: 0, page: None, about: None, ends: false, alive };
         let wanted = Arc::new(Mutex::new(first));
         let shared = wanted.clone();
         let (running, over) = mpsc::channel();
@@ -427,6 +485,8 @@ impl Open {
                 Ok(wire) => wire,
                 Err(why) => return say(Said::Failed(why)),
             };
+            // Opening can take long. It looks from now on.
+            shared.lock().unwrap_or_else(PoisonError::into_inner).alive = Instant::now();
             say(Said::Opened);
             if let Err(why) = run(&mut *wire, &shared, say) {
                 say(Said::Gone(why.to_string()));
@@ -552,6 +612,22 @@ impl Mikro {
             (wanted.page, wanted.about) = (Some(page), about);
             wanted.number += 1;
         }
+    }
+
+    /// The page that it said it shows was not the one to show by then. So
+    /// the next one counts as new, and it says again when that is there:
+    /// also if it is the page that it was asked for last.
+    pub fn show_again(&mut self) {
+        if let Some(open) = &self.open {
+            open.wanted.lock().unwrap_or_else(PoisonError::into_inner).page = None;
+        }
+    }
+
+    /// Its thread does not look any more: a report that it writes is not
+    /// taken. A button can be let go meanwhile, and nobody hears of it.
+    pub fn is_stuck(&self) -> bool {
+        let alive = |open: &Open| open.wanted.lock().unwrap_or_else(PoisonError::into_inner).alive;
+        self.open.as_ref().is_some_and(|open| open.works && alive(open).elapsed() > STALLED)
     }
 }
 
@@ -729,21 +805,30 @@ mod tests {
         slow: Duration,
         /// As a real one, it has to send something all the time.
         quiet: Option<Duration>,
+        /// The report that was read last was not there when the read began.
+        waited: bool,
     }
 
     impl Model {
         fn new(reports: Receiver<Vec<u8>>, heard: &Arc<Mutex<Heard>>) -> Self {
-            Self { reports, heard: heard.clone(), slow: Duration::ZERO, quiet: None }
+            Self { reports, heard: heard.clone(), slow: Duration::ZERO, quiet: None, waited: true }
         }
+    }
+
+    /// Nobody looks at the model for so many milliseconds, as on a computer
+    /// that has much else to do. What is sent behind this is kept meanwhile.
+    fn away(ms: u8) -> Vec<u8> {
+        vec![0, ms]
     }
 
     impl Wire for Model {
         fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
-            match self.reports.recv_timeout(limit) {
-                // Nobody looks at it for a while, as on a computer that has
-                // much else to do. What it kept meanwhile comes after that.
-                Ok(sent) if sent.is_empty() => {
-                    thread::sleep(GAP + Duration::from_millis(40));
+            // As the kernel does: what it kept is there at once.
+            let kept = self.reports.try_recv();
+            self.waited = kept.is_err();
+            match kept.or_else(|_| self.reports.recv_timeout(limit)) {
+                Ok(sent) if sent.first() == Some(&0) => {
+                    thread::sleep(Duration::from_millis(sent[1].into()));
                     self.read(report, limit)
                 }
                 Ok(sent) => {
@@ -765,6 +850,9 @@ mod tests {
         }
         fn quiet(&self) -> Option<Duration> {
             self.quiet
+        }
+        fn waited(&self) -> bool {
+            self.waited
         }
     }
 
@@ -840,7 +928,7 @@ mod tests {
         // It says that the display changes before it writes the first dot.
         let written = |inbox: &Receiver<Event>, wanted: &str| {
             let (_, Said::Drawing) = next(inbox) else { panic!() };
-            let (_, Said::Drawn(drawn)) = next(inbox) else { panic!() };
+            let (_, Said::Drawn(drawn, _)) = next(inbox) else { panic!() };
             assert_eq!(drawn, page(wanted));
             std::mem::take(&mut heard.lock().unwrap().written)
         };
@@ -873,6 +961,14 @@ mod tests {
         mikro.show(light, page("Two"), Some(7));
         thread::sleep(Duration::from_millis(100));
         assert!(inbox.try_iter().all(|event| matches!(event, Event::Mikro(_, Said::LetGo))), "once");
+        // What it said that it shows was not taken. Then the same page for
+        // the same question is one more page too, and it is said again.
+        mikro.show_again();
+        mikro.show(light, page("Two"), Some(7));
+        assert_eq!(written(&inbox, "Two"), [[0u8; 0]; 0]);
+        mikro.show(light, page("Two"), Some(7));
+        thread::sleep(Duration::from_millis(100));
+        assert!(inbox.try_iter().all(|event| matches!(event, Event::Mikro(_, Said::LetGo))), "and once");
 
         let before = Instant::now();
         sender.send(held(&[Play], 0)).unwrap();
@@ -916,7 +1012,7 @@ mod tests {
                     assert_eq!(begun, drawn, "one at a time");
                     begun += 1;
                 }
-                (_, Said::Drawn(Page::Text { lines, .. })) => {
+                (_, Said::Drawn(Page::Text { lines, .. }, _)) => {
                     drawn += 1;
                     assert_eq!(begun, drawn, "it said before that the display changes");
                     let now = lines[0].parse().unwrap();
@@ -961,92 +1057,170 @@ mod tests {
         assert_eq!(told.as_deref(), Some("The Maschine Mikro stopped working: unplugged."));
     }
 
+    /// The next things that it says: so many touches, and nothing else.
+    fn touched(inbox: &Receiver<Event>, many: usize) -> Vec<Touch> {
+        let touch = |_| match next_of_all(inbox) {
+            (_, Said::Touched(touch, _)) => touch,
+            _ => panic!("it was touched and nothing else"),
+        };
+        (0..many).map(touch).collect()
+    }
+
+    /// Buttons that change in one report are told in the order of their bits.
+    fn sorted(mut touches: Vec<Touch>) -> Vec<Touch> {
+        touches.sort_by_key(|touch| format!("{touch:?}"));
+        touches
+    }
+
+    /// By then it has read all that waited for it.
+    fn settled() {
+        thread::sleep(Duration::from_millis(50));
+    }
+
     /// The kernel keeps the reports of 85 ms. After a longer time without a
-    /// look, the release of a button can be among those that were lost.
+    /// look, the release of a button can be among those that were lost. Then
+    /// no button counts as held until a report shows it down.
     #[test]
     fn a_look_that_came_late_says_that_nothing_is_held() {
-        let (at, sender, _heard) = plugged_as(GAP + Duration::from_millis(40), None);
+        let slow = GAP + Duration::from_millis(40);
+        let (at, sender, _heard) = plugged_as(slow, None);
         let (events, inbox) = mpsc::channel();
         let mut mikro = Mikro::default();
         opened(&mut mikro, at, &events, &inbox);
+        // Each report that is written keeps this one from looking for too
+        // long: its first lamps too.
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("its first lamps kept it from looking") };
+        settled();
         sender.send(held(&[Play], 0)).unwrap();
-        let (_, Said::Touched(Touch::Press(Play), _)) = next(&inbox) else { panic!() };
-        // Each report that is written keeps it from looking for too long.
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Play)]);
+        // It says once that reports were lost, before anything else, however
+        // many looks come late after that.
         mikro.show(Lamps { warm: [3; 16], ..Lamps::default() }, page("One"), None);
-        let (mut for_the_lamps, mut for_the_dots) = (0, 0);
-        let mut drawing = false;
-        loop {
-            match next_of_all(&inbox) {
-                (_, Said::LetGo) if drawing => for_the_dots += 1,
-                (_, Said::LetGo) => for_the_lamps += 1,
-                (_, Said::Drawing) => drawing = true,
-                (_, Said::Drawn(_)) => break,
-                _ => panic!("it was not touched"),
-            }
-        }
-        assert!(for_the_lamps >= 1 && for_the_dots >= 3, "{for_the_lamps} and {for_the_dots}");
-        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("after the last part too") };
-        // A button that is still down is not pressed again by that.
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it looked late") };
+        let (_, Said::Drawing) = next_of_all(&inbox) else { panic!("it said that once") };
+        let began = Instant::now();
+        let (_, Said::Drawn(_, at)) = next_of_all(&inbox) else { panic!("it said that once") };
+        assert!(at.duration_since(began) > slow * 7 / 2, "the page is there when its last part is written");
+        settled();
+        // Play is still down. Nobody knew that for certain, so it is told as
+        // pressed once more.
         sender.send(held(&[Play, Mute], 0)).unwrap();
-        let (_, Said::Touched(touch, _)) = next(&inbox) else { panic!() };
-        assert_eq!(touch, Touch::Press(Mute));
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Play), Touch::Press(Mute)]));
         sender.send(held(&[Mute], 0)).unwrap();
-        let (_, Said::Touched(touch, _)) = next(&inbox) else { panic!() };
-        assert_eq!(touch, Touch::Release(Play), "and its release is told when it comes");
+        assert_eq!(touched(&inbox, 1), [Touch::Release(Play)], "and its release is told when it comes");
     }
 
     /// What the kernel kept while nobody looked is read first, and then what
-    /// came after the loss. A press among what was kept can have lost its
-    /// release. So nothing is held after the last report that was kept.
+    /// came after the loss. A press among what was kept is as old as the
+    /// loss, and its release can be lost. So nothing of what was kept is
+    /// told, and the first report after it says which buttons are down.
     #[test]
-    fn a_press_that_was_kept_while_reports_were_lost_is_not_held_either() {
+    fn what_was_kept_while_reports_were_lost_is_not_told() {
         let (at, sender, _heard) = plugged();
         let (events, inbox) = mpsc::channel();
         let mut mikro = Mikro::default();
         opened(&mut mikro, at, &events, &inbox);
-        // All that it says from a press on, up to the next press.
-        let after = |inbox: &Receiver<Event>, from: Button, to: Button| {
-            let mut between = Vec::new();
-            let mut began = false;
-            loop {
-                match next_of_all(inbox) {
-                    (_, Said::Touched(Touch::Press(button), _)) if button == to => return between,
-                    (_, Said::Touched(Touch::Press(button), _)) if button == from => began = true,
-                    (_, said) if began => between.push(matches!(said, Said::LetGo)),
-                    _ => {}
-                }
-            }
-        };
+        sender.send(held(&[], 3)).unwrap();
+        settled();
 
-        // Nobody looked for a while, and one report was kept: a press. The
-        // queue is empty after it.
-        sender.send(Vec::new()).unwrap();
-        sender.send(held(&[Enter], 0)).unwrap();
-        let mut late = false;
-        loop {
-            match next_of_all(&inbox) {
-                (_, Said::LetGo) => late = true,
-                (_, Said::Touched(Touch::Press(Enter), _)) => break,
-                _ => panic!("nothing else was done"),
-            }
+        // Nobody looked for a while, and two reports were kept: a press and
+        // a turn of the knob. The queue is empty after them.
+        sender.send(away(100)).unwrap();
+        sender.send(held(&[Enter], 3)).unwrap();
+        sender.send(held(&[Enter], 9)).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        settled();
+        assert!(inbox.try_recv().is_err(), "and nothing of what was kept");
+        // ENTER is still down, and the knob is somewhere.
+        sender.send(held(&[Enter, Play], 14)).unwrap();
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Enter), Touch::Press(Play)]));
+        sender.send(held(&[Enter, Play], 15)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Turn(1)], "from where the knob was found");
+
+        // The kernel keeps 64, and more reports came before it was read
+        // again. Then the 65th is the first one from after the loss. Mute
+        // was down only in what was kept, and a pad was struck there.
+        sender.send(away(100)).unwrap();
+        sender.send(held(&[Shift], 15)).unwrap();
+        // With Shift before them and Mute after them these are the 64.
+        for _ in 0..62 {
+            sender.send(pressed(&[(5, 900)])).unwrap();
         }
-        assert!(late, "it says first that reports were lost");
-        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("that press is not held either") };
-
-        // The kernel keeps 64. The last of them is a press too, and what
-        // comes after them was not lost.
-        sender.send(Vec::new()).unwrap();
-        sender.send(held(&[Enter, Play], 0)).unwrap();
-        for _ in 0..KEPT - 2 {
+        sender.send(held(&[Shift, Mute], 15)).unwrap();
+        sender.send(held(&[Shift, Rec], 15)).unwrap();
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("it says first that reports were lost") };
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Shift), Touch::Press(Rec)]));
+        // The pad is still down, and is not struck by that. That it is let
+        // go is told when it comes.
+        sender.send(pressed(&[(5, 900)])).unwrap();
+        for _ in 0..QUIET.div_ceil(2) {
             sender.send(pressed(&[])).unwrap();
         }
-        sender.send(held(&[Enter, Play, Mute], 0)).unwrap();
-        for _ in 0..200 {
+        assert_eq!(touched(&inbox, 1), [Touch::Lift(5)]);
+    }
+
+    /// No single time without a look is as long as the kernel can keep
+    /// reports for. But each time only one of those that came is read, so
+    /// more and more of them wait, and at last some are lost.
+    #[test]
+    fn several_short_times_without_a_look_lose_reports_as_one_long_time_does() {
+        let (at, sender, _heard) = plugged();
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        sender.send(held(&[Play], 0)).unwrap();
+        assert_eq!(touched(&inbox, 1), [Touch::Press(Play)]);
+        // The same times, and nothing had come when it looked again: then
+        // nothing waits, and nothing is lost.
+        for _ in 0..4 {
+            sender.send(away(25)).unwrap();
+            thread::sleep(Duration::from_millis(40));
+            sender.send(pressed(&[])).unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(inbox.try_recv().is_err(), "it lost nothing");
+
+        for _ in 0..4 {
+            sender.send(away(25)).unwrap();
             sender.send(pressed(&[])).unwrap();
         }
-        sender.send(held(&[Enter, Play, Mute, Rec], 0)).unwrap();
-        let said = after(&inbox, Mute, Rec);
-        assert!(said.contains(&true), "after the last one that was kept, nothing is held: {said:?}");
+        let (_, Said::LetGo) = next_of_all(&inbox) else { panic!("more waited than the kernel keeps") };
+        settled();
+        sender.send(held(&[Play, Mute], 0)).unwrap();
+        assert_eq!(sorted(touched(&inbox, 2)), sorted(vec![Touch::Press(Play), Touch::Press(Mute)]));
+    }
+
+    /// A report that it does not take keeps its thread from looking. Then a
+    /// button can be let go, and nobody hears of it.
+    #[test]
+    fn one_whose_thread_does_not_look_is_stuck_until_it_looks_again() {
+        let (at, _sender, heard) = plugged_as(Duration::from_millis(400), None);
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        assert!(!mikro.is_stuck(), "there is none");
+        opened(&mut mikro, at, &events, &inbox);
+        assert!(!mikro.is_stuck(), "it looked a moment ago");
+        // Its first lamps take long.
+        until(|| mikro.is_stuck());
+        assert!(heard.lock().unwrap().written.is_empty(), "the report is not taken yet");
+        until(|| !mikro.is_stuck());
+        assert_eq!(heard.lock().unwrap().written.len(), 1);
+        mikro.show(Lamps { warm: [3; 16], ..Lamps::default() }, page("One"), None);
+        until(|| mikro.is_stuck());
+        assert_eq!(mikro.look_after(false, &events), None);
+        assert!(!mikro.is_stuck(), "one that is closed is not asked");
+
+        // One that takes long to open has not begun to look.
+        let (_sender, reports) = mpsc::channel();
+        let model = Model::new(reports, &Arc::default());
+        let slowly: Opener = Box::new(move || {
+            thread::sleep(Duration::from_millis(300));
+            Ok(Box::new(model) as Box<dyn Wire>)
+        });
+        let mut mikro = Mikro::default();
+        mikro.open = Some(Open::new(slowly, 1, events.clone()).unwrap());
+        thread::sleep(STALLED + Duration::from_millis(50));
+        assert!(!mikro.is_stuck());
     }
 
     /// A real one sends its pads all the time. One that is read without an
@@ -1123,7 +1297,7 @@ mod tests {
         opened(&mut mikro, at, &events, &inbox);
         mikro.show(Lamps { warm: [3; 16], ..Lamps::default() }, page("One"), None);
         let (_, Said::Drawing) = next(&inbox) else { panic!() };
-        let (_, Said::Drawn(_)) = next(&inbox) else { panic!() };
+        let (_, Said::Drawn(..)) = next(&inbox) else { panic!() };
         drop(mikro);
         let Heard { written, light } = std::mem::take(&mut *heard.lock().unwrap());
         assert_eq!(light, Some(false));

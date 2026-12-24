@@ -36,7 +36,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
 | Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first two buttons are Fire (A and B on a pad that has those). The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either |
 | Akai MIDImix | a USB mixer whose faders move the recorder's. Choose its port once on the SESSION page. The eight columns are tracks 1 to 8, or 9 to 16 after BANK RIGHT: fader level, knobs from the top FX1 send level, FX2 send level and pan, MUTE and REC ARM as the window's M and ARM. These two do nothing to a track's status while the recorder records. The lamps show what the recorder has. A fader or knob moves nothing until it passes the recorder's value, which is read again first if it was not heard in the last quarter of a second; until then a pink outline on the mixer page shows where it stands and which way to go. A pink line marks the eight tracks it works now. SEND ALL tells the window where all controls stand. It does not record. MASTER and SOLO do nothing |
-| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes. RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
+| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes. RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once; a yes in the window gets the same check. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
@@ -58,7 +58,9 @@ is done. A result of a change that another program sent is shown there with
 "sent from elsewhere".
 
 Recording always asks first, and reads from the recorder which tracks are armed
-while it asks. The recorder has no way to report that it records, so the display
+while it asks. After the yes it asks the recorder once more and records only if
+the same tracks are armed. The question says so while it waits, for at most a
+second and a half; with other tracks it names those, and you answer again. The recorder has no way to report that it records, so the display
 says "Record sent" until it stops; "Recording" appears when REC was pressed on
 the recorder itself. Check its REC light.
 
@@ -288,15 +290,29 @@ Known limits:
   REPEAT, GRID, ERASE, SCENE, PATTERN, PAD MODE, NAV, VIEW and DUPLICATE do
   nothing.
 - The knob of the Mikro asks for a value that was not heard for a quarter of a
-  second before it moves it. For half a second after a step it goes on from the
-  value that it set and asks nothing, so that a turn is not held up by its own
-  steps. A change made at the recorder in that half second is not seen, and the
-  next step counts from the knob's value. While the recorder records it cannot
-  ask, so the limit of the MIDImix's faders above holds here too.
-- The Mikro's reports are read every few milliseconds. When the computer was so
-  busy that it did not look for 60 ms, reports can be lost, and a button's
-  release among them. Then nothing counts as held: winding ends, and REC or
-  SHIFT that is still down has to be pressed again.
+  second before it moves it. For a quarter of a second after a step it goes on
+  from the value that it set and asks nothing, so that a turn is not held up by
+  its own steps. A change made at the recorder in that time is not seen, and
+  the next step counts from the knob's value. While the recorder records it
+  cannot ask, so the limit of the MIDImix's faders above holds here too. Steps
+  that waited for the recorder's answer when a recording began move nothing.
+- The Mikro's reports are read every few milliseconds, and the kernel keeps 64
+  of them, which is 85 ms. When the computer was so busy that more than 60 ms
+  of them can have waited, some can be lost, and a button's release among
+  them. Then nothing counts as held: winding ends, a yes from the Mikro that
+  the recorder had not confirmed yet is taken back, and what was touched in
+  the reports that were kept does nothing. ENTER counts again when the
+  question has stood on the display for a moment after that. The Mikro says
+  its buttons only when one changes, so a button that is still down counts
+  again with its next report, as one more press: PLAY held through this would
+  act twice, and REC or SHIFT may have to be pressed again.
+- When the program could not listen to the Mikro for half a second, what was
+  touched before does nothing and nothing counts as held. A wind also ends
+  when the Mikro does not take a lamp or a part of the picture for a tenth of
+  a second: nobody would hear that the button was let go.
+- The recorder's answers carry no number. One that answers a question from
+  before a yes is told from a later one only by the time its question was
+  sent.
 - A Mikro that sends nothing for a second, or a part of a report, is closed and
   looked for again every second. The SESSION page names one that ends within
   three seconds after it was opened.
