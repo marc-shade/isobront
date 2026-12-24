@@ -1,6 +1,7 @@
 pub(crate) mod audio;
 mod effects;
 pub(crate) mod mikro;
+pub(crate) mod pads;
 pub(crate) mod page;
 pub(crate) mod question;
 pub(crate) mod sequencer;
