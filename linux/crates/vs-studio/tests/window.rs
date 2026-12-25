@@ -13,20 +13,23 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
+    thread::sleep,
+    time::{Duration, Instant},
 };
 use vs_engine::{
     Clock, Command, Control, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Question, Record,
     Refusal, Song, SongCommand, State, Task, TaskKind, TaskStatus, Value, Wave,
 };
-use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SendError, SongFiles};
+use vs_link::{Desk, JoyFile, Kept, MikroAt, MixFiles, RouteFiles, SendError, SongFiles};
 use vs_proto::{
     Algorithm, AudioRead, Edit, Identity, Input, Mix, Mmc, Param, Position, Routes, SendPart, Setup, Span,
     Strip, SyncGen, TrackStatus, Unit, UnitParam, VTrack,
 };
 use vs_studio::{
-    console::Console,
-    gamepad::{Axes, Pad},
+    console::{Console, Offline},
+    gamepad::{Axes, Gamepad, Pad},
     theme,
 };
 
@@ -235,7 +238,7 @@ fn window_at(
         .with_context_setup(theme::install)
         .build_ui_state(
             move |ui, console: &mut Console| console.ui(ui, &desk),
-            Console::with_files(files).with_songs(songs).with_mixes(mixes).with_gamepad(pad, map),
+            Console::new(Gamepad::new(pad, Ok(map))).with_routes(files).with_songs(songs).with_mixes(mixes),
         );
     harness.run();
     harness
@@ -3981,4 +3984,283 @@ fn without_a_gamepad_the_session_page_says_so() {
     w.run();
     assert!(lit(&w, "Preset Mixer") && lit(&w, "Input Up: Fader +1"));
     assert_eq!(fake.take(), []);
+}
+
+/// A Mikro. It has a display, and hands on it or none.
+#[derive(Default)]
+struct Fingers {
+    held: Option<mpsc::Receiver<u32>>,
+    display: Arc<Mutex<Vec<u8>>>,
+}
+
+impl vs_link::Wire for Fingers {
+    fn read(&mut self, report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+        let Some(hands) = &self.held else {
+            sleep(limit);
+            return Ok(0);
+        };
+        let Ok(held) = hands.recv_timeout(limit) else { return Ok(0) };
+        report[0] = 1;
+        report[1..5].copy_from_slice(&held.to_le_bytes());
+        report[5] = 0;
+        Ok(6)
+    }
+    fn write(&mut self, report: &[u8]) -> std::io::Result<()> {
+        // A part of the picture: the row where it begins, then two rows of dots.
+        if let [0xE0, 0, 0, row, 0, 128, 0, 2, 0, dots @ ..] = report {
+            let mut display = self.display.lock().unwrap();
+            display.resize(8 * 128, 0);
+            display[usize::from(*row) * 128..][..256].copy_from_slice(dots);
+        }
+        Ok(())
+    }
+    fn light(&mut self, _on: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The window without a recorder and with this Mikro, as the program opens
+/// it. It is drawn only when it was woken, so it says how often that was.
+fn offline(test: &str, at: MikroAt, kept: Option<Kept>) -> (Harness<'static, Console>, Arc<AtomicU64>) {
+    let (ctx, wakes) = (egui::Context::default(), Arc::<AtomicU64>::default());
+    let counted = wakes.clone();
+    ctx.set_repaint_observer(move |_| _ = counted.fetch_add(1, Ordering::SeqCst));
+    let mut desk = Offline::new(&ctx);
+    desk.use_mikro(at, kept);
+    let mut w = window_at(test, desk, vec2(1600.0, 900.0), 1.0);
+    press(&mut w, &[Key::Num7]);
+    (w, wakes)
+}
+
+/// Draws the window each time that something wakes it, until it shows this.
+fn comes(w: &mut Harness<'_, Console>, wakes: &AtomicU64, label: &str) {
+    let began = Instant::now();
+    while !shown(w, label) {
+        assert!(began.elapsed() < Duration::from_secs(5), "no {label}");
+        if wakes.swap(0, Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(2));
+        } else {
+            w.run();
+        }
+    }
+}
+
+/// A Mikro works without a recorder too. It shows why there is none, and
+/// what it does shows in the window.
+#[test]
+fn the_offline_window_runs_the_mikro() {
+    let (hands, held) = mpsc::channel();
+    let fingers = Fingers { held: Some(held), ..Fingers::default() };
+    let display = fingers.display.clone();
+    let mut fingers = Some(Box::new(fingers) as Box<dyn vs_link::Wire>);
+    let (mut w, wakes) = offline("offline-mikro", MikroAt::Model(Box::new(move || fingers.take())), None);
+    comes(&mut w, &wakes, "Mikro: connected");
+    assert!(shown(&w, "Its knob: level"));
+    let mut engine = Engine::new(0x10);
+    engine.lost("Offline. Choose a song and output in Tracker (8).");
+    let page = vs_link::mikro_picture(&engine.state().page());
+    let began = Instant::now();
+    while *display.lock().unwrap() != page {
+        assert!(began.elapsed() < Duration::from_secs(5), "its display does not say why");
+        sleep(Duration::from_millis(2));
+    }
+    // SHIFT and F2, as the real one sent them on 2026-12-24.
+    for buttons in [1, 1 | 1 << 22, 0] {
+        hands.send(buttons).unwrap();
+    }
+    comes(&mut w, &wakes, "Its knob: pan");
+}
+
+/// "Use it" on the SESSION page lets the Mikro go, for another program or
+/// window, and takes it again. The choice is kept, and the page says so when
+/// it could not be. It counts in this window all the same.
+#[test]
+fn the_offline_window_lets_the_mikro_go_and_takes_it_again() {
+    let dir = folder("offline-switch");
+    let settings = dir.join("settings.json");
+    let model = || Some(Box::new(Fingers::default()) as Box<dyn vs_link::Wire>);
+    let at = MikroAt::OneUser(dir.join("runtime"), Box::new(model));
+    let kept = Kept { settings: settings.clone(), runtime_dir: Some(dir.join("runtime")) };
+    let (mut w, wakes) = offline("offline-switch", at, Some(kept));
+    comes(&mut w, &wakes, "Mikro: connected");
+    // Another program can have it as soon as nobody has its lock.
+    let lock = fs::File::open(dir.join("runtime/mikro.lock")).unwrap();
+    assert!(lock.try_lock().is_err());
+    let began = Instant::now();
+    let waits = |what: &str| {
+        assert!(began.elapsed() < Duration::from_secs(8), "no {what}");
+        sleep(Duration::from_millis(2));
+    };
+    w.get_by_label("Use the Mikro").click();
+    comes(&mut w, &wakes, "Mikro: not used");
+    assert!(!shown(&w, "The recorder is not connected."));
+    while lock.try_lock().is_err() {
+        waits("free Mikro");
+    }
+    lock.unlock().unwrap();
+    while !fs::read_to_string(&settings).unwrap_or_default().contains(r#""on": false"#) {
+        waits("choice");
+    }
+
+    fs::write(&settings, "{ not json").unwrap();
+    w.get_by_label("Use the Mikro").click();
+    comes(&mut w, &wakes, "Mikro: connected");
+    let why = format!("The choice is not kept: The settings in {} cannot be read:", settings.display());
+    while w.query_by_label_contains(&why).is_none() {
+        waits("complaint");
+        w.run();
+    }
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{ not json");
+    drop(w);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A choice that the window with the recorder could not keep is told on the
+/// page where it was made, also when something else is wrong. It would be
+/// lost at the end of the program.
+#[test]
+fn the_window_with_the_recorder_says_that_a_choice_is_not_kept() {
+    let dir = folder("not-kept");
+    let config = dir.join("config");
+    fs::create_dir_all(&config).unwrap();
+    let mut synths = vec!["null"; 16];
+    synths[0] = r#""Gone Synth""#;
+    let settings = config.join("settings.json");
+    fs::write(&settings, format!(r#"{{"synths": [{}]}}"#, synths.join(","))).unwrap();
+    let link = vs_link::Link::start(vs_link::Options {
+        target: vs_link::Target::Pipes { rx: dir.join("no-recorder"), tx: dir.join("no-recorder") },
+        runtime_dir: Some(dir.join("runtime")),
+        settings: Some(settings),
+        on_change: None,
+    })
+    .unwrap();
+    let began = Instant::now();
+    let waits = |what: &str| {
+        assert!(began.elapsed() < Duration::from_secs(8), "no {what}");
+        sleep(Duration::from_millis(2));
+    };
+    while link.state().ports.troubles != ["Gone Synth is not plugged in."] {
+        waits("other trouble");
+    }
+    // There is no folder any more where the settings could be written.
+    fs::rename(&config, dir.join("before")).unwrap();
+    fs::write(&config, "").unwrap();
+    let mut w = window_at("not-kept", link, vec2(1600.0, 900.0), 1.0);
+    press(&mut w, &[Key::Num7]);
+    assert!(w.query_by_label_contains("The choice is not kept").is_none());
+    w.get_by_label("Use the Mikro").click();
+    while w.query_by_label_contains("The choice is not kept: ").is_none() {
+        waits("complaint");
+        w.run();
+    }
+    assert!(shown(&w, "Mikro: not used"), "it counts all the same");
+    drop(w);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without a recorder and without a Mikro the window moves the song on, and
+/// is drawn when something happens.
+#[test]
+fn the_offline_window_plays_the_song_by_itself() {
+    let (ctx, asked) = (egui::Context::default(), Arc::<Mutex<Vec<Duration>>>::default());
+    let noted = asked.clone();
+    ctx.set_repaint_observer(move |info| noted.lock().unwrap().push(info.delay));
+    let drawn = || std::mem::take(&mut *asked.lock().unwrap());
+    let desk = Offline::new(&ctx);
+    let note = Note { channel: 0, key: 60, start: 0, length: 96, velocity: 100 };
+    desk.send(Command::Song(SongCommand::Notes { remove: vec![], add: vec![note] })).unwrap();
+    assert_eq!(drawn(), [Duration::ZERO]);
+    desk.control(Control::Select { strip: T3 }).unwrap();
+    assert_eq!(drawn(), [Duration::ZERO]);
+    // The engine would take this one. It is about ports, and none is open here.
+    let refused = desk.send(Command::Surface { port: Some("a mixer".into()) });
+    assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))));
+    assert_eq!((drawn(), &desk.state().ports.surface), (vec![], &None));
+
+    desk.send(Command::Song(SongCommand::Play)).unwrap();
+    drawn();
+    let began = Instant::now();
+    while desk.state().session.position < 6 {
+        assert!(began.elapsed() < Duration::from_secs(5), "the song stands still");
+        sleep(Duration::from_millis(2));
+    }
+    assert!(drawn().iter().any(|delay| *delay > Duration::ZERO), "it is drawn for the next note");
+    assert_eq!(desk.engine().played().len(), 0, "nobody here plays them");
+}
+
+/// The window and the Mikro's thread both tell the engine the time. They
+/// count from the same moment, whenever the Mikro came: else the window
+/// would end at once what the Mikro says for two and a half seconds.
+#[test]
+fn the_offline_window_and_its_mikro_have_one_time() {
+    let (hands, held) = mpsc::channel();
+    let fingers = Fingers { held: Some(held), ..Fingers::default() };
+    let mut fingers = Some(Box::new(fingers) as Box<dyn vs_link::Wire>);
+    let mut desk = Offline::new(&egui::Context::default());
+    sleep(Duration::from_millis(2600));
+    desk.use_mikro(MikroAt::Model(Box::new(move || fingers.take())), None);
+    let until = |what: &str, check: &dyn Fn(&State) -> bool| {
+        let began = Instant::now();
+        while !check(&desk.state()) {
+            assert!(began.elapsed() < Duration::from_secs(5), "no {what}");
+            sleep(Duration::from_millis(2));
+        }
+    };
+    until("Mikro", &|s| s.mikro.open);
+    // RESTART, which needs a recorder.
+    hands.send(1 << 7).unwrap();
+    until("refusal", &|s| s.mikro.message.as_deref() == Some("The recorder is not connected."));
+}
+
+/// The Mikro's thread works with the engine too. What goes wrong there does
+/// not take the window with it, and with the window the song.
+#[test]
+fn the_offline_window_outlives_a_panic_elsewhere() {
+    let desk = Offline::new(&egui::Context::default());
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            let _engine = desk.engine();
+            // As a panic, and without its report.
+            std::panic::resume_unwind(Box::new("elsewhere"));
+        });
+        assert!(other.join().is_err());
+    });
+    desk.control(Control::Select { strip: T3 }).unwrap();
+    assert_eq!(desk.state().selected, T3);
+}
+
+/// One window has the recorder and the Mikro. The other one says so, and
+/// has the Mikro as soon as the first one is closed.
+#[test]
+fn the_second_window_says_who_has_the_mikro() {
+    const USED: &str = "The Maschine Mikro is used by another VS Studio window.";
+    let dir = folder("one-mikro");
+    // It is no real one, but it has a lock as the real one has.
+    let at = || {
+        let model = || Some(Box::new(Fingers::default()) as Box<dyn vs_link::Wire>);
+        MikroAt::OneUser(dir.join("runtime"), Box::new(model))
+    };
+    let first = vs_link::Link::start(vs_link::Options {
+        target: vs_link::Target::Pipes { rx: dir.join("no-recorder"), tx: dir.join("no-recorder") },
+        runtime_dir: Some(dir.join("runtime")),
+        settings: None,
+        on_change: None,
+    })
+    .unwrap();
+    first.use_mikro(at());
+    let began = Instant::now();
+    while !first.state().mikro.open {
+        assert!(began.elapsed() < Duration::from_secs(5), "the first window has no Mikro");
+        sleep(Duration::from_millis(2));
+    }
+
+    let (mut second, wakes) = offline("one-mikro", at(), None);
+    comes(&mut second, &wakes, USED);
+    assert!(!shown(&second, "Mikro: connected") && first.state().mikro.open);
+    assert_eq!(first.state().mikro_trouble(), None);
+    drop(first);
+    comes(&mut second, &wakes, "Mikro: connected");
+    assert!(!shown(&second, USED));
+    drop(second);
+    fs::remove_dir_all(dir).unwrap();
 }

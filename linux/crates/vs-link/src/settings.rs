@@ -1,15 +1,24 @@
 //! Which MIDI ports belong to the keyboard, the mixer and the synthesizers,
 //! and how the Mikro is used.
 
-use crate::files::{place, replace, told};
+use crate::{
+    LinkError, SETTINGS_LOCK,
+    files::{place, replace, told},
+    worker::{claim, lock},
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Sender},
+    },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
-use vs_engine::MikroMode;
+use vs_engine::{MikroMode, State};
 
 /// Whether the Mikro is used, and what its pads did last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +31,12 @@ pub(crate) struct MikroChoice {
 impl Default for MikroChoice {
     fn default() -> Self {
         Self { on: true, mode: MikroMode::default() }
+    }
+}
+
+impl MikroChoice {
+    pub fn of(state: &State) -> Self {
+        Self { on: state.mikro.on, mode: state.mikro.mode }
     }
 }
 
@@ -46,6 +61,23 @@ impl Settings {
         self.synths.iter().chain([&self.keyboard]).flatten()
     }
 
+    /// What changed between these two is changed here too.
+    fn change(&mut self, before: &Self, now: &Self) {
+        fn one<T: Clone + PartialEq>(kept: &mut T, before: &T, now: &T) {
+            if before != now {
+                kept.clone_from(now);
+            }
+        }
+        let Self { keyboard, surface, synths, mikro: MikroChoice { on, mode } } = self;
+        one(keyboard, &before.keyboard, &now.keyboard);
+        one(surface, &before.surface, &now.surface);
+        for (channel, synth) in synths.iter_mut().enumerate() {
+            one(synth, &before.synths[channel], &now.synths[channel]);
+        }
+        one(on, &before.mikro.on, &now.mikro.on);
+        one(mode, &before.mikro.mode, &now.mikro.mode);
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -61,40 +93,451 @@ impl Settings {
     }
 }
 
+/// What a window says in [`Ports::troubles`](vs_engine::Ports) begins with
+/// this, when its choice could not be kept.
+pub const NOT_KEPT: &str = "The choice is not kept";
+
+/// Where a window without a link keeps whether it uses the Mikro.
+pub struct Kept {
+    /// As from [`settings_file`].
+    pub settings: PathBuf,
+    /// `None` uses [`runtime_dir`](crate::runtime_dir).
+    pub runtime_dir: Option<PathBuf>,
+}
+
+/// The file with the settings. More than one window can write it.
+pub(crate) struct Place {
+    pub file: PathBuf,
+    /// The folder with the lock that a window has while it writes.
+    pub runtime_dir: PathBuf,
+    /// A file that cannot be read is written anew. Else it stays as it is.
+    pub renews: bool,
+}
+
+/// How long a window waits for its turn.
+const WAIT: Duration = Duration::from_secs(2);
+
+impl Place {
+    /// Puts into the file what this window changed: from this to that, one
+    /// after the other. What else is there can be from another window since,
+    /// and stays. A change can lead back to what was before, and it is a
+    /// choice as each other one.
+    fn keep(&self, made: &[(Settings, Settings)]) -> Result<(), String> {
+        let _turn = self.turn()?;
+        let there = self.file.exists();
+        let mut kept = match Settings::load(&self.file) {
+            Err(why) if !self.renews => return Err(why),
+            Ok(kept) if there => kept,
+            // Nothing in it can be kept, so all goes in.
+            _ => made.last().map(|(_, now)| now.clone()).unwrap_or_default(),
+        };
+        for (before, now) in made {
+            kept.change(before, now);
+        }
+        kept.save(&self.file)
+    }
+
+    /// Nobody else reads and writes the file until the end of this.
+    fn turn(&self) -> Result<File, String> {
+        let began = Instant::now();
+        loop {
+            match claim(&self.runtime_dir, SETTINGS_LOCK) {
+                Err(LinkError::InUse) if began.elapsed() < WAIT => thread::sleep(WAIT / 200),
+                Err(LinkError::InUse) => {
+                    return Err("Another VS Studio window has the settings and does not let them go.".into());
+                }
+                turn => return turn.map_err(|why| why.to_string()),
+            }
+        }
+    }
+}
+
+/// What a window has, and what of that is not in the file yet.
+pub(crate) struct Choices {
+    now: Settings,
+    /// Each change that waits, or that could not be written, the oldest first:
+    /// from this to that.
+    pub made: Vec<(Settings, Settings)>,
+}
+
+impl Choices {
+    /// What the window had of the Mikro before these changes, and what it had
+    /// after each of them.
+    pub fn of_the_mikro(&self) -> Vec<MikroChoice> {
+        let before = self.made.first().map_or(&self.now, |(before, _)| before);
+        std::iter::once(before).chain(self.made.iter().map(|(_, now)| now)).map(|had| had.mikro).collect()
+    }
+}
+
 /// Writes settings on a thread of its own, because waiting for the disk would
 /// hold up the notes.
 pub(crate) struct Keeper {
-    newest: Option<Sender<Settings>>,
+    pub choices: Arc<Mutex<Choices>>,
+    /// There is one more to write.
+    more: Option<Sender<()>>,
     writer: Option<JoinHandle<()>>,
 }
 
 impl Keeper {
-    /// `told` hears after every attempt why it failed, if it did.
-    pub fn start(path: PathBuf, told: impl Fn(Option<String>) + Send + 'static) -> io::Result<Self> {
-        let (newest, settings) = mpsc::channel::<Settings>();
+    /// `before` is what this window read there. `told` hears after every
+    /// attempt why it failed, if it did.
+    pub fn start(
+        place: Place,
+        before: Settings,
+        told: impl Fn(Option<String>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let choices = Arc::new(Mutex::new(Choices { now: before, made: Vec::new() }));
+        let (more, waits) = mpsc::channel();
+        let shared = choices.clone();
         let writer = thread::Builder::new().name("vs-settings".into()).spawn(move || {
-            while let Ok(next) = settings.recv() {
-                let last = settings.try_iter().last().unwrap_or(next);
-                told(last.save(&path).err());
+            while let Ok(()) = waits.recv() {
+                let made = {
+                    let choices = lock(&shared);
+                    // All that came meanwhile goes in at once.
+                    while waits.try_recv().is_ok() {}
+                    choices.made.clone()
+                };
+                let kept = place.keep(&made);
+                if kept.is_ok() {
+                    lock(&shared).made.drain(..made.len());
+                }
+                told(kept.err());
             }
         })?;
-        Ok(Self { newest: Some(newest), writer: Some(writer) })
+        Ok(Self { choices, more: Some(more), writer: Some(writer) })
     }
 
-    pub fn keep(&self, settings: &Settings) {
-        if let Some(newest) = &self.newest {
+    /// The user chose this.
+    pub fn keep(&self, now: &Settings) {
+        let mut choices = lock(&self.choices);
+        let before = std::mem::replace(&mut choices.now, now.clone());
+        choices.made.push((before, now.clone()));
+        if let Some(more) = &self.more {
             // The writer ends only after us.
-            let _ = newest.send(settings.clone());
+            let _ = more.send(());
         }
+    }
+
+    /// The window has this from now on, and nobody chose it: it is not written.
+    pub fn goes_on(&self, now: &Settings) {
+        lock(&self.choices).now.clone_from(now);
     }
 }
 
 impl Drop for Keeper {
     fn drop(&mut self) {
-        self.newest = None;
+        self.more = None;
         if let Some(writer) = self.writer.take() {
             // A panic there was already printed by the panic handler.
             let _ = writer.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    /// A folder for the settings and for the lock.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("vs-settings-{name}-{}", std::process::id()));
+            fs::create_dir_all(dir.join("config")).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("config/settings.json")
+        }
+
+        /// As the window with the recorder has it, or the one without.
+        fn place(&self, renews: bool) -> Place {
+            Place { file: self.file(), runtime_dir: self.0.join("runtime"), renews }
+        }
+
+        fn has(&self) -> Settings {
+            Settings::load(&self.file()).unwrap()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let gone = fs::remove_dir_all(&self.0);
+            // After a test that failed somebody can still write there, and a
+            // second panic would end all tests without a name.
+            if !thread::panicking() {
+                gone.unwrap();
+            }
+        }
+    }
+
+    /// No test waits longer than this. A window waits for its turn no longer
+    /// than [`WAIT`].
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// Does this on a thread of its own, so that one that never ends stops no
+    /// test.
+    fn begins<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+        let (done, comes) = mpsc::channel();
+        // The test can have failed meanwhile.
+        thread::spawn(move || _ = done.send(work()));
+        comes
+    }
+
+    /// One change after the other, of each thing that can be chosen: once to
+    /// something, once to something else, and back.
+    fn changes() -> Vec<Settings> {
+        let mut now = Settings::default();
+        let mut all = Vec::new();
+        for round in 0..3 {
+            let port = |name: &str| (round < 2).then(|| format!("{name} {round}"));
+            let mut change = |change: &dyn Fn(&mut Settings)| {
+                change(&mut now);
+                all.push(now.clone());
+            };
+            change(&|s| s.keyboard = port("Keys"));
+            change(&|s| s.surface = port("Mixer"));
+            for channel in 0..16 {
+                change(&|s| s.synths[channel] = port(&format!("Synth {channel}")));
+            }
+            change(&|s| s.mikro.on = !s.mikro.on);
+            change(&|s| s.mikro.mode = if round == 1 { MikroMode::Pads } else { MikroMode::Mute });
+        }
+        all
+    }
+
+    /// Whatever one window changes: what another one changed stays.
+    #[test]
+    fn two_windows_lose_nothing_of_each_other() {
+        let all = changes();
+        for (index, theirs) in all.iter().enumerate() {
+            let folder = Folder::new("two");
+            let first = Settings::default();
+            first.save(&folder.file()).unwrap();
+            // Each of them still has what it read before the other one wrote.
+            let mine = &all[(index + 7) % all.len()];
+            folder.place(true).keep(&[(first, mine.clone())]).unwrap();
+            assert_eq!(&folder.has(), mine);
+            let (before, now) = (&all[index.max(1) - 1], theirs);
+            folder.place(false).keep(&[(before.clone(), now.clone())]).unwrap();
+            let mut both = serde_json::to_value(mine).unwrap();
+            let (before, now) = (serde_json::to_value(before).unwrap(), serde_json::to_value(now).unwrap());
+            let fields: Vec<String> = ["/keyboard", "/surface", "/mikro/on", "/mikro/mode"]
+                .map(str::to_owned)
+                .into_iter()
+                .chain((0..16).map(|channel| format!("/synths/{channel}")))
+                .collect();
+            for field in fields {
+                if before.pointer(&field) != now.pointer(&field) {
+                    *both.pointer_mut(&field).unwrap() = now.pointer(&field).unwrap().clone();
+                }
+            }
+            assert_eq!(serde_json::to_value(folder.has()).unwrap(), both, "{index}");
+        }
+    }
+
+    /// With one window the file is what it would be if all of the settings
+    /// were written each time, to the byte, and so is the one from before.
+    #[test]
+    fn with_one_window_the_file_is_as_if_all_was_written() {
+        for start in [None, Some("{ not json"), Some(r#"{"keyboard": "Old", "gone": 1}"#)] {
+            let (merged, whole) = (Folder::new("merged"), Folder::new("whole"));
+            for folder in [&merged, &whole] {
+                if let Some(text) = start {
+                    fs::write(folder.file(), text).unwrap();
+                }
+            }
+            let mut before = Settings::load(&merged.file()).unwrap_or_default();
+            for (index, now) in changes().into_iter().enumerate() {
+                merged.place(true).keep(&[(before.clone(), now.clone())]).unwrap();
+                now.save(&whole.file()).unwrap();
+                for ending in ["json", "bak"] {
+                    let text =
+                        |folder: &Folder| fs::read_to_string(folder.file().with_extension(ending)).ok();
+                    assert_eq!(text(&merged), text(&whole), "{start:?} {index} {ending}");
+                }
+                before = now;
+            }
+            // Somebody took the file away. All of it is there again, not only
+            // the change.
+            fs::remove_file(merged.file()).unwrap();
+            let before = changes().swap_remove(3);
+            let now = Settings { keyboard: Some("New".into()), ..before.clone() };
+            merged.place(true).keep(&[(before.clone(), now.clone())]).unwrap();
+            assert!(now.surface.is_some() && now.synths[1].is_some());
+            assert_eq!(merged.has(), now);
+        }
+    }
+
+    /// Only one window reads and writes at a time. The next one waits for
+    /// that, but not without end.
+    #[test]
+    fn a_window_waits_for_its_turn_and_not_without_end() {
+        let _alone = crate::alone();
+        let folder = Folder::new("turn");
+        let now = Settings { keyboard: Some("Keys".into()), ..Settings::default() };
+        let writes = || {
+            let (place, made) = (folder.place(true), [(Settings::default(), now.clone())]);
+            begins(move || (place.keep(&made), Instant::now()))
+        };
+        let other = claim(&folder.0.join("runtime"), SETTINGS_LOCK).unwrap();
+        let began = Instant::now();
+        let why = writes().recv_timeout(LIMIT).unwrap().0.unwrap_err();
+        assert_eq!(why, "Another VS Studio window has the settings and does not let them go.");
+        let took = began.elapsed();
+        assert!((WAIT..WAIT * 2).contains(&took), "{took:?}");
+        assert!(!folder.file().exists());
+
+        let writes = writes();
+        thread::sleep(WAIT / 10);
+        let free = Instant::now();
+        drop(other);
+        let (kept, wrote) = writes.recv_timeout(LIMIT).unwrap();
+        kept.unwrap();
+        assert!(wrote > free && wrote - free < WAIT / 2, "{:?}", wrote - free);
+        assert_eq!(folder.has(), now);
+        assert!(claim(&folder.0.join("runtime"), "settings.lock").is_ok(), "it is free again");
+    }
+
+    /// What it reads is still true when it writes. So nobody else has a turn
+    /// between the two.
+    #[test]
+    fn a_turn_lasts_from_the_reading_to_the_writing() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        /// Opening a pipe to write fails while nobody reads it.
+        const O_NONBLOCK: i32 = 0o4000;
+        let _alone = crate::alone();
+        let folder = Folder::new("lasts");
+        // Reading this waits until somebody writes to it.
+        let made = std::process::Command::new("mkfifo").arg(folder.file()).status().unwrap();
+        assert!(made.success());
+        let now = Settings { keyboard: Some("Keys".into()), ..Settings::default() };
+        let (place, made) = (folder.place(true), [(Settings::default(), now.clone())]);
+        let writes = begins(move || place.keep(&made));
+        // There is no reader until it reads.
+        let began = Instant::now();
+        let mut read = loop {
+            match File::options().write(true).custom_flags(O_NONBLOCK).open(folder.file()) {
+                Ok(read) => break read,
+                Err(why) => assert!(began.elapsed() < WAIT, "nobody reads it: {why}"),
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        // By its name: this lock is not the one of the Mikro.
+        let other = claim(&folder.0.join("runtime"), "settings.lock");
+        assert!(matches!(other, Err(LinkError::InUse)));
+        io::Write::write_all(&mut read, br#"{"surface": "Mixer"}"#).unwrap();
+        drop(read);
+        writes.recv_timeout(LIMIT).unwrap().unwrap();
+        assert!(fs::metadata(folder.file()).unwrap().is_file(), "it is written anew");
+        assert_eq!(folder.has(), Settings { surface: Some("Mixer".into()), ..now.clone() });
+
+        // Without a safe place for the lock there is no turn.
+        let runtime = folder.0.join("runtime");
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        let why = folder.place(true).keep(&[(Settings::default(), now.clone())]).unwrap_err();
+        assert_eq!(why, format!("{} must be a folder that only you can open.", runtime.display()));
+    }
+
+    /// The last choice is the one that is written. It can be the one from
+    /// before the others, when those could not be written or came too fast.
+    #[test]
+    fn the_last_choice_is_written_whatever_came_before() {
+        let _alone = crate::alone();
+        let folder = Folder::new("last");
+        let (told, hears) = mpsc::channel();
+        let said = move |why| told.send(why).unwrap();
+        let (on, mut off) = (Settings::default(), Settings::default());
+        off.mikro.on = false;
+        fs::write(folder.file(), "{ not json").unwrap();
+        let keeper = Keeper::start(folder.place(false), on.clone(), said).unwrap();
+        keeper.keep(&off);
+        assert!(hears.recv_timeout(LIMIT).unwrap().is_some());
+        off.save(&folder.file()).unwrap();
+        keeper.keep(&on);
+        assert_eq!(hears.recv_timeout(LIMIT).unwrap(), None);
+        assert_eq!(folder.has(), on);
+
+        // Another window has its turn and switches it off, while the user
+        // switches it off and on here.
+        let turn = claim(&folder.0.join("runtime"), SETTINGS_LOCK).unwrap();
+        let more = |settings: &Settings| Settings { keyboard: Some("Keys".into()), ..settings.clone() };
+        let all = |settings: &Settings| Settings { surface: Some("Mixer".into()), ..more(settings) };
+        keeper.keep(&more(&on));
+        // It waits for its turn with that one, so the others come together.
+        thread::sleep(Duration::from_millis(50));
+        for now in [all(&on), all(&off), all(&on)] {
+            keeper.keep(&now);
+        }
+        off.save(&folder.file()).unwrap();
+        drop(turn);
+        // It ends when all is written.
+        begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+        // The three of them went in at once.
+        let told: Vec<_> = hears.into_iter().collect();
+        assert!(told.len() <= 2 && told.iter().all(Option::is_none), "{told:?}");
+        assert_eq!(folder.has(), all(&on));
+    }
+
+    /// A window goes on with what another one had, also when the file says
+    /// something else. That is no choice, so the file keeps what it says.
+    #[test]
+    fn what_goes_on_from_another_window_is_not_written() {
+        let _alone = crate::alone();
+        let folder = Folder::new("goes");
+        let (told, hears) = mpsc::channel();
+        let said = move |why| told.send(why).unwrap();
+        let there =
+            Settings { mikro: MikroChoice { on: false, mode: MikroMode::Solo }, ..Settings::default() };
+        there.save(&folder.file()).unwrap();
+        let keeper = Keeper::start(folder.place(true), there.clone(), said).unwrap();
+        let mut now = Settings { mikro: MikroChoice { on: true, mode: MikroMode::Pads }, ..there.clone() };
+        keeper.goes_on(&now);
+        now.keyboard = Some("Keys".into());
+        keeper.keep(&now);
+        assert_eq!(hears.recv_timeout(LIMIT).unwrap(), None);
+        assert_eq!(folder.has(), Settings { keyboard: Some("Keys".into()), ..there });
+        now.mikro.mode = MikroMode::Mute;
+        keeper.keep(&now);
+        assert_eq!(hears.recv_timeout(LIMIT).unwrap(), None);
+        assert_eq!(folder.has().mikro, MikroChoice { on: false, mode: MikroMode::Mute });
+    }
+
+    /// A window without a recorder never writes over a file that it cannot
+    /// read, and what was not kept is kept with the next change.
+    #[test]
+    fn what_could_not_be_kept_comes_with_the_next_change() {
+        let folder = Folder::new("next");
+        fs::write(folder.file(), "{ not json").unwrap();
+        let (told, hears) = mpsc::channel();
+        let said = move |why| told.send(why).unwrap();
+        let mut now = Settings::default();
+        let keeper = Keeper::start(folder.place(false), now.clone(), said).unwrap();
+        now.mikro.on = false;
+        keeper.keep(&now);
+        let why = hears.recv_timeout(LIMIT).unwrap().unwrap();
+        let begin = format!("The settings in {} cannot be read: ", folder.file().display());
+        assert!(why.starts_with(&begin), "{why}");
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), "{ not json");
+        assert!(!folder.file().with_extension("bak").exists());
+
+        // The user mended it, with another choice.
+        fs::write(folder.file(), r#"{"keyboard": "Keys"}"#).unwrap();
+        now.surface = Some("Mixer".into());
+        keeper.keep(&now);
+        assert_eq!(hears.recv_timeout(LIMIT).unwrap(), None);
+        let has = Settings { keyboard: Some("Keys".into()), ..now.clone() };
+        assert_eq!(folder.has(), has);
+
+        // What was kept is no change any more: another window changes it back.
+        let theirs = Settings { mikro: MikroChoice::default(), ..has.clone() };
+        folder.place(false).keep(&[(has, theirs)]).unwrap();
+        now.synths[3] = Some("Synth".into());
+        keeper.keep(&now);
+        assert_eq!(hears.recv_timeout(LIMIT).unwrap(), None);
+        assert!(folder.has().mikro.on && folder.has().synths == now.synths);
     }
 }

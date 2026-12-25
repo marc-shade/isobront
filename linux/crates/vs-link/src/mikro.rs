@@ -5,14 +5,22 @@
 //! All numbers here were measured on a real one: see `linux/HARDWARE.md`.
 
 mod font;
+mod host;
 mod picture;
 
-use crate::worker::Event;
+pub use host::MikroHost;
+
+use crate::{
+    LinkError, MIKRO_LOCK, runtime_dir,
+    worker::{Event, STALE, claim},
+};
 use hidapi::{HidApi, HidDevice};
 use picture::{HEIGHT, PARTS, Picture, WIDTH};
 use std::{
     ffi::CString,
-    fs, io,
+    fs::{self, File},
+    io,
+    ops::{Deref, DerefMut},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{
@@ -22,7 +30,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vs_engine::{Button, Drummed, Lamps, Local, Mikro as Used, Pads, Page, Strike, Touch};
+use vs_engine::{Button, Drummed, Engine, Lamps, Local, Mikro as Used, Pads, Page, Strike, Touch};
 
 /// Its USB numbers, as the kernel writes them.
 const ID: &str = "HID_ID=0003:000017CC:00001110";
@@ -126,6 +134,8 @@ const STALLED: Duration = Duration::from_millis(100);
 const SILENT: Duration = Duration::from_secs(1);
 /// How long the end of the program waits for it to go dark.
 const LAST: Duration = Duration::from_millis(500);
+/// One that is not dark after so long does not take its reports.
+const STUCK: Duration = Duration::from_secs(2);
 
 /// What plays the pads and the Tracker's song on this computer. The Mikro's
 /// thread gives it a strike before anybody else hears of it, so nothing here
@@ -135,9 +145,11 @@ pub trait Sounds: Send + Sync {
     /// no output took it.
     fn play(&self, lane: u8, key: u8, velocity: u8) -> bool;
     /// The song from its start, round and round, or its end. False if no
-    /// output took it.
+    /// output took it. Its end is told again and again while the recorder
+    /// records, until [`at`](Self::at) gives no round any more.
     fn song(&self, play: bool) -> bool;
-    /// What is open, and which tick of the song was heard at this time.
+    /// What is open, and which tick of the song was heard at this time. A
+    /// pass that plays into the recorder is not told here.
     fn at(&self, time: Instant) -> Local;
 }
 
@@ -178,12 +190,20 @@ pub trait Wire: Send {
 /// Opens the one that was found. That can take a while, so its thread does it.
 type Opener = Box<dyn FnOnce() -> Result<Box<dyn Wire>, String> + Send>;
 
+/// Gives a model of it each time it is asked for one. None: it is not
+/// plugged in.
+type Models = Box<dyn FnMut() -> Option<Box<dyn Wire>> + Send>;
+
 /// Where the Mikro is.
 pub enum MikroAt {
-    /// Wherever it is plugged in.
+    /// Wherever it is plugged in. One program at a time has it: while it is
+    /// open, `mikro.lock` in [`runtime_dir`] is locked.
     Usb,
     /// A model of it. It is asked for again after each one that ended.
-    Model(Box<dyn FnMut() -> Option<Box<dyn Wire>> + Send>),
+    Model(Models),
+    /// A model that one program at a time has, as the real one. Its lock is
+    /// in this folder.
+    OneUser(PathBuf, Models),
 }
 
 struct Usb {
@@ -435,13 +455,15 @@ struct Wanted {
     /// Its pads play the Tracker's sounds, and pads 9 to 16 this one when
     /// they begin to. None: the pads are the recorder's.
     pads: Option<u8>,
-    /// It is to go dark, and nobody asks it anything more.
-    ends: bool,
+    /// Since when it is to go dark. Nobody asks it anything more.
+    ends: Option<Instant>,
     /// When its thread looked last. Only the thread writes this.
     alive: Instant,
     /// Its thread does not know whether ENTER is up, so a press of it that
     /// comes now is no yes. Only the thread writes this.
     unsure: bool,
+    /// Its first report could not be read. Only the thread writes this.
+    broken: bool,
 }
 
 /// What it shows.
@@ -451,7 +473,7 @@ struct Shown {
 }
 
 pub(crate) enum Said {
-    /// It is open and works.
+    /// It is open, and it was read once.
     Opened,
     /// It could not be opened.
     Failed(String),
@@ -475,6 +497,8 @@ pub(crate) enum Said {
         heard: Option<u32>,
     },
     Gone(String),
+    /// It is gone by a mistake of this program.
+    Panicked,
 }
 
 /// The pads while they play the Tracker's sounds. Its thread plays what
@@ -600,9 +624,18 @@ fn follow(
     // The buttons that were down before reports were lost, or before it was
     // opened, and that no report has shown since.
     let mut earlier = u32::MAX;
+    let mut works = false;
     loop {
         let before = Instant::now();
-        let length = wire.read(&mut report, LOOK)?;
+        let outcome = wire.read(&mut report, LOOK);
+        if !works {
+            // Not before it was read once: who waits for the Mikro takes this
+            // for the answer, and one that is broken fails here.
+            works = true;
+            wanted.lock().unwrap_or_else(PoisonError::into_inner).broken = outcome.is_err();
+            say(Said::Opened);
+        }
+        let length = outcome?;
         let since = looked.elapsed();
         looked = Instant::now();
         // The kernel kept nothing when the read looked. The read can have
@@ -735,7 +768,7 @@ fn follow(
             let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
             wanted.alive = looked;
             wanted.unsure = unsure.is_some();
-            if wanted.ends {
+            if wanted.ends.is_some() {
                 return Ok(());
             }
             let due = drawing.is_none()
@@ -780,31 +813,120 @@ fn follow(
     }
 }
 
-/// None while there is none.
-fn plugged_in(at: &mut MikroAt) -> Option<Result<Opener, String>> {
-    Some(match at {
+/// A wire that one program at a time has.
+struct Locked {
+    /// The first of the two, so that it is closed before the lock is free.
+    wire: Box<dyn Wire>,
+    _lock: Arc<File>,
+}
+
+impl Wire for Locked {
+    fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
+        self.wire.read(report, limit)
+    }
+
+    fn write(&mut self, report: &[u8]) -> io::Result<()> {
+        self.wire.write(report)
+    }
+
+    fn light(&mut self, on: bool) -> io::Result<()> {
+        self.wire.light(on)
+    }
+
+    fn quiet(&self) -> Option<Duration> {
+        self.wire.quiet()
+    }
+
+    fn waited(&self) -> bool {
+        self.wire.waited()
+    }
+
+    fn found_empty(&self) -> Option<Instant> {
+        self.wire.found_empty()
+    }
+
+    fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
+        self.wire.ask()
+    }
+}
+
+/// What opens the one that was found, and its lock if it has one.
+type Found = (Opener, Option<Arc<File>>);
+
+/// Keeps the lock for as long as what this opens is open.
+fn with_lock(lock: Arc<File>, open: Opener) -> Found {
+    let held = lock.clone();
+    (Box::new(move || Ok(Box::new(Locked { wire: open()?, _lock: held }))), Some(lock))
+}
+
+/// The lock in this folder, if this program does not have it already.
+fn mikro_lock(dir: &Path, held: Option<Arc<File>>) -> Result<Arc<File>, LinkError> {
+    held.map_or_else(|| claim(dir, MIKRO_LOCK).map(Arc::new), Ok)
+}
+
+/// The real one, if it is among these devices. Its lock is in `dir`.
+fn usb(
+    devices: &Path,
+    dir: Result<PathBuf, LinkError>,
+    held: Option<Arc<File>>,
+) -> Option<Result<Found, LinkError>> {
+    let path = find(devices)?;
+    let lock = dir.and_then(|dir| mikro_lock(&dir, held));
+    Some(lock.map(|lock| {
+        let open = move || {
+            let opened = Usb::open(&path).map(|usb| Box::new(usb) as Box<dyn Wire>);
+            opened.map_err(|why| format!("{}: {why}", path.display()))
+        };
+        with_lock(lock, Box::new(open))
+    }))
+}
+
+/// None while there is none. `held` is its lock, when this program has it.
+fn plugged_in(at: &mut MikroAt, held: Option<Arc<File>>) -> Option<Result<Found, LinkError>> {
+    match at {
+        MikroAt::Usb => usb(Path::new("/sys/class/hidraw"), runtime_dir(), held),
         MikroAt::Model(next) => {
             let wire = next()?;
-            Ok(Box::new(move || Ok(wire)))
+            Some(Ok((Box::new(move || Ok(wire)), None)))
         }
-        MikroAt::Usb => {
-            let path = find(Path::new("/sys/class/hidraw"))?;
-            Ok(Box::new(move || {
-                let opened = Usb::open(&path).map(|usb| Box::new(usb) as Box<dyn Wire>);
-                opened.map_err(|why| format!("{}: {why}", path.display()))
-            }))
-        }
-    })
+        MikroAt::OneUser(dir, next) => match mikro_lock(dir, held) {
+            Ok(lock) => {
+                let wire = next()?;
+                Some(Ok(with_lock(lock, Box::new(move || Ok(wire)))))
+            }
+            Err(why) => Some(Err(why)),
+        },
+    }
 }
 
 /// Its thread. Nothing here waits for the USB: the thread that asks is the
 /// one that sends to the recorder.
-struct Open {
+pub(crate) struct Open {
     wanted: Arc<Mutex<Wanted>>,
     /// Closed at its other end when the thread is over.
     over: Receiver<()>,
     /// It said that it is open and works.
     works: bool,
+    /// Its thread has this too, until the wire is closed. When it is given
+    /// away, the lock goes with it from here.
+    lock: Option<Arc<File>>,
+}
+
+/// The Mikro's thread has this until it ends, whichever way.
+struct Running {
+    generation: u64,
+    events: Sender<Event>,
+    /// Closed behind all that was said.
+    _over: Sender<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            // Nobody else says that it is gone. The wire is closed by now.
+            _ = self.events.send(Event::Mikro(self.generation, Said::Panicked));
+        }
+    }
 }
 
 impl Open {
@@ -821,15 +943,16 @@ impl Open {
             page: None,
             about: None,
             pads: None,
-            ends: false,
+            ends: None,
             alive,
             unsure: true,
+            broken: false,
         };
         let wanted = Arc::new(Mutex::new(first));
         let shared = wanted.clone();
-        let (running, over) = mpsc::channel();
+        let (ends, over) = mpsc::channel();
+        let running = Running { generation, events: events.clone(), _over: ends };
         let thread = thread::Builder::new().name("vs-mikro".into()).spawn(move || {
-            // Held until the thread ends, whichever way.
             let _running = running;
             // The worker is gone only while the program is closing.
             let say = |said| _ = events.send(Event::Mikro(generation, said));
@@ -839,18 +962,23 @@ impl Open {
             };
             // Opening can take long. It looks from now on.
             shared.lock().unwrap_or_else(PoisonError::into_inner).alive = Instant::now();
-            say(Said::Opened);
             if let Err(why) = run(&mut *wire, &shared, sounds.as_deref(), say) {
                 say(Said::Gone(why.to_string()));
             }
         });
         thread.map_err(|e| e.to_string())?;
-        Ok(Self { wanted, over, works: false })
+        Ok(Self { wanted, over, works: false, lock: None })
     }
 
     /// Tells it to go dark and to end. It does that by itself.
     fn end(&self) {
-        self.wanted.lock().unwrap_or_else(PoisonError::into_inner).ends = true;
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner).ends = Some(Instant::now());
+    }
+
+    /// It was told to go dark long ago, and did not.
+    fn stays_lit(&self) -> bool {
+        let ends = self.wanted.lock().unwrap_or_else(PoisonError::into_inner).ends;
+        ends.is_some_and(|since| since.elapsed() > STUCK) && !self.is_over()
     }
 
     fn is_over(&self) -> bool {
@@ -872,6 +1000,8 @@ pub(crate) struct Mikro {
     opened: Option<Instant>,
     /// Why it cannot be used, or ended again as soon as it was opened.
     trouble: Option<String>,
+    /// Since when each look found its lock taken.
+    taken: Option<Instant>,
     /// What plays its pads. Its thread gets this when it is opened.
     sounds: Option<Arc<dyn Sounds>>,
 }
@@ -899,24 +1029,43 @@ impl Mikro {
 
     /// Opens it when it is plugged in and wanted. Returns why it cannot be used.
     pub fn look_after(&mut self, on: bool, events: &Sender<Event>) -> Option<String> {
+        let taken = self.taken.take();
         if !on && self.open.is_some() {
             self.close();
         }
-        if self.closing.as_ref().is_some_and(Open::is_over) {
-            self.closing = None;
-        }
+        // The lock of one that was given away is the next one's now. It stays
+        // here until it is known where that one is.
+        let known = self.at.is_some();
+        let held = self.closing.take_if(|last| known && last.is_over()).and_then(|last| last.lock);
         if !on {
             // Switched off, it is no trouble.
             self.trouble = None;
             return None;
         }
         if self.open.is_none() && self.closing.is_none() {
-            let Some(open) = self.at.as_mut().and_then(plugged_in) else {
+            let Some(open) = self.at.as_mut().and_then(|at| plugged_in(at, held)) else {
                 self.trouble = None;
                 return None;
             };
+            if let Err(LinkError::InUse) = open {
+                // The one before can still go dark, also in this program.
+                // That is no trouble yet.
+                let since = *self.taken.insert(taken.unwrap_or_else(Instant::now));
+                self.trouble = (since.elapsed() > LAST)
+                    .then(|| format!("{} is used by another VS Studio window.", Used::NAME));
+                return self.trouble.clone();
+            }
+            if taken.is_some() {
+                self.trouble = None;
+            }
             let sounds = self.sounds.clone();
-            match open.and_then(|open| Open::new(open, self.generation + 1, events.clone(), sounds)) {
+            // The sentence that this goes into has its own full stop.
+            let open = open.map_err(|why| why.to_string().trim_end_matches('.').to_owned());
+            let open = open.and_then(|(open, lock)| {
+                let open = Open::new(open, self.generation + 1, events.clone(), sounds)?;
+                Ok(Open { lock, ..open })
+            });
+            match open {
                 Ok(open) => {
                     self.generation += 1;
                     (self.open, self.opened) = (Some(open), Some(Instant::now()));
@@ -925,6 +1074,9 @@ impl Mikro {
             }
         } else if self.is_open() && !self.is_new() {
             self.trouble = None;
+        } else if self.closing.as_ref().is_some_and(Open::stays_lit) {
+            // The next one waits for it, and that can last.
+            return Some(format!("{} cannot be used: it does not answer.", Used::NAME));
         }
         self.trouble.clone()
     }
@@ -942,10 +1094,11 @@ impl Mikro {
         self.open.as_ref().is_some_and(|open| open.works)
     }
 
-    /// Its thread opened it.
+    /// Its thread opened it. One that could not be read then does not work:
+    /// its end is told behind this.
     pub fn opened(&mut self) {
         if let Some(open) = &mut self.open {
-            open.works = true;
+            open.works = !open.wanted.lock().unwrap_or_else(PoisonError::into_inner).broken;
         }
     }
 
@@ -955,11 +1108,24 @@ impl Mikro {
         self.close();
     }
 
+    /// One that worked for a while can end: it is looked for again. One that
+    /// ends at once does not work, and neither does one that never did,
+    /// however long that took.
     pub fn gone(&mut self, why: &str) {
-        if self.is_new() {
-            self.trouble = Some(format!("{} stopped working: {why}.", Used::NAME));
+        if self.is_new() || !self.is_open() {
+            self.stopped(why);
         }
         self.close();
+    }
+
+    /// Its thread ended by a mistake of this program. That is always told.
+    pub fn panicked(&mut self) {
+        self.stopped("VS Studio made a mistake");
+        self.close();
+    }
+
+    fn stopped(&mut self, why: &str) {
+        self.trouble = Some(format!("{} stopped working: {why}.", Used::NAME));
     }
 
     /// It goes dark by itself after this. Nothing here waits for that.
@@ -967,9 +1133,27 @@ impl Mikro {
         if let Some(open) = self.open.take() {
             open.end();
             // None is closing now: one is opened only when the last one ended.
-            self.closing = Some(open);
+            // Its lock is free for everybody as soon as it is dark.
+            self.closing = Some(Open { lock: None, ..open });
             self.generation += 1;
         }
+    }
+
+    /// Gives away the one that is open, or still goes dark, for another user
+    /// in this program. It goes dark by itself.
+    pub fn leave(&mut self) -> Option<Open> {
+        self.open.take().inspect(Open::end).or_else(|| self.closing.take())
+    }
+
+    /// The next one is opened after this one, which another user gave away.
+    pub fn comes_after(&mut self, last: Open) {
+        self.closing = Some(last);
+    }
+
+    /// The one that was given away is dark. Nobody else gets its lock before
+    /// the next look, so that should come now.
+    pub fn is_due(&self) -> bool {
+        self.closing.as_ref().is_some_and(|last| last.lock.is_some() && last.is_over())
     }
 
     /// What it is to show from now on. `about` is the number of the question
@@ -1021,10 +1205,144 @@ impl Drop for Mikro {
     }
 }
 
+/// Runs the Mikro for an engine: what its thread says goes to the engine, and
+/// what the engine shows goes to it. The recorder's link has one, and so has
+/// an engine without a link.
+///
+/// The engine is locked while this works with it. The outputs are asked then
+/// too, so none of them may ask the engine for anything.
+#[derive(Default)]
+pub(crate) struct Runner {
+    mikro: Mikro,
+    /// What plays its pads and the Tracker's song on this computer.
+    sounds: Option<Arc<dyn Sounds>>,
+}
+
+/// How it is found, opened and closed.
+impl Deref for Runner {
+    type Target = Mikro;
+
+    fn deref(&self) -> &Mikro {
+        &self.mikro
+    }
+}
+
+impl DerefMut for Runner {
+    fn deref_mut(&mut self) -> &mut Mikro {
+        &mut self.mikro
+    }
+}
+
+impl Runner {
+    pub fn use_sounds(&mut self, sounds: Arc<dyn Sounds>) {
+        self.mikro.use_sounds(sounds.clone());
+        self.sounds = Some(sounds);
+    }
+
+    /// Its thread said this. `since` is when the time of the engine began.
+    pub fn said(&mut self, said: Said, engine: &mut Engine, since: Instant, now: Duration) {
+        let since = |at: Instant| at.saturating_duration_since(since);
+        match said {
+            // The engine hears of it now: a touch can come right behind this.
+            Said::Opened => {
+                self.mikro.opened();
+                if engine.state().mikro.open != self.mikro.is_open() {
+                    engine.mikro_open(self.mikro.is_open(), now);
+                }
+            }
+            Said::Failed(why) => self.mikro.failed(&why),
+            // Nobody listened to its thread for a while. What a touch from
+            // then meant is over, and a release can be as old as it.
+            Said::Touched(touch, at) if now.saturating_sub(since(at)) > STALE => {
+                engine.mikro_let_go(now);
+                // PLAY or REC that was pressed into a running take still ends it.
+                if let Touch::Press(button @ (Button::Play | Button::Rec))
+                | Touch::Found(button @ (Button::Play | Button::Rec)) = touch
+                {
+                    engine.mikro_pressed_late(button, since(at), now);
+                }
+            }
+            Said::Touched(touch, at) => engine.mikro_touched_at(touch, since(at), now),
+            Said::Late(button, at) => engine.mikro_pressed_late(button, since(at), now),
+            Said::LetGo => engine.mikro_let_go(now),
+            Said::Drawing => engine.mikro_draws(now),
+            Said::Drawn(page, at) => {
+                if !engine.mikro_drawn(&page, since(at), now) {
+                    self.mikro.show_again();
+                }
+            }
+            Said::Gone(why) => {
+                self.mikro.gone(&why);
+                engine.mikro_open(false, now);
+            }
+            Said::Panicked => {
+                self.mikro.panicked();
+                engine.mikro_open(false, now);
+            }
+            // A strike is as old as it is, and comes with the tick that was
+            // heard then.
+            Said::Drummed { drummed, sounded, heard } => engine.mikro_drummed(drummed, sounded, heard, now),
+        }
+    }
+
+    /// Lets the engine go on up to now, and tells it what is known of the
+    /// Mikro and of the output for its pads. The output gets the wish for
+    /// the song, and its end when the recorder records. Gives what the
+    /// engine has for the recorder.
+    pub fn poll(&self, engine: &mut Engine, now: Duration) -> Vec<Vec<u8>> {
+        if self.mikro.is_stuck() {
+            // Nobody hears now that a button is let go. So none is held.
+            engine.mikro_let_go(now);
+        }
+        // Its lamp says whether a press of ENTER can count now.
+        engine.mikro_knows_enter(self.mikro.knows_enter());
+        let messages = engine.poll(now);
+        let records = engine.state().record.is_on();
+        if let Some(sounds) = &self.sounds {
+            let local = sounds.at(Instant::now());
+            if records && local.span.is_some() {
+                // Nothing plays here while the recorder records.
+                sounds.song(false);
+            }
+            engine.mikro_sound(local);
+        }
+        // The song that was to begin does not: the recorder was first.
+        if let Some(play) = engine.take_song_wish().filter(|play| !(records && *play))
+            && !self.sounds.as_ref().is_some_and(|sounds| sounds.song(play))
+        {
+            engine.mikro_song_not_taken();
+        }
+        messages
+    }
+
+    /// Gives the Mikro what it is to show now. `same`: it is used as the
+    /// engine wants it by now.
+    pub fn show(&mut self, engine: &mut Engine, same: bool, now: Duration) {
+        if same && engine.state().mikro.open != self.mikro.is_open() {
+            // It was switched off and on before anybody looked.
+            engine.mikro_open(self.mikro.is_open(), now);
+        }
+        if self.mikro.is_open() {
+            if engine.mikro_page_again() {
+                // What it named counts no more. Its page can be the same as
+                // before, so it would not say again that the page is there.
+                self.mikro.show_again();
+            }
+            let about = engine.state().question.as_ref().map(|question| question.number);
+            // First, so that its thread knows of the pads when it lights their lamps.
+            self.mikro.play_pads(engine.state().pads().then(|| engine.state().mikro.sound));
+            self.mikro.show(engine.mikro_lamps(), engine.state().page(), about);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+    use std::sync::{
+        MutexGuard,
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+    };
     use vs_engine::Button::{Enter, Erase, Mute, Play, Rec, Shift};
     use vs_engine::Strike;
 
@@ -2906,5 +3224,502 @@ mod tests {
         strike(&sender, 8);
         assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 8, pressure: 1600 }]);
         assert_eq!(drummed(&inbox).0, struck(8, 4, 29));
+    }
+
+    // ---- one user at a time ----
+
+    /// A folder with the lock of the Mikro. A program that another test
+    /// starts would hold the lock for a moment too.
+    struct Place(PathBuf, #[expect(dead_code, reason = "it is held")] MutexGuard<'static, ()>);
+
+    impl Place {
+        fn new(name: &str) -> Self {
+            let alone = crate::alone();
+            Self(std::env::temp_dir().join(format!("vs-mikro-{name}-{}", std::process::id())), alone)
+        }
+
+        /// A model that is locked here, and its other ends.
+        fn one_user(&self, slow: Duration) -> (MikroAt, Sender<Vec<u8>>, Arc<Mutex<Heard>>) {
+            let (MikroAt::Model(next), sender, heard) = plugged_as(slow, None) else { unreachable!() };
+            (MikroAt::OneUser(self.0.clone(), next), sender, heard)
+        }
+
+        fn is_free(&self) -> bool {
+            claim(&self.0, MIKRO_LOCK).is_ok()
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let gone = fs::remove_dir_all(&self.0);
+            // A second panic would end all tests without a name.
+            if !thread::panicking() {
+                gone.unwrap();
+            }
+        }
+    }
+
+    /// A wire that does this for each read.
+    struct Reads<F: FnMut() -> io::Result<usize>>(F);
+
+    impl<F: FnMut() -> io::Result<usize> + Send> Wire for Reads<F> {
+        fn read(&mut self, _report: &mut [u8], _limit: Duration) -> io::Result<usize> {
+            (self.0)()
+        }
+        fn write(&mut self, _report: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, _on: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Whoever waits for the Mikro takes "it is open" for the answer. One that
+    /// fails at its first report never says that, however late it fails.
+    #[test]
+    fn one_that_fails_at_once_is_never_told_as_open() {
+        let (begins, began) = mpsc::channel();
+        let (fail, fails) = mpsc::channel::<()>();
+        let mut broken = Some(Reads(move || {
+            begins.send(()).unwrap();
+            fails.recv().unwrap();
+            Err(io::Error::other("it is broken"))
+        }));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_it(MikroAt::Model(Box::new(move || broken.take().map(|wire| Box::new(wire) as _))));
+        assert_eq!(mikro.look_after(true, &events), None);
+        began.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(inbox.try_recv().is_err(), "it is told before it was read");
+        fail.send(()).unwrap();
+        let why = loop {
+            match next(&inbox) {
+                (1, Said::Opened) => mikro.opened(),
+                (1, Said::Gone(why)) => break why,
+                _ => panic!(),
+            }
+            assert!(!mikro.is_open(), "it is told as open");
+        };
+        mikro.gone(&why);
+        assert_eq!(mikro.trouble.as_deref(), Some("The Maschine Mikro stopped working: it is broken."));
+    }
+
+    /// Its thread can end by a mistake of this program. That is told, and
+    /// others can have the Mikro.
+    #[test]
+    fn one_whose_thread_panics_is_gone_and_free() {
+        let place = Place::new("panics");
+        let mistake = || -> io::Result<usize> { panic!("a mistake") };
+        let panics = Box::new(move || Some(Box::new(Reads(mistake)) as Box<dyn Wire>));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_it(MikroAt::OneUser(place.0.clone(), panics));
+        assert_eq!(mikro.look_after(true, &events), None);
+        until(|| mikro.open.as_ref().unwrap().is_over());
+        let (1, Said::Panicked) = next(&inbox) else { panic!() };
+        mikro.panicked();
+        ended(&mikro);
+        assert!(place.is_free());
+        let trouble = mikro.look_after(true, &events).unwrap();
+        assert_eq!(trouble, "The Maschine Mikro stopped working: VS Studio made a mistake.");
+    }
+
+    /// One that worked for long and ends is looked for again, and that is all.
+    /// But an early end is told, a mistake of this program is told whenever it
+    /// comes, and so is the end of one that never worked.
+    #[test]
+    fn a_late_end_is_told_if_it_is_no_common_one() {
+        type End = fn() -> io::Result<usize>;
+        let told = |works: bool, late: bool, end: End| {
+            let (go, goes) = mpsc::channel::<()>();
+            let mut first = Some(goes);
+            let at = MikroAt::Model(Box::new(move || {
+                let Some(goes) = first.take() else {
+                    let works = || {
+                        thread::sleep(LOOK);
+                        Ok(0)
+                    };
+                    return Some(Box::new(Reads(works)) as _);
+                };
+                let mut works = works;
+                Some(Box::new(Reads(move || {
+                    if std::mem::take(&mut works) {
+                        return Ok(0);
+                    }
+                    goes.recv().unwrap();
+                    end()
+                })))
+            }));
+            let (events, inbox) = mpsc::channel();
+            let mut mikro = Mikro::default();
+            mikro.use_it(at);
+            assert_eq!(mikro.look_after(true, &events), None);
+            if works {
+                let (1, Said::Opened) = next(&inbox) else { panic!() };
+                mikro.opened();
+                assert!(mikro.is_open());
+            }
+            if late {
+                // That was long ago.
+                mikro.opened = Instant::now().checked_sub(WORKS);
+            }
+            assert_eq!(mikro.look_after(true, &events), None);
+            go.send(()).unwrap();
+            loop {
+                match next(&inbox) {
+                    (1, Said::Opened) => mikro.opened(),
+                    (1, Said::Gone(why)) => break mikro.gone(&why),
+                    (1, Said::Panicked) => break mikro.panicked(),
+                    _ => panic!(),
+                }
+            }
+            ended(&mikro);
+            mikro.look_after(true, &events)
+        };
+        let mistake = told(true, true, || panic!("a mistake"));
+        assert_eq!(mistake.as_deref(), Some("The Maschine Mikro stopped working: VS Studio made a mistake."));
+        let broken: End = || Err(io::Error::other("it is broken"));
+        let why = Some("The Maschine Mikro stopped working: it is broken.");
+        assert_eq!(told(false, true, broken).as_deref(), why);
+        assert_eq!(told(true, false, broken).as_deref(), why);
+        assert_eq!(told(true, true, broken), None);
+    }
+
+    /// One that does not take its last reports keeps the next one waiting.
+    /// The user hears of that, but not of the moment that it always takes.
+    #[test]
+    fn one_that_does_not_go_dark_is_told() {
+        const TOLD: &str = "The Maschine Mikro cannot be used: it does not answer.";
+        let (go, goes) = mpsc::channel::<()>();
+        let mut stuck = Some(Reads(move || {
+            goes.recv().unwrap();
+            Ok(0)
+        }));
+        let (events, inbox) = mpsc::channel();
+        let mut first = Mikro::default();
+        first.use_it(MikroAt::Model(Box::new(move || stuck.take().map(|wire| Box::new(wire) as _))));
+        assert_eq!(first.look_after(true, &events), None);
+        let mut second = Mikro::default();
+        let (at, _reports, _heard) = plugged();
+        second.use_it(at);
+        second.comes_after(first.leave().unwrap());
+        assert_eq!(second.look_after(true, &events), None);
+        thread::sleep(STUCK + Duration::from_millis(50));
+        assert_eq!(second.look_after(true, &events).as_deref(), Some(TOLD));
+        assert_eq!(second.look_after(false, &events), None, "switched off, it is no trouble");
+        go.send(()).unwrap();
+        ended(&second);
+        drop(inbox);
+        let (events, inbox) = mpsc::channel();
+        assert_eq!(second.look_after(true, &events), None);
+        let (1, Said::Opened) = next(&inbox) else { panic!() };
+    }
+
+    /// Two windows can want the same Mikro. The first one has it until its
+    /// lamps and its display are dark. The other one says so, and takes it
+    /// over then.
+    #[test]
+    fn the_second_program_says_who_has_it_and_takes_it_over() {
+        const USED: &str = "The Maschine Mikro is used by another VS Studio window.";
+        let place = Place::new("taken");
+        let (at, _reports, heard) = place.one_user(Duration::from_millis(60));
+        let (events, inbox) = mpsc::channel();
+        let mut first = Mikro::default();
+        opened(&mut first, at, &events, &inbox);
+        assert!(!place.is_free());
+
+        let (at, _reports, theirs) = place.one_user(Duration::ZERO);
+        let (events, inbox) = mpsc::channel();
+        let mut second = Mikro::default();
+        second.use_it(at);
+        assert_eq!(second.look_after(true, &events), None, "it can be free in a moment");
+        thread::sleep(LAST + Duration::from_millis(50));
+        assert_eq!(second.look_after(true, &events).as_deref(), Some(USED));
+        assert_eq!((second.generation(), theirs.lock().unwrap().light), (0, None), "it is left alone");
+
+        // Five reports make it dark, and each takes this one 60 ms.
+        first.close();
+        assert!(!place.is_free() && heard.lock().unwrap().light == Some(true));
+        assert_eq!(second.look_after(true, &events).as_deref(), Some(USED));
+        ended(&first);
+        assert_eq!(heard.lock().unwrap().light, Some(false));
+        assert_eq!(second.look_after(true, &events), None, "it is no trouble any more");
+        let (1, Said::Opened) = next(&inbox) else { panic!() };
+        assert!(!place.is_free());
+        // One that ends by itself is free for others too.
+        drop(second);
+        assert!(place.is_free());
+    }
+
+    /// The offline window connects to the recorder, and its Mikro goes to the
+    /// connection. The lock goes with it, so nobody else gets it meanwhile.
+    #[test]
+    fn one_that_is_given_away_is_free_for_nobody_else() {
+        let place = Place::new("given");
+        let (at, _reports, heard) = place.one_user(Duration::from_millis(20));
+        let (events, inbox) = mpsc::channel();
+        let mut first = Mikro::default();
+        assert!(first.leave().is_none(), "none is open");
+        opened(&mut first, at, &events, &inbox);
+        let last = first.leave().unwrap();
+        assert!(!first.is_open() && first.leave().is_none());
+        // With this, whoever asks for the lock anew does not get it.
+        let lock = last.lock.clone();
+
+        let (at, _reports, theirs) = place.one_user(Duration::ZERO);
+        let (events, inbox) = mpsc::channel();
+        let mut second = Mikro::default();
+        second.use_it(at);
+        // It can look before it is given the other one, and after that.
+        assert_eq!(second.look_after(true, &events), None);
+        assert!(!second.is_due(), "nothing is known of one before");
+        second.comes_after(last);
+        assert_eq!(second.look_after(true, &events), None);
+        assert!(!second.is_due() && second.generation() == 0, "the other one still goes dark");
+        ended(&second);
+        assert_eq!((heard.lock().unwrap().light, theirs.lock().unwrap().light), (Some(false), None));
+        assert!(second.is_due() && !place.is_free(), "the lock waits for the next one");
+        assert_eq!(second.look_after(true, &events), None);
+        assert!(!second.is_due());
+        drop(lock);
+        let (1, Said::Opened) = next(&inbox) else { panic!() };
+        second.opened();
+        assert!(second.is_open() && !place.is_free());
+
+        // One that is closed for any other reason is free when it is dark.
+        second.close();
+        ended(&second);
+        assert!(!second.is_due() && place.is_free());
+    }
+
+    /// It can still go dark when it is given away. The next one waits for it
+    /// too, and asks for the lock itself then.
+    #[test]
+    fn one_that_is_given_away_while_it_goes_dark_is_waited_for() {
+        let place = Place::new("late");
+        let (at, _reports, heard) = place.one_user(Duration::from_millis(20));
+        let (events, inbox) = mpsc::channel();
+        let mut first = Mikro::default();
+        opened(&mut first, at, &events, &inbox);
+        until(|| heard.lock().unwrap().light == Some(true));
+        first.close();
+        let (at, _reports, _theirs) = place.one_user(Duration::ZERO);
+        let mut second = Mikro::default();
+        second.use_it(at);
+        second.comes_after(first.leave().unwrap());
+        assert_eq!(second.look_after(true, &events), None);
+        assert_eq!((second.generation(), heard.lock().unwrap().light), (0, Some(true)));
+        ended(&second);
+        assert!(!second.is_due() && place.is_free());
+        assert_eq!(second.look_after(true, &events), None);
+        assert_eq!(second.generation(), 1);
+    }
+
+    /// The connection can be given the Mikro before it is told where the
+    /// Mikro is. The lock waits for that too.
+    #[test]
+    fn one_that_is_given_away_waits_until_the_next_one_is_known() {
+        let place = Place::new("unknown");
+        let (at, _reports, _heard) = place.one_user(Duration::ZERO);
+        let (events, inbox) = mpsc::channel();
+        let mut first = Mikro::default();
+        opened(&mut first, at, &events, &inbox);
+        let mut second = Mikro::default();
+        second.comes_after(first.leave().unwrap());
+        ended(&second);
+        // It does not matter how long ago it was closed.
+        let long_ago = Instant::now().checked_sub(STUCK * 2);
+        second.closing.as_ref().unwrap().wanted.lock().unwrap().ends = long_ago;
+        for _ in 0..2 {
+            assert_eq!(second.look_after(true, &events), None);
+            assert!(second.is_due() && !place.is_free(), "nobody else gets it");
+        }
+        let (at, _reports, _theirs) = place.one_user(Duration::ZERO);
+        let (events, inbox) = mpsc::channel();
+        second.use_it(at);
+        assert_eq!(second.look_after(true, &events), None);
+        assert!(!second.is_due() && !place.is_free());
+        let (1, Said::Opened) = next(&inbox) else { panic!() };
+    }
+
+    /// Nor does the lock stay with a program that does not want it any more.
+    #[test]
+    fn one_that_is_given_away_and_not_wanted_is_free() {
+        let place = Place::new("unwanted");
+        for on in [true, false] {
+            let (at, _reports, _heard) = place.one_user(Duration::ZERO);
+            let (events, inbox) = mpsc::channel();
+            let mut first = Mikro::default();
+            opened(&mut first, at, &events, &inbox);
+            let mut second = Mikro::default();
+            second.use_it(MikroAt::OneUser(place.0.clone(), Box::new(|| None)));
+            second.comes_after(first.leave().unwrap());
+            ended(&second);
+            assert!(!place.is_free());
+            assert_eq!(second.look_after(on, &events), None);
+            assert!(!second.is_due() && place.is_free());
+        }
+    }
+
+    /// The one before can be closed just now, also by this program. That is
+    /// no trouble, and neither is it when the next one comes much later.
+    #[test]
+    fn one_that_goes_dark_just_now_is_no_trouble() {
+        let place = Place::new("dark");
+        let (at, _reports, _heard) = place.one_user(Duration::ZERO);
+        let (events, _inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_it(at);
+        for _ in 0..2 {
+            let other = claim(&place.0, MIKRO_LOCK).unwrap();
+            assert_eq!(mikro.look_after(true, &events), None);
+            drop(other);
+            assert_eq!(mikro.look_after(true, &events), None);
+            assert_eq!(mikro.look_after(false, &events), None);
+            ended(&mikro);
+            thread::sleep(LAST + Duration::from_millis(50));
+        }
+        // Nor when it was switched off meanwhile.
+        let _other = claim(&place.0, MIKRO_LOCK).unwrap();
+        assert_eq!(mikro.look_after(true, &events), None);
+        assert_eq!(mikro.look_after(false, &events), None);
+        thread::sleep(LAST + Duration::from_millis(50));
+        assert_eq!(mikro.look_after(true, &events), None);
+    }
+
+    /// A folder that others can open is no place for a lock.
+    #[test]
+    fn a_lock_that_cannot_be_used_is_told() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = Place::new("open");
+        fs::create_dir(&place.0).unwrap();
+        fs::set_permissions(&place.0, fs::Permissions::from_mode(0o755)).unwrap();
+        let (at, _reports, _heard) = place.one_user(Duration::ZERO);
+        let (events, _inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        mikro.use_it(at);
+        let why = format!(
+            "The Maschine Mikro cannot be used: {} must be a folder that only you can open.",
+            place.0.display()
+        );
+        assert_eq!(mikro.look_after(true, &events), Some(why));
+        assert_eq!(mikro.generation(), 0);
+    }
+
+    /// What finds the real one, with a folder of devices that are none. What
+    /// it gives would open the device, and is not called here.
+    #[test]
+    fn the_real_one_is_locked_from_when_it_is_found() {
+        let place = Place::new("usb");
+        let (devices, dir) = (place.0.with_extension("devices"), || Ok(place.0.clone()));
+        let found = || usb(&devices, dir(), None);
+        let device = devices.join("hidraw99/device");
+        fs::create_dir_all(&device).unwrap();
+        assert!(found().is_none());
+        assert!(!place.0.exists(), "one that is not plugged in locks nothing");
+        fs::write(device.join("uevent"), format!("{ID}\nHID_PHYS=usb-2{INTERFACE}\n")).unwrap();
+        let opener = found().unwrap().unwrap();
+        assert!(!place.is_free() && place.0.join("mikro.lock").is_file());
+        assert!(matches!(found(), Some(Err(LinkError::InUse))));
+        // This program has the lock already, from the one before.
+        let (open, held) = opener;
+        drop(open);
+        let again = usb(&devices, dir(), held).unwrap().unwrap();
+        assert!(!place.is_free());
+        drop(again);
+        assert!(place.is_free());
+        let nowhere = usb(&devices, Err(LinkError::NoRuntimeDir), None);
+        assert!(matches!(nowhere, Some(Err(LinkError::NoRuntimeDir))));
+        fs::remove_dir_all(devices).unwrap();
+    }
+
+    /// The lock belongs to the wire, and is free only when that is closed.
+    #[test]
+    fn the_lock_ends_when_the_wire_is_closed() {
+        /// Notes whether the lock was free when it was closed.
+        struct Closing(PathBuf, Arc<Mutex<Option<bool>>>);
+
+        impl Drop for Closing {
+            fn drop(&mut self) {
+                *self.1.lock().unwrap() = Some(claim(&self.0, MIKRO_LOCK).is_ok());
+            }
+        }
+
+        impl Wire for Closing {
+            fn read(&mut self, _report: &mut [u8], _limit: Duration) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn write(&mut self, _report: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn light(&mut self, _on: bool) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let place = Place::new("wire");
+        let lock = || Arc::new(claim(&place.0, MIKRO_LOCK).unwrap());
+        let free = Arc::<Mutex<Option<bool>>>::default();
+        let closing = Closing(place.0.clone(), free.clone());
+        let (open, held) = with_lock(lock(), Box::new(move || Ok(Box::new(closing))));
+        let wire = open().unwrap_or_else(|why| panic!("{why}"));
+        drop(held);
+        assert!(!place.is_free());
+        drop(wire);
+        assert_eq!(*free.lock().unwrap(), Some(false), "it was closed first");
+        assert!(place.is_free());
+        // One that cannot be opened is free for another try.
+        let (open, _) = with_lock(lock(), Box::new(|| Err("no such device".into())));
+        assert_eq!(open().err().as_deref(), Some("no such device"));
+        assert!(place.is_free());
+    }
+
+    /// The lock changes nothing of what the wire says and takes.
+    #[test]
+    fn a_wire_with_a_lock_is_the_same_wire() {
+        struct Telling(Instant, Arc<Mutex<Vec<String>>>);
+
+        impl Wire for Telling {
+            fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
+                report[0] = limit.as_millis() as u8;
+                Ok(3)
+            }
+            fn write(&mut self, report: &[u8]) -> io::Result<()> {
+                self.1.lock().unwrap().push(format!("{report:?}"));
+                Err(io::Error::other("it is full"))
+            }
+            fn light(&mut self, on: bool) -> io::Result<()> {
+                self.1.lock().unwrap().push(format!("light {on}"));
+                Err(io::Error::other("no light"))
+            }
+            fn quiet(&self) -> Option<Duration> {
+                Some(SILENT)
+            }
+            fn waited(&self) -> bool {
+                false
+            }
+            fn found_empty(&self) -> Option<Instant> {
+                Some(self.0)
+            }
+            fn ask(&mut self) -> Option<[u8; HANDS_LONG]> {
+                Some([HANDS, 1, 2, 3, 4, 5])
+            }
+        }
+
+        let place = Place::new("same");
+        let (began, told) = (Instant::now(), Arc::<Mutex<Vec<String>>>::default());
+        let telling = Telling(began, told.clone());
+        let lock = Arc::new(claim(&place.0, MIKRO_LOCK).unwrap());
+        let (open, _held) = with_lock(lock, Box::new(move || Ok(Box::new(telling))));
+        let mut wire = open().unwrap_or_else(|why| panic!("{why}"));
+        let mut report = [0; 2];
+        assert_eq!(wire.read(&mut report, Duration::from_millis(7)).unwrap(), 3);
+        assert_eq!(report, [7, 0]);
+        assert_eq!(wire.write(&[1, 2]).unwrap_err().to_string(), "it is full");
+        assert_eq!(wire.light(true).unwrap_err().to_string(), "no light");
+        assert_eq!(*told.lock().unwrap(), ["[1, 2]", "light true"]);
+        assert_eq!((wire.quiet(), wire.waited(), wire.found_empty()), (Some(SILENT), false, Some(began)));
+        assert_eq!(wire.ask(), Some([HANDS, 1, 2, 3, 4, 5]));
+        assert!(!place.is_free());
     }
 }

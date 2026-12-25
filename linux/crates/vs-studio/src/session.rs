@@ -14,7 +14,7 @@ use egui::{
     Align2, Button, Color32, Key, Popup, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, vec2,
 };
 use vs_engine::{Command, Control, Link, Playback, State, Task, TaskKind, TaskStatus, Value};
-use vs_link::{Desk, MixFiles};
+use vs_link::{Desk, MixFiles, NOT_KEPT};
 use vs_proto::{Mix, Mmc, Param, Setup, Strip, SyncGen, TITLE_LEN, title_bytes};
 
 /// The narrowest a block is drawn.
@@ -625,7 +625,10 @@ fn mikro(ui: &mut Ui, width: f32, state: &State) -> Option<bool> {
         row(ui, "Mikro", state.mikro_text());
         row(ui, "Its pads", if mikro.open { mikro.mode.text() } else { "--" });
         row(ui, "Its knob", if mikro.open { mikro.turns.param().name() } else { "--" });
-        if let Some(trouble) = state.mikro_trouble() {
+        // This is where the Mikro is switched, and nothing else here says that
+        // a choice is lost at the end of the program.
+        let not_kept = state.ports.troubles.iter().find(|trouble| trouble.starts_with(NOT_KEPT));
+        for trouble in state.mikro_trouble().into_iter().chain(not_kept.map(String::as_str)) {
             ui.label(RichText::new(trouble).color(theme::RECORD).font(theme::text(12.0)));
         }
         ui.add_space(2.0);

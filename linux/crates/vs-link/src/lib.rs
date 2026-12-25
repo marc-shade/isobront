@@ -18,9 +18,9 @@ mod worker;
 pub use client::Client;
 pub use error::{LinkError, SendError};
 pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles};
-pub use mikro::{MikroAt, Sounds, Wire, picture as mikro_picture};
+pub use mikro::{MikroAt, MikroHost, Sounds, Wire, picture as mikro_picture};
 pub use port::{PortInfo, Target, ports};
-pub use settings::settings_file;
+pub use settings::{Kept, NOT_KEPT, settings_file};
 pub use worker::{Link, Options};
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,10 @@ const HEARTBEAT: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(2);
 const SOCKET: &str = "control.sock";
 const LOCK: &str = "lock";
+/// Locked while a program has the Maschine Mikro open.
+const MIKRO_LOCK: &str = "mikro.lock";
+/// Locked while a program reads the settings and writes them again.
+const SETTINGS_LOCK: &str = "settings.lock";
 /// Longest request line: more than a command with the longest song takes.
 const LINE_LIMIT: u64 = 8 << 20;
 

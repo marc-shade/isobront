@@ -9,15 +9,20 @@ use clap::Parser;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use vs_engine::{Command, Control, Engine, Link as Status, State};
-use vs_link::{Client, Desk, Link, LinkError, MikroAt, Options, SendError, Target, settings_file};
-use vs_studio::{console::Console, theme};
+#[cfg(test)]
+use std::{sync::Mutex, time::Instant};
+use vs_engine::{Command, Engine, Link as Status, State};
+use vs_link::{Client, Desk, Kept, Link, LinkError, MikroAt, Options, SendError, Target, settings_file};
+use vs_studio::{
+    console::{Console, Offline},
+    theme,
+};
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -36,44 +41,6 @@ struct Args {
     /// Use the recorder model: its sending and its receiving pipe.
     #[arg(long, num_args = 2, value_names = ["FROM", "TO"], conflicts_with = "port")]
     pipes: Option<Vec<PathBuf>>,
-}
-
-/// A private sequencer for editing on a machine with no recorder attached.
-struct Offline {
-    engine: Mutex<Engine>,
-    since: Instant,
-    ctx: egui::Context,
-}
-
-impl Desk for Offline {
-    fn state(&self) -> Arc<State> {
-        let mut engine = self.engine.lock().unwrap();
-        engine.poll(self.since.elapsed());
-        engine.played();
-        if let Some(due) = engine.next_due() {
-            self.ctx.request_repaint_after(due.saturating_sub(self.since.elapsed()));
-        }
-        Arc::new(engine.state().clone())
-    }
-
-    fn send(&self, command: Command) -> Result<u64, SendError> {
-        if !matches!(command, Command::Song(_)) {
-            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
-        }
-        let number = self.engine.lock().unwrap().command(command, self.since.elapsed())?;
-        self.ctx.request_repaint();
-        Ok(number)
-    }
-
-    /// A strip can be chosen without a recorder. All else here needs one.
-    fn control(&self, control: Control) -> Result<(), SendError> {
-        if !matches!(control, Control::Select { .. }) {
-            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
-        }
-        self.engine.lock().unwrap().control(control, self.since.elapsed())?;
-        self.ctx.request_repaint();
-        Ok(())
-    }
 }
 
 /// Stands in for a connection that could not be made.
@@ -119,7 +86,7 @@ struct App {
     desk: Connection,
     target: Target,
     next: Option<Receiver<Result<Connection, LinkError>>>,
-    /// Where the Maschine Mikro is, for each connection that this window owns.
+    /// Where the Maschine Mikro is, for each desk that this window owns.
     mikro: Option<Box<dyn FnMut() -> MikroAt>>,
 }
 
@@ -127,13 +94,7 @@ impl App {
     fn new(ctx: &egui::Context, target: Target, offline: bool, tracker: bool) -> Self {
         let next = (!offline).then(|| reconnect(ctx, &target, Duration::ZERO, true));
         let desk = if offline {
-            let mut engine = Engine::new(0x10);
-            engine.lost("Offline. Choose a song and output in Tracker (8).");
-            Connection::Offline(Box::new(Offline {
-                engine: Mutex::new(engine),
-                since: Instant::now(),
-                ctx: ctx.clone(),
-            }))
+            Connection::Offline(Box::new(Offline::new(ctx)))
         } else {
             Connection::Shared(Failed::new("Connecting."))
         };
@@ -145,9 +106,21 @@ impl App {
         Self { console, desk, target, next, mikro: None }
     }
 
+    /// For the offline desk now, which keeps its choices at `kept`, and for
+    /// each link that comes later.
+    fn use_mikro(&mut self, mut mikro: Box<dyn FnMut() -> MikroAt>, kept: Option<Kept>) {
+        if let Connection::Offline(desk) = &mut self.desk {
+            desk.use_mikro(mikro(), kept);
+        }
+        self.mikro = Some(mikro);
+    }
+
     /// Every other desk than the first comes through here.
     fn replace(&mut self, desk: Connection) {
-        self.desk = desk;
+        let before = std::mem::replace(&mut self.desk, desk);
+        if let (Connection::Offline(before), Connection::Owner(link)) = (before, &self.desk) {
+            before.leave(link);
+        }
         self.console.desk_replaced();
     }
 
@@ -167,9 +140,7 @@ impl App {
             if let Connection::Offline(editor) = &self.desk {
                 let result = match opened {
                     Ok(Connection::Owner(link)) => {
-                        let mut engine = editor.engine.lock().unwrap();
-                        let result = link.import_editor(&mut engine);
-                        drop(engine);
+                        let result = editor.give(&link);
                         result.map(|()| self.replace(Connection::Owner(link))).map_err(|e| e.to_string())
                     }
                     Err(LinkError::InUse) => Err(
@@ -280,7 +251,8 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
             let mut app = App::new(&cc.egui_ctx, target, args.offline, args.tracker);
-            app.mikro = Some(Box::new(|| MikroAt::Usb));
+            let kept = settings_file().map(|settings| Kept { settings, runtime_dir: None });
+            app.use_mikro(Box::new(|| MikroAt::Usb), kept);
             Ok(Box::new(app))
         }),
     )
@@ -289,32 +261,190 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vs_engine::Refusal;
+    use std::{
+        fs,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    use vs_engine::{Control, MikroMode, Refusal};
+    use vs_link::JoyFile;
     use vs_proto::Strip;
+    use vs_studio::gamepad::{Axes, Gamepad, Pad};
+
+    /// The program without a recorder. All that it reads is in this folder,
+    /// and it looks for no output and no gamepad.
+    fn offline(dir: &std::path::Path) -> App {
+        let pad =
+            Gamepad::new(Pad::at(dir.join("pad"), Axes::default()), Ok(JoyFile::at(dir.join("joymap.cfg"))));
+        App {
+            console: Console::new(pad),
+            desk: Connection::Offline(Box::new(Offline::new(&egui::Context::default()))),
+            target: Target::Auto,
+            next: None,
+            mikro: None,
+        }
+    }
 
     /// The mixer's arrow keys choose a strip in the window without a
     /// recorder too. Nothing else there is said to a recorder.
     #[test]
     fn offline_a_strip_is_chosen_and_nothing_else_is_asked() {
-        let mut engine = Engine::new(0x10);
-        engine.lost("Offline.");
-        let desk =
-            Offline { engine: Mutex::new(engine), since: Instant::now(), ctx: egui::Context::default() };
+        let desk = Offline::new(&egui::Context::default());
         let before = desk.state().chosen;
         desk.control(Control::Select { strip: Strip::Track(4) }).unwrap();
         let state = desk.state();
         assert_eq!((state.selected, state.chosen), (Strip::Track(4), before + 1));
-        let others = [
-            Control::Ask,
-            Control::Start { question: 1, tracks: 1 },
-            Control::Close { question: 1 },
-            Control::Mikro { on: true },
-        ];
+        let others =
+            [Control::Ask, Control::Start { question: 1, tracks: 1 }, Control::Close { question: 1 }];
         for control in others {
             let refused = desk.control(control);
             assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))), "{control:?}");
         }
         let after = desk.state();
         assert_eq!((&after.question, after.mikro.on, after.chosen), (&None, state.mikro.on, state.chosen));
+    }
+
+    /// The user switched the Mikro off the last time, in whichever window.
+    /// The program obeys that without a recorder too.
+    #[test]
+    fn a_mikro_that_was_switched_off_is_not_taken_without_a_recorder() {
+        let dir = std::env::temp_dir().join(format!("vs-studio-off-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for on in [false, true] {
+            let settings = dir.join("settings.json");
+            fs::write(&settings, format!(r#"{{"mikro": {{"on": {on}}}}}"#)).unwrap();
+            let mut app = offline(&dir);
+            let light = Arc::<AtomicBool>::default();
+            let shines = light.clone();
+            let kept = Kept { settings, runtime_dir: Some(dir.join("runtime")) };
+            app.use_mikro(
+                Box::new(move || {
+                    let shines = shines.clone();
+                    MikroAt::Model(Box::new(move || Some(Box::new(Slow(shines.clone())) as _)))
+                }),
+                Some(kept),
+            );
+            assert_eq!(app.desk.state().mikro.on, on);
+            if on {
+                until("light", || light.load(Ordering::SeqCst));
+            } else {
+                thread::sleep(Duration::from_millis(100));
+                assert!(!light.load(Ordering::SeqCst), "it is left alone");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Mikro that nobody touches. Each report that is written to it takes
+    /// it 40 ms, and it says whether its light is on.
+    struct Slow(Arc<AtomicBool>);
+
+    impl vs_link::Wire for Slow {
+        fn read(&mut self, _report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
+            thread::sleep(limit);
+            Ok(0)
+        }
+        fn write(&mut self, _report: &[u8]) -> std::io::Result<()> {
+            thread::sleep(Duration::from_millis(40));
+            Ok(())
+        }
+        fn light(&mut self, on: bool) -> std::io::Result<()> {
+            self.0.store(on, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn until(what: &str, check: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !check() {
+            assert!(began.elapsed() < Duration::from_secs(5), "no {what}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The offline window has the Mikro until it has a recorder. Then the
+    /// connection takes it over, and the window stands still for neither.
+    /// Another window that waits for the Mikro does not get it meanwhile.
+    #[test]
+    fn a_connection_takes_the_mikro_over_from_the_offline_window() {
+        let dir = std::env::temp_dir().join(format!("vs-studio-mikro-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut app = offline(&dir);
+        // The offline window never writes over this. The one with a recorder
+        // does, when there is something to keep.
+        let settings = dir.join("settings.json");
+        fs::create_dir(&dir).unwrap();
+        fs::write(&settings, "{ not json").unwrap();
+        let (light, runtime) = (Arc::<AtomicBool>::default(), dir.join("runtime"));
+        let (shines, place) = (light.clone(), runtime.clone());
+        app.use_mikro(
+            Box::new(move || {
+                let shines = shines.clone();
+                let model = move || Some(Box::new(Slow(shines.clone())) as Box<dyn vs_link::Wire>);
+                MikroAt::OneUser(place.clone(), Box::new(model))
+            }),
+            Some(Kept { settings: settings.clone(), runtime_dir: Some(runtime.clone()) }),
+        );
+        let has_it = |app: &App| app.desk.state().mikro.open && light.load(Ordering::SeqCst);
+        until("Mikro without a recorder", || has_it(&app));
+
+        // A connection that could not be made changes nothing.
+        let connect = |app: &mut App, opened| {
+            let (done, next) = mpsc::channel();
+            done.send(opened).unwrap();
+            app.next = Some(next);
+            let began = Instant::now();
+            app.update_connection(&ctx);
+            began.elapsed()
+        };
+        connect(&mut app, Err(LinkError::InUse));
+        assert!(matches!(app.desk, Connection::Offline(_)) && has_it(&app));
+
+        // Its pads are drums just now, and so they are with a recorder.
+        let Connection::Offline(desk) = &app.desk else { unreachable!() };
+        desk.engine().mikro_chosen(true, MikroMode::Pads);
+
+        // Another program asks for it all the time.
+        let other = {
+            let lock = fs::File::open(runtime.join("mikro.lock")).unwrap();
+            let ends = Arc::<AtomicBool>::default();
+            let ended = ends.clone();
+            let asks = thread::spawn(move || {
+                let mut had = 0;
+                while !ended.load(Ordering::SeqCst) {
+                    if lock.try_lock().is_ok() {
+                        had += 1;
+                        lock.unlock().unwrap();
+                    }
+                    thread::sleep(Duration::from_micros(200));
+                }
+                had
+            });
+            move || {
+                ends.store(true, Ordering::SeqCst);
+                asks.join().unwrap()
+            }
+        };
+        let options = Options {
+            target: Target::Pipes { rx: dir.join("no-recorder"), tx: dir.join("no-recorder") },
+            runtime_dir: Some(runtime),
+            settings: Some(settings.clone()),
+            on_change: None,
+        };
+        // Five reports make it dark.
+        let took = connect(&mut app, Ok(Connection::Owner(Link::start(options).unwrap())));
+        assert!(took < Duration::from_millis(150), "{took:?}");
+        assert!(matches!(app.desk, Connection::Owner(_)) && !app.desk.state().mikro.open);
+        until("end of its light", || !light.load(Ordering::SeqCst));
+        until("Mikro with a recorder", || {
+            assert_eq!(app.desk.state().mikro_trouble(), None);
+            has_it(&app)
+        });
+        assert_eq!(other(), 0, "times that the other one could have had it");
+        assert_eq!(app.desk.state().mikro.mode, MikroMode::Pads);
+        let kept = || fs::read_to_string(&settings).unwrap().contains(r#""mode": "pads""#);
+        until("choice in the file", kept);
+        drop(app);
+        assert!(!light.load(Ordering::SeqCst), "the window that ends leaves it dark");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

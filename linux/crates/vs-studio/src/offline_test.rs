@@ -5,6 +5,8 @@ use egui::{Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{env, fs, process, thread::sleep};
 use vs_engine::TICKS_PER_BAR;
+use vs_link::JoyFile;
+use vs_studio::gamepad::{Axes, Pad};
 use vs_tracker::{Bus, JUNGLE, Kit, Render};
 
 fn configuration(dir: &std::path::Path) -> String {
@@ -27,6 +29,7 @@ fn offline_buttons_and_keys() {
             .args(["--exact", "offline_test::offline_buttons_and_keys", "--nocapture"])
             .env("VS_TEST_OFFLINE_AUDIO", &dir)
             .env("VS_STUDIO_DATA_DIR", dir.join("data"))
+            .env("VS_STUDIO_CONFIG_DIR", dir.join("config"))
             .env("ALSA_CONFIG_PATH", &config)
             .status()
             .unwrap();
@@ -37,7 +40,9 @@ fn offline_buttons_and_keys() {
     assert_eq!(env::var_os("ALSA_CONFIG_PATH").unwrap(), dir.join("alsa.conf"));
     assert_eq!(fs::read_to_string(dir.join("alsa.conf")).unwrap(), configuration(&dir));
     let pcm = dir.join("display.raw");
-    let app = App::new(&egui::Context::default(), Target::Auto, true, false);
+    let mut app = App::new(&egui::Context::default(), Target::Auto, true, false);
+    let pad = Pad::at(dir.join("pad"), Axes::default());
+    app.console = app.console.with_gamepad(pad, JoyFile::at(dir.join("joymap.cfg")));
     let mut w = Harness::builder()
         .with_size(vec2(1600.0, 900.0))
         .with_context_setup(theme::install)

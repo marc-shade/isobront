@@ -1,16 +1,16 @@
 use crate::{
-    Desk, LOCK, LinkError, SOCKET, SendError, Target,
-    mikro::{Mikro, MikroAt, Said, Sounds},
+    Desk, LOCK, LinkError, NOT_KEPT, SOCKET, SendError, Target,
+    mikro::{MikroAt, MikroHost, Open, Runner, Said, Sounds},
     port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
-    settings::{Keeper, MikroChoice, Settings},
+    settings::{Keeper, MikroChoice, Place, Settings},
     surface::Surface,
     synths::{Present, Synths},
 };
 use std::{
     fs::{self, File, Permissions, TryLockError},
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
         net::UnixListener,
     },
     path::{Path, PathBuf},
@@ -21,14 +21,14 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use vs_engine::{Button, Command, Control, Engine, Keys, Link as Status, Pass, State, Touch};
+use vs_engine::{Command, Control, Engine, Keys, Link as Status, Pass, State};
 
 const BUSY: Duration = Duration::from_millis(2);
-const IDLE: Duration = Duration::from_millis(20);
+pub(crate) const IDLE: Duration = Duration::from_millis(20);
 /// How often to look at which interfaces are plugged in.
-const SCAN: Duration = Duration::from_secs(1);
+pub(crate) const SCAN: Duration = Duration::from_secs(1);
 /// A touch of the Mikro that this thread hears of later than this does nothing.
-const STALE: Duration = Duration::from_millis(500);
+pub(crate) const STALE: Duration = Duration::from_millis(500);
 /// How long a silent port is kept. Then the next one is tried, or the same one
 /// is opened again: after a USB reset an open port can stay silent.
 const TURN: Duration = Duration::from_secs(5);
@@ -45,6 +45,10 @@ pub(crate) enum Event {
     Settings(Option<String>),
     /// From now on a Mikro is used.
     UseMikro(MikroAt),
+    /// It is opened after this one, which another part of the program had.
+    After(Open),
+    /// The Mikro goes to the link that hears of this.
+    Leave(Sender<Event>),
     /// From now on this plays the pads and the Tracker's song.
     UseSounds(Arc<dyn Sounds>),
     Mikro(u64, Said),
@@ -80,6 +84,9 @@ pub(crate) struct Shared {
     events: Sender<Event>,
     started: Instant,
     on_change: Option<Waker>,
+    /// How the window without a recorder used the Mikro, as from
+    /// [`MikroHost::chosen`], until the worker heard of it.
+    carried: Mutex<Vec<MikroChoice>>,
 }
 
 struct Published {
@@ -91,7 +98,7 @@ struct Published {
 }
 
 /// A panic elsewhere must not take the MIDI connection with it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -176,13 +183,18 @@ pub struct Link {
 
 impl Link {
     /// Called only on the fresh owner. If another window has already
-    /// edited its song, neither song is replaced.
-    pub fn import_editor(&self, editor: &mut Engine) -> Result<(), SendError> {
+    /// edited its song, neither song is replaced. The Mikro goes on as it was
+    /// used there: switched off, or with these pads. `mikro` ran it there. What
+    /// was chosen there and is not in the file yet is kept from here.
+    pub fn import_editor(&self, editor: &mut Engine, mikro: Option<&MikroHost>) -> Result<(), SendError> {
         let mut engine = lock(&self.shared.engine);
         if self.shared.closing() {
             return Err(SendError::Disconnected("MIDI owner is closing.".into()));
         }
         engine.import_editor(editor)?;
+        let used = MikroChoice::of(editor.state());
+        engine.mikro_chosen(used.on, used.mode);
+        *lock(&self.shared.carried) = mikro.and_then(MikroHost::chosen).unwrap_or_else(|| vec![used]);
         self.shared.publish(&engine);
         Ok(())
     }
@@ -208,10 +220,15 @@ impl Link {
         let _ = self.shared.events.send(Event::UseSounds(sounds));
     }
 
+    /// For who gives this link something.
+    pub(crate) fn events(&self) -> Sender<Event> {
+        self.shared.events.clone()
+    }
+
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
         let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
-        let lock = claim(&dir)?;
+        let lock = claim(&dir, LOCK)?;
         let socket = dir.join(SOCKET);
         let listener = listen(&socket)?;
         let (events, inbox) = mpsc::channel();
@@ -240,14 +257,17 @@ impl Link {
             events,
             started: Instant::now(),
             on_change,
+            carried: Mutex::default(),
         });
         let told = {
             let events = events_for_keeper;
             // The worker is gone only while the program is closing.
             move |trouble| _ = events.send(Event::Settings(trouble))
         };
-        let keeper =
-            settings.map(|path| Keeper::start(path.clone(), told).map_err(|e| LinkError::Io(path, e)));
+        let keeper = settings.map(|path| {
+            let place = Place { file: path.clone(), runtime_dir: dir, renews: true };
+            Keeper::start(place, chosen.clone(), told).map_err(|e| LinkError::Io(path, e))
+        });
         let worker = Worker {
             shared: shared.clone(),
             inbox,
@@ -259,8 +279,7 @@ impl Link {
             turn: 0,
             synths: Synths::default(),
             surface: Surface::default(),
-            mikro: Mikro::default(),
-            sounds: None,
+            mikro: Runner::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: keeper.transpose()?,
@@ -325,17 +344,17 @@ impl Drop for Link {
     }
 }
 
-/// Takes the lock that only one program at a time can hold.
-fn claim(dir: &Path) -> Result<File, LinkError> {
+/// Takes the lock of this name that only one program at a time can hold.
+pub(crate) fn claim(dir: &Path, name: &str) -> Result<File, LinkError> {
     let io = |path: &Path| {
         let path = path.to_owned();
         move |e| LinkError::Io(path, e)
     };
     if !dir.exists() {
-        fs::create_dir_all(dir).map_err(io(dir))?;
-        fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(io(dir))?;
+        // At once with its mode: another program can look at it right then.
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io(dir))?;
     }
-    let path = dir.join(LOCK);
+    let path = dir.join(name);
     let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(io(&path))?;
     let folder = fs::symlink_metadata(dir).map_err(io(dir))?;
     // We own files we create, so a different owner means someone else's folder.
@@ -396,9 +415,7 @@ struct Worker {
     turn: usize,
     synths: Synths,
     surface: Surface,
-    mikro: Mikro,
-    /// What plays the Mikro's pads and the Tracker's song on this computer.
-    sounds: Option<Arc<dyn Sounds>>,
+    mikro: Runner,
     present: Present,
     /// Keys of the song that sound at the recorder's port.
     recorder_keys: Keys,
@@ -448,7 +465,7 @@ impl Worker {
                         self.surface.close();
                     }
                     Event::Settings(trouble) => {
-                        self.unsaved = trouble;
+                        self.unsaved = trouble.map(|why| format!("{NOT_KEPT}: {why}"));
                         self.look_after_synths();
                     }
                     Event::UseMikro(at) => {
@@ -459,6 +476,9 @@ impl Worker {
                     Event::Mikro(generation, said) if generation == self.mikro.generation() => {
                         self.mikro_said(said);
                     }
+                    Event::After(last) => self.mikro.comes_after(last),
+                    // Only one without a link gives its Mikro away.
+                    Event::Leave(_) => {}
                     Event::Bytes(..) | Event::Closed(..) | Event::Mikro(..) => {}
                     Event::Heard(..) | Event::Ended(..) | Event::Wake => {}
                     Event::Stop => {
@@ -496,75 +516,33 @@ impl Worker {
     }
 
     fn use_sounds(&mut self, sounds: Arc<dyn Sounds>) {
-        self.mikro.use_sounds(sounds.clone());
-        self.sounds = Some(sounds);
+        self.mikro.use_sounds(sounds);
     }
 
     fn mikro_said(&mut self, said: Said) {
         let now = self.shared.now();
         let mut engine = lock(&self.shared.engine);
-        let since = |at: Instant| at.saturating_duration_since(self.shared.started);
-        match said {
-            // The engine hears of it now: a touch can come right behind this.
-            Said::Opened => {
-                self.mikro.opened();
-                if engine.state().mikro.open != self.mikro.is_open() {
-                    engine.mikro_open(self.mikro.is_open(), now);
-                }
-            }
-            Said::Failed(why) => self.mikro.failed(&why),
-            // This thread could not listen for a while. What a touch from
-            // then meant is over, and a release can be as old as it.
-            Said::Touched(touch, at) if now.saturating_sub(since(at)) > STALE => {
-                engine.mikro_let_go(now);
-                // PLAY or REC that was pressed into a running take still ends it.
-                if let Touch::Press(button @ (Button::Play | Button::Rec))
-                | Touch::Found(button @ (Button::Play | Button::Rec)) = touch
-                {
-                    engine.mikro_pressed_late(button, since(at), now);
-                }
-            }
-            Said::Touched(touch, at) => engine.mikro_touched_at(touch, since(at), now),
-            Said::Late(button, at) => engine.mikro_pressed_late(button, since(at), now),
-            Said::LetGo => engine.mikro_let_go(now),
-            Said::Drawing => engine.mikro_draws(now),
-            Said::Drawn(page, at) => {
-                if !engine.mikro_drawn(&page, since(at), now) {
-                    self.mikro.show_again();
-                }
-            }
-            Said::Gone(why) => {
-                self.mikro.gone(&why);
-                engine.mikro_open(false, now);
-            }
-            // A strike is as old as it is, and comes with the tick that was
-            // heard then.
-            Said::Drummed { drummed, sounded, heard } => engine.mikro_drummed(drummed, sounded, heard, now),
-        }
+        self.mikro.said(said, &mut engine, self.shared.started, now);
     }
 
     fn transmit(&mut self) {
         let mut engine = lock(&self.shared.engine);
-        if self.mikro.is_stuck() {
-            // Nobody hears now that a button is let go. So none is held.
-            engine.mikro_let_go(self.shared.now());
+        // The window before had the first of these in the file, or read it
+        // there. That is no choice, whatever the file says by now.
+        for (index, mikro) in std::mem::take(&mut *lock(&self.shared.carried)).into_iter().enumerate() {
+            self.chosen.mikro = mikro;
+            match &self.keeper {
+                Some(keeper) if index == 0 => keeper.goes_on(&self.chosen),
+                Some(keeper) => keeper.keep(&self.chosen),
+                None => {}
+            }
         }
-        // Its lamp says whether a press of ENTER can count now.
-        engine.mikro_knows_enter(self.mikro.knows_enter());
-        let messages = engine.poll(self.shared.now());
-        if let Some(sounds) = &self.sounds {
-            engine.mikro_sound(sounds.at(Instant::now()));
-        }
-        if let Some(play) = engine.take_song_wish()
-            && !self.sounds.as_ref().is_some_and(|sounds| sounds.song(play))
-        {
-            engine.mikro_song_not_taken();
-        }
+        let messages = self.mikro.poll(&mut engine, self.shared.now());
         let played = engine.played();
         self.due = engine.next_due();
         let online = engine.state().link == Status::Online;
         let ports = &engine.state().ports;
-        let mikro = MikroChoice { on: engine.state().mikro.on, mode: engine.state().mikro.mode };
+        let mikro = MikroChoice::of(engine.state());
         let old = &self.chosen;
         let same = ports.keyboard == old.keyboard
             && ports.surface == old.surface
@@ -580,22 +558,8 @@ impl Worker {
             // It ended, or was chosen away and back before anybody looked.
             engine.surface_open(self.surface.is_open());
         }
-        if same && engine.state().mikro.open != self.mikro.is_open() {
-            // It was switched off and on before anybody looked.
-            engine.mikro_open(self.mikro.is_open(), self.shared.now());
-        }
+        self.mikro.show(&mut engine, same, self.shared.now());
         let lamps = engine.lamps();
-        if self.mikro.is_open() {
-            if engine.mikro_page_again() {
-                // What it named counts no more. Its page can be the same as
-                // before, so it would not say again that the page is there.
-                self.mikro.show_again();
-            }
-            let about = engine.state().question.as_ref().map(|question| question.number);
-            // First, so that its thread knows of the pads when it lights their lamps.
-            self.mikro.play_pads(engine.state().pads().then(|| engine.state().mikro.sound));
-            self.mikro.show(engine.mikro_lamps(), engine.state().page(), about);
-        }
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
         drop(engine);
@@ -678,7 +642,10 @@ impl Worker {
         troubles.extend(self.surface.look_after(chosen, &self.present, recorder, &self.shared.events));
         let surface = (self.surface.generation() != before).then(|| self.surface.is_open());
         let mikro = self.mikro.generation();
-        troubles.extend(self.mikro.look_after(self.chosen.mikro.on, &self.shared.events));
+        // As it is wanted now: it can have been switched off just before this,
+        // and then it is not opened first.
+        let on = lock(&self.shared.engine).state().mikro.on;
+        troubles.extend(self.mikro.look_after(on, &self.shared.events));
         let mikro = (self.mikro.generation() != mikro).then(|| self.mikro.is_open());
         troubles.extend(self.unsaved.clone());
         let names = |list: &[PortInfo]| list.iter().map(|p| p.name.clone()).collect();
@@ -723,6 +690,9 @@ impl Worker {
     fn look_after_port(&mut self) {
         let now = self.shared.now();
         if now < self.next_scan {
+            if self.mikro.is_due() {
+                self.look_after_synths();
+            }
             return;
         }
         self.next_scan = now + SCAN;
@@ -812,7 +782,7 @@ mod tests {
         os::unix::fs::OpenOptionsExt,
         process::Command as Process,
     };
-    use vs_engine::{Event as Message, Note, SongCommand};
+    use vs_engine::{Button, Event as Message, Note, SongCommand, Touch};
     use vs_proto::{Incoming, Parser};
 
     const ON: [u8; 3] = [0x90, 60, 100];
@@ -865,6 +835,7 @@ mod tests {
             events,
             started: Instant::now() - now,
             on_change: None,
+            carried: Mutex::default(),
         });
         Worker {
             shared,
@@ -877,8 +848,7 @@ mod tests {
             turn: 0,
             synths: Synths::default(),
             surface: Surface::default(),
-            mikro: Mikro::default(),
-            sounds: None,
+            mikro: Runner::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: None,
@@ -1311,6 +1281,51 @@ mod tests {
         assert_eq!(lamp(&mut worker), 31, "one said that none is");
     }
 
+    /// Switched off in the window, it is closed in the same look. Nobody is
+    /// told meanwhile that it is open: that would be a state more.
+    #[test]
+    fn one_that_is_switched_off_is_never_told_as_open() {
+        let _alone = crate::alone();
+        let folder = Folder::new("switched");
+        let (mut worker, _heard) = with_mikro(&folder, Quiet);
+        worker.mikro_said(Said::Opened);
+        worker.look_after_synths();
+        worker.transmit();
+        let told = |worker: &Worker| lock(&worker.shared.published).version;
+        let before = told(&worker);
+        let now = worker.shared.now();
+        lock(&worker.shared.engine).control(Control::Mikro { on: false }, now).unwrap();
+        worker.transmit();
+        assert!(!worker.mikro.is_open() && !lock(&worker.shared.published).state.mikro.open);
+        assert_eq!(told(&worker), before + 1);
+    }
+
+    /// This thread can be busy when the page of a question gets there. The
+    /// page can be read since then, not since it is heard of here.
+    #[test]
+    fn a_page_stands_there_since_it_was_drawn() {
+        let _alone = crate::alone();
+        let mut bench = Bench::online();
+        bench.engine.mikro_open(true, bench.now);
+        bench.arm(0b1);
+        for touch in [Touch::Press(Button::Rec), Touch::Release(Button::Rec)] {
+            bench.engine.mikro_touched(touch, bench.now);
+            bench.run(50);
+        }
+        bench.run(500);
+        let folder = Folder::new("drawn");
+        let (mut worker, _heard) = from_bench(&folder, bench);
+        worker.transmit();
+        let lamp = |worker: &Worker| {
+            let at = Button::ALL.iter().position(|button| *button == Button::Enter).unwrap();
+            lock(&worker.shared.engine).mikro_lamps().buttons[at]
+        };
+        assert_eq!(lamp(&worker), 0, "nobody said yet that it is there");
+        let page = lock(&worker.shared.engine).state().page();
+        worker.mikro_said(Said::Drawn(page, Instant::now() - Duration::from_millis(400)));
+        assert_eq!(lamp(&worker), 31);
+    }
+
     /// PLAY and REC end a take. A press of one of them that is heard too
     /// late here, or that the Mikro's thread found among what the kernel
     /// kept, is no touch any more. It still ends a take that ran when it was
@@ -1642,6 +1657,55 @@ mod tests {
         assert_eq!(trouble.as_deref(), Some("The Maschine Mikro cannot be used: no such device."));
     }
 
+    /// The link can hear where the Mikro is before it had the time to keep
+    /// that it was switched off. It is not opened for a moment then.
+    #[test]
+    fn a_mikro_that_was_just_switched_off_is_not_opened() {
+        let mut worker = worker(Engine::new(0x10), Duration::ZERO, None);
+        let looks = Arc::<Mutex<u32>>::default();
+        let count = looks.clone();
+        worker.mikro.use_it(crate::MikroAt::Model(Box::new(move || {
+            *lock(&count) += 1;
+            None
+        })));
+        lock(&worker.shared.engine).mikro_chosen(false, vs_engine::MikroMode::Select);
+        worker.look_after_synths();
+        assert_eq!(*lock(&looks), 0);
+        lock(&worker.shared.engine).mikro_chosen(true, vs_engine::MikroMode::Select);
+        worker.look_after_synths();
+        assert_eq!(*lock(&looks), 1);
+    }
+
+    /// At the first start after a login the folder is not there yet. Another
+    /// program that starts at the same time never sees it open to others: it
+    /// would refuse it.
+    #[test]
+    fn a_new_folder_is_never_open_to_others() {
+        let _alone = crate::alone();
+        let folder = Folder::new("new");
+        let mut open = 0;
+        for round in 0..300 {
+            let dir = folder.0.join(round.to_string());
+            let looks = std::sync::Barrier::new(2);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    looks.wait();
+                    claim(&dir, "lock").unwrap();
+                });
+                looks.wait();
+                let began = Instant::now();
+                let seen = loop {
+                    if let Ok(seen) = fs::metadata(&dir) {
+                        break seen;
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(5), "there is no folder");
+                };
+                open += u32::from(seen.mode() & 0o777 != 0o700);
+            });
+        }
+        assert_eq!(open, 0, "of 300 times");
+    }
+
     /// Asking the mixer for a recorder would close it as a mixer.
     #[test]
     fn the_mixer_is_not_asked_for_a_recorder() {
@@ -1764,6 +1828,106 @@ mod tests {
         assert_eq!(output.songs(), [true]);
         let message = lock(&worker.shared.engine).state().mikro.message.clone();
         assert_eq!(message.as_deref(), Some("No output is open for the pads."));
+    }
+
+    /// The offline window had the Mikro, and has just connected. It works
+    /// again as soon as it is dark, and not only at the next look for ports.
+    #[test]
+    fn a_mikro_that_comes_from_the_offline_window_is_opened_when_it_is_dark() {
+        let _alone = crate::alone();
+        let folder = Folder::new("comes");
+        let at = || {
+            let wire = || Some(Box::new(Quiet) as Box<dyn crate::mikro::Wire>);
+            crate::MikroAt::OneUser(folder.0.join("runtime"), Box::new(wire))
+        };
+        let (events, inbox) = mpsc::channel();
+        let mut offline = Runner::default();
+        offline.use_it(at());
+        assert_eq!(offline.look_after(true, &events), None);
+        let said = inbox.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(said, Ok(Event::Mikro(1, Said::Opened))));
+
+        let bench = Bench::online();
+        let mut worker = worker(bench.engine, bench.now, None);
+        worker.next_scan = Duration::MAX;
+        worker.mikro.use_it(at());
+        worker.look_after_synths();
+        worker.mikro.comes_after(offline.leave().unwrap());
+        let began = Instant::now();
+        while worker.mikro.generation() == 0 {
+            assert!(began.elapsed() < Duration::from_secs(5), "it is not opened");
+            worker.look_after_port();
+            thread::sleep(Duration::from_millis(1));
+        }
+        hear_the_mikro(&mut worker, |said| matches!(said, Said::Opened));
+        assert!(worker.mikro.is_open());
+    }
+
+    /// While the recorder records, nothing plays on this computer. The window
+    /// can be hidden then, so the output is told from here: also when the
+    /// Mikro was unplugged since PLAY was pressed.
+    #[test]
+    fn a_recording_ends_the_song_that_plays_here() {
+        use vs_engine::Local;
+        let _alone = crate::alone();
+        let folder = Folder::new("ends");
+        let (path, _heard) = folder.pipe("recorder");
+        let mut bench = Bench::online();
+        bench.arm(0b100);
+        let mut worker = worker(bench.engine, bench.now, Some(recorder(&path)));
+        worker.next_scan = Duration::MAX;
+        let output = Output::open();
+        worker.use_sounds(output.clone());
+        let round = Local { open: true, heard: Some(24), span: Some((0, 384)), why: None };
+        output.says(round.clone());
+        worker.transmit();
+        assert_eq!(output.songs(), [false; 0], "nothing is recorded yet");
+        worker.shared.command(Command::Record { tracks: 0b100 }).unwrap();
+        worker.transmit();
+        assert_eq!(output.songs(), [false]);
+        worker.transmit();
+        assert_eq!(output.songs(), [false], "it is told until the song ended");
+        output.says(Local { heard: None, span: None, ..round.clone() });
+        worker.transmit();
+        assert_eq!(output.songs(), [false; 0], "it ended");
+        let stop = Command::Transport { action: vs_proto::Mmc::PunchOut, confirmed: false };
+        worker.shared.command(stop).unwrap();
+        assert!(!lock(&worker.shared.engine).state().record.is_on());
+        output.says(round);
+        worker.transmit();
+        assert_eq!(output.songs(), [false; 0], "nothing is recorded any more");
+    }
+
+    /// PLAY was pressed in PAD MODE, and the recorder began to record before
+    /// this thread looked. The song does not begin, and that is no fault of
+    /// the output. A wish that the song ends is still told.
+    #[test]
+    fn a_wish_for_the_song_is_over_when_the_recorder_records() {
+        use vs_engine::{Button, Local};
+        let _alone = crate::alone();
+        for (index, (plays, gone)) in [(false, false), (false, true), (true, false)].into_iter().enumerate() {
+            let folder = Folder::new(&format!("over-{index}"));
+            let mut bench = Bench::online();
+            bench.arm(0b100);
+            bench.engine.mikro_open(true, bench.now);
+            bench.engine.mikro_touched(Touch::Press(Button::PadMode), bench.now);
+            let span = plays.then_some((0, 384));
+            bench.engine.mikro_sound(Local { open: true, span, ..Local::default() });
+            bench.engine.mikro_touched(Touch::Press(Button::Play), bench.now);
+            bench.engine.command(Command::Record { tracks: 0b100 }, bench.now).unwrap();
+            bench.run(20);
+            let (mut worker, _heard) = from_bench(&folder, bench);
+            let output = Output::open();
+            output.gone.store(gone, std::sync::atomic::Ordering::Relaxed);
+            worker.use_sounds(output.clone());
+            let now = worker.shared.now();
+            let mut engine = lock(&worker.shared.engine);
+            assert!(engine.state().record.is_on() && engine.state().mikro.open);
+            worker.mikro.poll(&mut engine, now);
+            assert_eq!(output.songs(), vec![false; usize::from(plays)], "{index}");
+            assert_eq!(engine.state().mikro.message, None, "{index}");
+            assert_eq!(engine.take_song_wish(), None, "{index}: it waits no more");
+        }
     }
 
     /// What the output says is in the state at each look. And what the

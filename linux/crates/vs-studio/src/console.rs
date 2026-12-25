@@ -16,8 +16,12 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
-use vs_engine::{Command, Control, Link, Motion, Playback, Refusal, State};
-use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SendError, SongFiles};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
+use vs_engine::{Command, Control, Engine, Link, Motion, Playback, Refusal, State};
+use vs_link::{Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, RouteFiles, SendError, SongFiles};
 use vs_proto::{Action, Input, Mmc, Param};
 
 /// How long an error stays in front of the recorder's own messages.
@@ -49,7 +53,82 @@ const PAGES: [(Page, &str, Key); 8] = [
     (Page::Tracker, "TRACKER", Key::Num8),
 ];
 
-#[derive(Default)]
+/// A private sequencer for editing on a machine with no recorder attached.
+/// A Maschine Mikro works with it too.
+pub struct Offline {
+    engine: Arc<Mutex<Engine>>,
+    since: Instant,
+    ctx: egui::Context,
+    mikro: Option<MikroHost>,
+}
+
+impl Offline {
+    /// `ctx` is of the window that shows it.
+    pub fn new(ctx: &egui::Context) -> Self {
+        let mut engine = Engine::new(0x10);
+        engine.lost("Offline. Choose a song and output in Tracker (8).");
+        Self { engine: Arc::new(Mutex::new(engine)), since: Instant::now(), ctx: ctx.clone(), mikro: None }
+    }
+
+    /// Each change that comes from the Mikro draws the window again. Whether
+    /// it is used and what its pads do is kept at `kept`.
+    pub fn use_mikro(&mut self, at: MikroAt, kept: Option<Kept>) {
+        let ctx = self.ctx.clone();
+        let changed = Box::new(move || ctx.request_repaint());
+        self.mikro = Some(MikroHost::start(self.engine.clone(), at, None, self.since, kept, changed));
+    }
+
+    /// The Mikro's thread waits for the engine while somebody has it.
+    pub fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This link gets the song, and goes on with the Mikro as it is used here.
+    pub fn give(&self, link: &vs_link::Link) -> Result<(), SendError> {
+        link.import_editor(&mut self.engine(), self.mikro.as_ref())
+    }
+
+    /// This link takes its place, and gets the Mikro as soon as that is dark.
+    /// Nothing here waits for that, as dropping the desk does.
+    pub fn leave(self, link: &vs_link::Link) {
+        if let Some(mikro) = self.mikro {
+            mikro.leave(link);
+        }
+    }
+}
+
+impl Desk for Offline {
+    fn state(&self) -> Arc<State> {
+        let mut engine = self.engine();
+        engine.poll(self.since.elapsed());
+        engine.played();
+        if let Some(due) = engine.next_due() {
+            self.ctx.request_repaint_after(due.saturating_sub(self.since.elapsed()));
+        }
+        Arc::new(engine.state().clone())
+    }
+
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        if !matches!(command, Command::Song(_)) {
+            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
+        }
+        let number = self.engine().command(command, self.since.elapsed())?;
+        self.ctx.request_repaint();
+        Ok(number)
+    }
+
+    /// A strip can be chosen without a recorder, and the Mikro be switched on
+    /// and off. All else here needs a recorder.
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        if !matches!(control, Control::Select { .. } | Control::Mikro { .. }) {
+            return Err(SendError::Refused(vs_engine::Refusal::NotConnected));
+        }
+        self.engine().control(control, self.since.elapsed())?;
+        self.ctx.request_repaint();
+        Ok(())
+    }
+}
+
 pub struct Console {
     /// Only an explicitly offline window can repurpose the recorder buttons.
     offline: bool,
@@ -75,7 +154,36 @@ pub struct Console {
     epoch: u64,
 }
 
+impl Default for Console {
+    /// With the user's own gamepad and files.
+    fn default() -> Self {
+        Self::new(Gamepad::default())
+    }
+}
+
 impl Console {
+    /// The map of the gamepad is all that is read before the window is drawn.
+    /// So with one from elsewhere nothing of the user's is touched.
+    pub fn new(gamepad: Gamepad) -> Self {
+        Self {
+            offline: false,
+            page: Page::default(),
+            routing: Routing::default(),
+            effects: Effects::default(),
+            audio: Audio::default(),
+            arrange: Arrange::default(),
+            session: Session::default(),
+            tracker: Tracker::default(),
+            gamepad,
+            transport: Transport::default(),
+            mixer: Mixer::default(),
+            chosen: None,
+            error: None,
+            detail: None,
+            epoch: 0,
+        }
+    }
+
     pub fn offline_tracker() -> Self {
         let mut console = Self { offline: true, page: Page::Tracker, ..Self::default() };
         console.tracker.init(true);
@@ -122,7 +230,14 @@ impl Console {
 
     /// With routing files in another place than the user's data folder.
     pub fn with_files(files: RouteFiles) -> Self {
-        Self { routing: Routing::new(Ok(files)), ..Self::default() }
+        Self::default().with_routes(files)
+    }
+
+    /// The same for one that is there already.
+    #[must_use]
+    pub fn with_routes(mut self, files: RouteFiles) -> Self {
+        self.routing = Routing::new(Ok(files));
+        self
     }
 
     /// With songs in another place too.
