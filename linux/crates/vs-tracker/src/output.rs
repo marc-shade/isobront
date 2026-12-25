@@ -11,7 +11,7 @@ use midir::{Ignore, MidiInput};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
@@ -62,6 +62,8 @@ pub struct Progress {
     written: Option<Instant>,
     mark: Option<Mark>,
     delay: Option<Duration>,
+    /// How many of the songs that were loaded to play have begun.
+    begun: u64,
 }
 
 impl Progress {
@@ -320,6 +322,8 @@ pub struct Playback {
     progress: Arc<Mutex<Progress>>,
     /// The round of the song that the stream has.
     round: Mutex<Round>,
+    /// How many songs were loaded to play.
+    loaded: AtomicU64,
     worker: Option<JoinHandle<()>>,
 }
 impl Playback {
@@ -378,6 +382,7 @@ impl Playback {
         let other = render.round();
         self.cue.send(Cue::Load(Box::new(render), play)).map_err(|e| e.to_string())?;
         *round = other;
+        self.loaded.fetch_add(u64::from(play), Ordering::AcqRel);
         Ok(())
     }
 
@@ -409,6 +414,7 @@ impl Playback {
             written: None,
             mark: None,
             delay: None,
+            begun: 0,
         }));
         let round = Mutex::new(render.round());
         let (cue, receive) = mpsc::channel();
@@ -424,10 +430,21 @@ impl Playback {
                 last.stage = if last.error.is_some() { Stage::Failed } else { Stage::Finished };
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { mode, stop, cue, cued: AtomicBool::new(false), progress, round, worker: Some(worker) })
+        let (cued, loaded) = (AtomicBool::new(false), AtomicU64::new(0));
+        Ok(Self { mode, stop, cue, cued, progress, round, loaded, worker: Some(worker) })
     }
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
+    }
+    /// The song plays on a stream that stays open, or it was loaded to play
+    /// and has not begun yet.
+    pub fn plays(&self) -> bool {
+        let progress = self.progress.lock().unwrap();
+        match progress.stage {
+            Stage::Playing => true,
+            Stage::Opening | Stage::Holding => progress.begun != self.loaded.load(Ordering::Acquire),
+            _ => false,
+        }
     }
     pub fn trigger(&self, at: Instant) -> Result<()> {
         let progress = self.progress();
@@ -509,6 +526,20 @@ impl Live {
         matches!(progress.stage, Stage::Playing | Stage::Holding)
             && !progress.stalled()
             && !self.stop.load(Ordering::Acquire)
+    }
+
+    /// The output is up: a strike sounds.
+    pub fn open(&self) -> bool {
+        self.up()
+    }
+
+    /// Ends a preview. False if none is up, and for a stream that stays open.
+    pub fn end(&self) -> bool {
+        let ends = !self.live && self.up();
+        if ends {
+            self.stop.store(true, Ordering::Release);
+        }
+        ends
     }
 
     /// The song from its first step, round and round, or its end.
@@ -596,6 +627,7 @@ fn play(
     let mut pace = Pace::new(Instant::now());
     // The frames of the song since it began at its place.
     let mut since = 0;
+    let mut begun = 0;
     let mut block = vec![[0.0; 2]; sink.frames];
     let mut remaining = 0;
     let mut clock = None;
@@ -654,6 +686,7 @@ fn play(
                 Cue::Load(other, play) => {
                     render = *other;
                     since = 0;
+                    begun += u64::from(play);
                     stage = if play { Stage::Playing } else { Stage::Holding };
                 }
             }
@@ -731,6 +764,7 @@ fn play(
             p.bus = bus;
             p.elapsed = render.elapsed();
             p.underruns = underruns;
+            p.begun = begun;
             p.mark = (!wait && stage == Stage::Playing).then(|| Mark {
                 round: render.round(),
                 looping: render.looping(),
@@ -877,6 +911,7 @@ mod tests {
             written,
             mark: None,
             delay: None,
+            begun: 0,
         };
         let (cue, sent) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));

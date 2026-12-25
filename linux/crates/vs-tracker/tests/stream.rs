@@ -326,3 +326,65 @@ fn a_song_that_rests_lets_its_notes_go() {
     // would ring for five seconds.
     assert!(rested.elapsed() < Duration::from_millis(3500), "{:?}", rested.elapsed());
 }
+
+#[test]
+fn a_stream_plays_from_the_moment_it_is_told_to() {
+    let player = Playback::live(null(), live(&song(BPM, &[0])), Bus::Mix).unwrap();
+    let handle = player.handle().unwrap();
+    // It is not open yet, or it rests.
+    assert!(!player.plays());
+    wait(&player, "open", |p| p.stage == Stage::Holding);
+    assert!(handle.open() && !player.plays());
+    // Its thread has not seen the song yet, and it counts already.
+    player.load(live(&song(BPM, &[0, 4])), true).unwrap();
+    assert!(player.plays());
+    wait(&player, "the song", |p| p.stage == Stage::Playing);
+    assert!(player.plays());
+    // It was told to rest, and does.
+    assert!(handle.song(false));
+    wait(&player, "the rest", |p| p.stage == Stage::Holding);
+    assert!(!player.plays());
+    // A song that is loaded to rest does not play.
+    player.load(live(&song(BPM, &[0])), false).unwrap();
+    assert!(!player.plays());
+    // One that ended while nobody looked does not play for ever.
+    let mut end = Render::new(&song(BPM, &[0]), Kit::default(), RATE, Some(0), false).unwrap();
+    end.locate(ROUND - 2000).unwrap();
+    player.load(end, true).unwrap();
+    assert!(player.plays());
+    sleep(Duration::from_millis(1500));
+    assert!(!player.plays());
+    // Its handle starts the song too.
+    assert!(handle.song(true));
+    wait(&player, "the song again", |p| p.stage == Stage::Playing);
+    assert!(player.plays() && handle.open());
+    // It was asked to stop, and it ended.
+    player.stop();
+    assert!(!handle.open());
+    wait(&player, "the end", |p| p.stage == Stage::Finished);
+    assert!(!player.plays());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_preview_is_ended_from_its_handle() {
+    let round = Render::new(&song(BPM, &[0]), Kit::default(), RATE, Some(0), true).unwrap();
+    let player = Playback::start(null(), round, Bus::Pair(0), false).unwrap();
+    let handle = player.handle().unwrap();
+    wait(&player, "the preview", |p| p.stage == Stage::Playing);
+    assert!(handle.end());
+    // It is told once. After that nothing is up.
+    assert!(!handle.end());
+    wait(&player, "the end", |p| p.stage == Stage::Finished);
+    assert!(player.stop_requested() && !handle.end());
+    player.finish().unwrap();
+    // A stream that stays open is not ended by its handle.
+    let player = Playback::live(null(), live(&song(BPM, &[0])), Bus::Mix).unwrap();
+    let handle = player.handle().unwrap();
+    wait(&player, "open", |p| p.stage == Stage::Holding);
+    assert!(!handle.end() && !player.stop_requested());
+    sleep(Duration::from_millis(30));
+    assert!(handle.open() && player.progress().stage == Stage::Holding);
+    player.stop();
+    player.finish().unwrap();
+}
