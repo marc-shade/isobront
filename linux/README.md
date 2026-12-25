@@ -184,6 +184,39 @@ With `--json`, the output is the state alone, or the list that was asked for
 (`song list`, `song notes`). What a command says besides, such as the note it
 added or that a song is too long for the Atari, goes to the error output.
 
+## Record into this computer
+
+`vsctl capture` records channels of an audio input into one 24-bit WAV file
+each. It needs neither the window nor the recorder, and sends nothing to it.
+
+    vsctl capture inputs
+    vsctl capture take --input hw:CARD=PCH,DEV=2 --rate 44100 --song Jungle
+    vsctl capture take --input hw:CARD=USB,DEV=0 --channels 1,2,5 --names Kick,Snare,Bass
+    vsctl capture list Jungle
+
+Ctrl+C ends a take, and `--seconds` does so by itself. The rate is that of the
+song on the recorder; a digital input has to follow the recorder's clock. The
+files are in `~/.local/share/vs-studio/recordings/SONG/take-001`, `take-002`
+and so on, with a note `take.json` beside them. A take never replaces another,
+and none is deleted here.
+
+Lost sound is always told. When this computer or its disk was too slow, silence
+of the same length takes the place of what is missing, and the take says where
+and how long. `vsctl` then ends with code 1. It also does when a take was cut
+off, when it is nothing but digital silence, and when the input runs at another
+rate than the one asked for, which a take of less than 4 seconds may not show.
+The files are kept in every case. `capture list` shows these faults again later.
+
+The files on the disk are brought up to date every second: a program that was
+killed loses the last second at most. At least 10 minutes have to fit on the
+disk before a take starts, and it ends when 1 GB is left or a file reaches 4 GB.
+Do not rename or move the folder of a take while it is recorded.
+
+A take cannot start with the recorder yet, and does not know its place in the
+song. A rate that is a little off, as with an input that follows its own clock
+and not the recorder's, cannot be found by measuring: set the input's clock
+source to its digital input.
+
 ## Without a recorder
 
 Run `vs-studio --offline` for the local Tracker with no MIDI connection.
@@ -203,7 +236,7 @@ For the complete mixer against the virtual recorder, use two pipes.
 | `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
 | `vs-link` | MIDI port, the Mikro's USB device, control socket, the thread that runs the engine |
 | `vsctl`, `vs-studio` | command line and window |
-| `vs-tracker` | tracker steps, sample playback, ALSA output and WAV export |
+| `vs-tracker` | tracker steps, sample playback, ALSA output, WAV export and recording (`capture`) |
 
 `../conformance/build.py` runs the Atari sources and writes down what they send;
 `cargo test` compares this port with that. Run both after changing either port.
@@ -218,6 +251,10 @@ do that. A change that is refused is wrong: do not change a rule to pass.
 ## Gaps / not covered
 
 Tracker hardware recording and clock lock are pending on the Linux Mac Pro.
+
+Recording into this computer was tried on ALSA's file input and in real time
+on the kernel's loopback card (`crates/vsctl/tests/loopback.rs`). It was not
+tried with an audio interface, a digital signal, a Mac Pro or a power cut.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
 or clear a bar of the song. The gamepad was tried with a virtual one through

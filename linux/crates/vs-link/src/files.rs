@@ -100,6 +100,13 @@ pub(crate) fn place(own: &str, desktop: &str, home: &str) -> Option<PathBuf> {
         .or_else(|| var("HOME").map(|p| p.join(home).join("vs-studio")))
 }
 
+/// Where recordings of this computer's inputs go.
+pub fn recordings_folder() -> Result<PathBuf, String> {
+    let data = place("VS_STUDIO_DATA_DIR", "XDG_DATA_HOME", ".local/share");
+    data.map(|data| data.join("recordings"))
+        .ok_or_else(|| "HOME is not set, so there is no place for files.".into())
+}
+
 /// Writes a new file first and keeps the one it replaces as `NAME.bak`.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write(path, bytes, true)
