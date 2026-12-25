@@ -190,6 +190,11 @@ impl Console {
         console
     }
 
+    /// What the pads of the Maschine Mikro and its PLAY reach.
+    pub fn sounds(&self) -> std::sync::Arc<dyn vs_link::Sounds> {
+        self.tracker.sounds()
+    }
+
     pub fn show_tracker(&mut self) {
         self.page = Page::Tracker;
     }

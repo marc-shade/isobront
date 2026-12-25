@@ -15,7 +15,23 @@ enum Route {
     Hdmi,
 }
 
+/// An open output is the chosen one as long as this is the same.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Choice {
+    route: Route,
+    pcm: String,
+    rate: u32,
+}
+
+impl Choice {
+    pub(super) fn hdmi(&self) -> bool {
+        self.route == Route::Hdmi
+    }
+}
+
 pub(super) struct Outputs {
+    /// Someone types the name of a PCM. Half of it can be another one.
+    pub(super) typing: bool,
     route: Route,
     optical: String,
     line: String,
@@ -31,6 +47,7 @@ pub(super) struct Outputs {
 impl Default for Outputs {
     fn default() -> Self {
         Self {
+            typing: false,
             route: Route::Optical,
             optical: String::new(),
             line: "default".into(),
@@ -143,28 +160,56 @@ impl Outputs {
         }
     }
 
-    pub(super) fn play(&self, render: Render, bus: Bus, cue: bool) -> Result<Playback> {
-        let pcm = match self.route {
-            Route::Hdmi => {
-                if cue {
-                    return Err("HDMI is for listening. Choose S/PDIF or RCA line to record.".into());
-                }
-                if self.scan.is_some() {
-                    return Err("Wait for the HDMI scan to finish.".into());
-                }
-                let display = self.display.clone().ok_or("Choose an HDMI display under Stereo out.")?;
-                return Playback::preview_hdmi(display, render, bus);
-            }
+    /// The PCM of the chosen output. None is there until one was chosen.
+    fn pcm(&self) -> &str {
+        match self.route {
             Route::Optical => self.optical.trim(),
             Route::Line => self.line.trim(),
-        };
-        if pcm.is_empty() {
+            Route::Hdmi => self.display.as_ref().map_or("", |d| d.pcm.as_str()),
+        }
+    }
+
+    pub(super) fn choice(&self) -> Choice {
+        Choice { route: self.route, pcm: self.pcm().into(), rate: self.rate() }
+    }
+
+    fn screen(&self) -> Result<HdmiOutput> {
+        if self.scan.is_some() {
+            return Err("Wait for the HDMI scan to finish.".into());
+        }
+        Ok(self.display.clone().ok_or("Choose an HDMI display under Stereo out.")?)
+    }
+
+    fn device(&self) -> Result<Device> {
+        let name = self.pcm().to_owned();
+        if name.is_empty() {
             return Err("Choose a device under Stereo out first.".into());
         }
+        Ok(Device { name, digital: self.digital() })
+    }
+
+    pub(super) fn play(&self, render: Render, bus: Bus, cue: bool) -> Result<Playback> {
+        if self.hdmi() {
+            if cue {
+                return Err("HDMI is for listening. Choose S/PDIF or RCA line to record.".into());
+            }
+            return Playback::preview_hdmi(self.screen()?, render, bus);
+        }
+        let device = self.device()?;
+        let pcm = &device.name;
         if cue && (pcm == "hdmi" || pcm.starts_with("hdmi:") || pcm.contains(".hdmi-")) {
             return Err("HDMI is for listening. Choose a recorder input for the pass.".into());
         }
-        Playback::start(Device { name: pcm.into(), digital: self.digital() }, render, bus, cue)
+        Playback::start(device, render, bus, cue)
+    }
+
+    /// The same output, open for the pads until it is stopped.
+    pub(super) fn live(&self, render: Render) -> Result<Playback> {
+        if self.hdmi() {
+            Playback::live_hdmi(self.screen()?, render, Bus::Mix)
+        } else {
+            Playback::live(self.device()?, render, Bus::Mix)
+        }
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Result<()> {
@@ -226,6 +271,7 @@ impl Outputs {
             "ALSA line output"
         }));
         ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("PCM name"));
+        self.typing = field.has_focus();
         if pcm.trim().is_empty() {
             ui.colored_label(theme::MUTE, "Choose an output before playing.");
         }

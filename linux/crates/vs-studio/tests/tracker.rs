@@ -1,27 +1,32 @@
 //! Real VS Studio window, engine, MIDI link and Python VS-1680. The only PCM
 //! available to this subprocess is a file. No settings or physical ports.
 use egui::{Key, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Child, Command as Process, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     thread::{sleep, spawn},
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Command, Link as Status, Playback, PrintPlan, PrintTarget, Record, Refusal, Song, SongCommand, State,
-    Value,
+    Button, Command, Engine, Link as Status, Local, Pass, Playback, PrintPlan, PrintTarget, Record, Refusal,
+    Song, SongCommand, State, Touch, Value,
 };
-use vs_link::{Desk, Link, Options, RouteFiles, SendError, SongFiles, Target};
+use vs_link::{Desk, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
-use vs_tracker::{Bus, Cell, JUNGLE, Kit, Pattern, Render, TRIP_HOP};
+use vs_tracker::{Bus, Cell, JUNGLE, Kit, Pattern, Render, Step, TRIP_HOP, edit};
 
 struct Model(Child);
 
@@ -447,4 +452,1357 @@ fn exercise(dir: &Path, digital: bool) {
     eprintln!(
         "PASS {file} MIDI Start to pair audio, automatic Stop, re-cue, silent hold and rejection of the wrong tracks"
     );
+}
+
+// The output for the pads of the Maschine Mikro. The engine is the real one,
+// the test touches the buttons, and the only PCMs are files, pipes and `null`.
+
+const RATE: u32 = 44100;
+/// With this tempo a bar lasts 0.96 s.
+const FAST: u16 = 250;
+
+/// A PCM that writes everything into this file.
+fn into(file: &Path) -> String {
+    format!("type file slave.pcm \"null\" file \"{}\" format \"raw\"", file.display())
+}
+
+/// The line output, and the only S/PDIF output of the machine. ALSA lists a
+/// PCM that has a hint, and needs `ctl.hw` for that.
+fn pcms(line: &str, optical: &str) -> String {
+    format!(
+        "ctl.hw {{ @args [ CARD ] @args.CARD {{ type string default \"0\" }} type hw card $CARD }}\n\
+        pcm.null {{ type null }}\n\
+        pcm.default {{ {line} }}\n\
+        pcm.iec958 {{ {optical} hint {{ show on description \"S/PDIF\" }} }}\n"
+    )
+}
+
+fn two_files(dir: &Path) -> String {
+    pcms(&into(&dir.join("analog.raw")), &into(&dir.join("digital.raw")))
+}
+
+/// The S/PDIF output takes everything at once, and keeps nothing.
+fn file_and_null(dir: &Path) -> String {
+    pcms(&into(&dir.join("analog.raw")), "type null")
+}
+
+/// The line output opens when somebody reads the pipe, and waits when it is full.
+fn pipe_and_null(dir: &Path) -> String {
+    pcms(&into(&dir.join("pipe")), "type null")
+}
+
+/// Runs a test in a process of its own, because libasound reads its
+/// configuration once in a process. Nothing of the desktop is in reach there.
+fn alone(name: &str, config: fn(&Path) -> String, run: fn(&Path)) {
+    if let Some(dir) = env::var_os("VS_TEST_PADS_CHILD") {
+        let dir = PathBuf::from(dir);
+        assert_eq!(env::var_os("ALSA_CONFIG_PATH").unwrap(), dir.join("alsa.conf"));
+        assert_eq!(fs::read_to_string(dir.join("alsa.conf")).unwrap(), config(&dir));
+        return run(&dir);
+    }
+    let dir = env::temp_dir().join(format!("vs-{name}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("alsa.conf"), config(&dir)).unwrap();
+    let status = Process::new(env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ALSA_CONFIG_PATH", dir.join("alsa.conf"))
+        .env("VS_TEST_PADS_CHILD", &dir)
+        .env("VS_STUDIO_DATA_DIR", dir.join("private"))
+        .env("XDG_RUNTIME_DIR", &dir)
+        .status()
+        .unwrap();
+    // The files can be large, and the folder for them can be in the memory.
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(status.success(), "{name} failed");
+}
+
+/// What the window works on: the engine with a Mikro, and a recorder that
+/// records when the test says so.
+#[derive(Clone)]
+struct Bench(Arc<Mutex<Table>>);
+
+struct Table {
+    engine: Engine,
+    began: Instant,
+    record: Record,
+    /// This window has the MIDI connection.
+    owner: bool,
+    /// What the window said last about recording.
+    pass: Pass,
+}
+
+impl Desk for Bench {
+    fn clock_origin(&self) -> Option<Instant> {
+        let table = self.0.lock().unwrap();
+        table.owner.then_some(table.began)
+    }
+    fn pass(&self, pass: &Pass) {
+        self.0.lock().unwrap().pass = pass.clone();
+    }
+    fn state(&self) -> Arc<State> {
+        let table = self.0.lock().unwrap();
+        Arc::new(State { record: table.record, ..table.engine.state().clone() })
+    }
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        let mut table = self.0.lock().unwrap();
+        let now = table.began.elapsed();
+        Ok(table.engine.command(command, now)?)
+    }
+}
+
+impl Bench {
+    fn new(owner: bool) -> Self {
+        let mut engine = Engine::new(16);
+        engine.mikro_open(true, Duration::ZERO);
+        let table = Table { engine, began: Instant::now(), record: Record::Off, owner, pass: Pass::Free };
+        Self(Arc::new(Mutex::new(table)))
+    }
+    fn change(&self, change: SongCommand) {
+        self.send(Command::Song(change)).unwrap();
+    }
+    /// A Kick in this bar and row, as the pads put one in.
+    fn kick(&self, bar: u16, row: usize) {
+        let step = Some(Step::brush(0));
+        self.change(edit(&self.state().session.song, bar, row, 0, step).unwrap());
+    }
+    fn touch(&self, button: Button) {
+        let table = &mut *self.0.lock().unwrap();
+        let now = table.began.elapsed();
+        table.engine.mikro_touched(Touch::Press(button), now);
+        table.engine.mikro_touched(Touch::Release(button), now);
+    }
+    fn mikro(&self, there: bool) {
+        let table = &mut *self.0.lock().unwrap();
+        table.engine.mikro_open(there, table.began.elapsed());
+    }
+    fn record(&self, record: Record) {
+        self.0.lock().unwrap().record = record;
+    }
+    /// The sentence on the display of the Mikro.
+    fn message(&self) -> Option<String> {
+        self.state().mikro.message.clone()
+    }
+    /// What the link does about every 20 ms, while it has the engine.
+    fn look(&self, sounds: &dyn Sounds) {
+        let table = &mut *self.0.lock().unwrap();
+        let engine = &mut table.engine;
+        engine.poll(table.began.elapsed());
+        engine.mikro_sound(sounds.at(Instant::now()));
+        if let Some(play) = engine.take_song_wish()
+            && !sounds.song(play)
+        {
+            engine.mikro_song_not_taken();
+        }
+    }
+}
+
+/// The window, what it works on, and what its pads reach.
+struct Room {
+    w: Harness<'static, Console>,
+    bench: Bench,
+    sounds: Arc<dyn Sounds>,
+}
+
+impl Room {
+    fn new(bench: Bench, console: Console) -> Self {
+        let (desk, sounds) = (bench.clone(), console.sounds());
+        let w = Harness::builder()
+            .with_size(vec2(1600.0, 900.0))
+            .with_context_setup(theme::install)
+            .build_ui_state(move |ui, console: &mut Console| console.ui(ui, &desk), console);
+        Self { w, bench, sounds }
+    }
+    /// The window with the MIDI connection, on page 8.
+    fn connected(dir: &Path) -> Self {
+        let mut room = Self::new(Bench::new(true), console(dir));
+        press(&mut room.w, Key::Num8);
+        room
+    }
+    /// The window without the recorder.
+    fn offline() -> Self {
+        let mut room = Self::new(Bench::new(false), Console::offline_tracker());
+        room.w.run_steps(4);
+        room
+    }
+    fn step(&mut self) {
+        self.w.step();
+        self.bench.look(&*self.sounds);
+        sleep(Duration::from_millis(8));
+    }
+    /// Draws the window for so many milliseconds.
+    fn draw(&mut self, time: u64) {
+        let end = Instant::now() + Duration::from_millis(time);
+        while Instant::now() < end {
+            self.step();
+        }
+    }
+    /// Draws the window until this is so.
+    fn until(&mut self, what: &str, mut check: impl FnMut(&Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(12);
+        while !check(self) {
+            assert!(Instant::now() < end, "Waiting for {what}: {:?}", self.local());
+            self.step();
+        }
+    }
+    fn click(&mut self, name: &str) {
+        click(&mut self.w, name);
+    }
+    /// Another name in the field of the PCM. The field keeps the focus.
+    fn name(&mut self, pcm: &str) {
+        self.w.get_by_label("PCM name").focus();
+        self.w.run_steps(2);
+        self.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        self.w.run_steps(2);
+        self.w.get_by_label("PCM name").type_text(pcm);
+        self.w.run_steps(2);
+    }
+    /// PLAY on the Mikro, between two looks of the link.
+    fn play(&mut self) {
+        self.step();
+        self.bench.touch(Button::Play);
+        self.step();
+    }
+    /// PAD MODE, and the open output that comes with it.
+    fn pads(&mut self) {
+        self.bench.touch(Button::PadMode);
+        self.until("an output for the pads", |room| room.local().open);
+    }
+    /// PAD MODE is left, and the output is closed.
+    fn no_pads(&mut self) {
+        self.bench.touch(Button::Mute);
+        self.until("the end of the output", |room| !room.local().open);
+        // Its thread writes the last block.
+        self.draw(60);
+    }
+    /// What the link sees.
+    fn local(&self) -> Local {
+        self.sounds.at(Instant::now())
+    }
+    /// A strike on pad 1, the Kick.
+    fn strike(&self) -> bool {
+        self.sounds.play(0, Step::brush(0).key, 100)
+    }
+    fn shows(&self, text: &str) -> bool {
+        self.w.query_all_by_label_contains(text).next().is_some()
+    }
+    fn enabled(&self, name: &str) -> bool {
+        !self.w.get_by_label(name).accesskit_node().is_disabled()
+    }
+    /// The file gets longer while the window is drawn.
+    fn grows(&mut self, file: &Path) -> bool {
+        let before = size(file);
+        self.draw(120);
+        size(file) != before
+    }
+}
+
+fn console(dir: &Path) -> Console {
+    Console::with_files(RouteFiles::at(dir.join("routes"))).with_songs(SongFiles::at(dir.join("songs")))
+}
+
+const OPEN: Local = Local { open: true, heard: None, span: None, why: None };
+
+/// How many bytes are in the file. One that is not there has none.
+fn size(file: &Path) -> usize {
+    fs::metadata(file).map_or(0, |data| data.len() as usize)
+}
+
+/// The samples in the file from this byte on.
+fn samples(file: &Path, from: usize) -> Vec<i32> {
+    let bytes = fs::read(file).unwrap();
+    bytes[from.min(bytes.len())..].as_chunks::<4>().0.iter().copied().map(i32::from_ne_bytes).collect()
+}
+
+fn loud(file: &Path, from: usize) -> bool {
+    samples(file, from).iter().any(|&x| x != 0)
+}
+
+/// The mix of these frames, as the file has them.
+fn mixed(parts: impl Iterator<Item = [f32; 8]>) -> Vec<i32> {
+    parts.flat_map(|x| Bus::Mix.stereo(x)).map(|x| ((x * 8388607.0).round() as i32) << 8).collect()
+}
+
+/// From the first sample that is not silent.
+fn sound(samples: &[i32]) -> &[i32] {
+    &samples[samples.iter().position(|&x| x != 0).unwrap_or(samples.len())..]
+}
+
+/// The first quarter of a second of a strike on pad 1 with this kit.
+fn strike_with(kit: &Kit) -> Vec<i32> {
+    let mut render = Render::live(&Song::default(), kit.clone(), RATE, None).unwrap();
+    assert!(render.blow(0, Step::brush(0).key, 100, Duration::ZERO));
+    let all = mixed((0..RATE / 4).map(|_| render.rest_parts()));
+    sound(&all).to_vec()
+}
+
+#[test]
+fn pad_mode_opens_the_output_and_leaving_it_closes_it() {
+    alone("pad_mode_opens_the_output_and_leaving_it_closes_it", two_files, |dir| {
+        let (analog, digital) = (dir.join("analog.raw"), dir.join("digital.raw"));
+        // A window that never showed page 8. The only S/PDIF output is chosen.
+        let mut room = Room::new(Bench::new(true), console(dir));
+        room.draw(60);
+        assert!(!digital.exists());
+        assert_eq!((room.local(), room.strike()), (Local::default(), false));
+        room.pads();
+        assert_eq!(room.local(), OPEN);
+        let from = size(&digital);
+        assert!(room.strike());
+        room.until("the strike", |_| loud(&digital, from));
+        assert!(!analog.exists());
+        // It rests, so nothing of it is in the way of a recording.
+        assert_eq!(room.bench.0.lock().unwrap().pass, Pass::Free);
+        assert!(!room.shows("Stop audio"));
+
+        // Another output is chosen while it rests.
+        press(&mut room.w, Key::Num8);
+        assert!(room.shows("Open for the pads"));
+        room.click("RCA line");
+        room.until("the line output", |room| room.local().open && analog.exists());
+        assert!(!room.grows(&digital));
+        // One that cannot be opened yet. The Mikro says why.
+        room.click("HDMI");
+        let why = "Select a display under Stereo out";
+        room.until("the reason", |room| room.local().why.as_deref() == Some(why));
+        assert_eq!((room.local().open, room.strike()), (false, false));
+        room.play();
+        assert_eq!(room.bench.message().as_deref(), Some(why));
+        // The reason is there without PAD MODE too, and nothing opens.
+        room.bench.touch(Button::Mute);
+        room.draw(60);
+        assert_eq!(room.local().why.as_deref(), Some(why));
+        room.click("RCA line");
+        assert!(!room.grows(&analog));
+        assert_eq!(room.local(), Local::default());
+
+        // Leaving PAD MODE closes the output, and says nothing about it.
+        room.pads();
+        assert!(room.grows(&analog));
+        room.no_pads();
+        assert!(!room.grows(&analog));
+        assert_eq!((room.local(), room.strike()), (Local::default(), false));
+        assert!(!room.shows("Preview ended"));
+
+        // A song that plays goes on without PAD MODE. The output closes after it.
+        room.pads();
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.bench.touch(Button::Mute);
+        assert!(room.grows(&analog) && room.local().heard.is_some());
+        room.click("Stop audio");
+        room.until("the end of the output", |room| !room.local().open);
+        room.draw(60);
+        assert!(!room.grows(&analog));
+
+        // Another window has the MIDI connection and the Mikro.
+        room.bench.0.lock().unwrap().owner = false;
+        room.bench.touch(Button::PadMode);
+        assert!(!room.grows(&analog) && !room.local().open);
+        room.bench.0.lock().unwrap().owner = true;
+        room.until("the output of the window with the Mikro", |room| room.local().open);
+        // The Mikro goes away, or is not to be used.
+        room.bench.mikro(false);
+        room.until("the end without a Mikro", |room| !room.local().open);
+        room.draw(60);
+        assert!(!room.grows(&analog));
+    });
+}
+
+#[test]
+fn another_kind_or_rate_is_another_output() {
+    alone("another_kind_or_rate_is_another_output", two_files, |dir| {
+        let (digital, old) = (dir.join("digital.raw"), dir.join("old.raw"));
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        // Both kinds name the same PCM. A digital output is opened in another way.
+        room.name("iec958");
+        press(&mut room.w, Key::Enter);
+        room.pads();
+        for change in ["S/PDIF", "48000 Hz"] {
+            // The open output goes on with this file. A new one is another output.
+            fs::rename(&digital, &old).unwrap();
+            if change == "48000 Hz" {
+                room.click("Sample rate");
+            }
+            room.click(change);
+            room.until("the other output", |room| room.local() == OPEN && digital.exists());
+            assert!(!room.grows(&old), "{change}");
+        }
+        assert_eq!(room.w.get_by_label("Sample rate").accesskit_node().value().as_deref(), Some("48000 Hz"));
+    });
+}
+
+/// The folder for the files of two line outputs is not there yet.
+fn late_line(dir: &Path) -> String {
+    let late = |name| into(&dir.join("late").join(name));
+    let two = pcms(&late("analog.raw"), &into(&dir.join("digital.raw")));
+    format!("{two}pcm.other {{ {} }}\n", late("other.raw"))
+}
+
+#[test]
+fn an_output_that_fails_is_tried_again_after_two_seconds() {
+    alone("an_output_that_fails_is_tried_again_after_two_seconds", late_line, |dir| {
+        let analog = dir.join("late/analog.raw");
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        // The clock of the window stands still from now on.
+        let clock = |room: &mut Room, now: f64| {
+            room.w.input_mut().time = Some(now);
+            room.draw(100);
+        };
+        clock(&mut room, 100.0);
+        room.bench.touch(Button::PadMode);
+        room.until("the reason", |room| room.local().why.is_some());
+        let why = room.local().why.unwrap();
+        assert_eq!((room.local().open, room.strike()), (false, false));
+        assert!(room.shows(&why));
+        // The window is drawn when the time is over, also if nothing else happens.
+        room.until("a window that waits", |room| repaint(room) == Duration::from_secs(2));
+
+        // Another output is opened at once, and nothing is wrong any more.
+        room.click("S/PDIF");
+        room.until("the other output", |room| room.local().open);
+        assert_eq!(room.local().why, None);
+        assert!(!room.shows(&why));
+        room.click("RCA line");
+        room.until("the reason again", |room| room.local().why.as_ref() == Some(&why));
+
+        assert!(room.shows(&why));
+
+        // The same failure of another output is told too.
+        let empty = "No notes on tracker lanes 1–8.";
+        room.click("Solo lane");
+        assert!(room.shows(empty) && !room.shows(&why));
+        room.name("other");
+        press(&mut room.w, Key::Enter);
+        room.until("the failure of the other name", |room| room.shows(&why));
+        room.name("default");
+        press(&mut room.w, Key::Enter);
+        room.until("the reason again", |room| room.local().why.as_ref() == Some(&why));
+        // With an output that is still to be chosen, that is the reason.
+        room.click("HDMI");
+        room.until("the prompt", |room| {
+            room.local().why.as_deref() == Some("Select a display under Stereo out")
+        });
+        room.click("RCA line");
+        room.until("the reason again", |room| room.local().why.as_ref() == Some(&why));
+
+        // Without PAD MODE nothing is tried again, and nothing draws the window.
+        room.bench.touch(Button::Mute);
+        room.until("a window at rest", |room| repaint(room) > Duration::from_secs(60));
+        room.bench.touch(Button::PadMode);
+        room.until("a window that waits", |room| repaint(room) == Duration::from_secs(2));
+
+        // Something else takes the place of the message. The failure is not
+        // told a second time, but it stays the reason.
+        room.click("Solo lane");
+        assert!(room.shows(empty) && !room.shows(&why));
+        clock(&mut room, 101.9);
+        fs::create_dir(dir.join("late")).unwrap();
+        clock(&mut room, 101.95);
+        assert!(!analog.exists() && !room.local().open);
+        fs::remove_dir(dir.join("late")).unwrap();
+        room.w.input_mut().time = Some(102.0);
+        room.until("the next failure", |room| repaint(room) == Duration::from_secs(2));
+        assert!(!room.shows(&why));
+        assert_eq!(room.local().why.as_ref(), Some(&why));
+        // It was tried at 102.0. So the next time is 104.0.
+        fs::create_dir(dir.join("late")).unwrap();
+        clock(&mut room, 103.9);
+        assert!(!analog.exists() && !room.local().open);
+        clock(&mut room, 104.0);
+        room.until("the output", |room| room.local().open);
+        assert!(analog.exists());
+        assert_eq!(room.local(), OPEN);
+        // The message is of something else, so it stays.
+        room.draw(30);
+        assert!(room.shows(empty));
+    });
+}
+
+/// The pipe is in a folder that is not there yet.
+fn late_pipe(dir: &Path) -> String {
+    pcms(&into(&dir.join("late/pipe")), "type null")
+}
+
+#[test]
+fn a_failure_is_the_reason_until_an_output_is_open() {
+    alone("a_failure_is_the_reason_until_an_output_is_open", late_pipe, |dir| {
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.w.input_mut().time = Some(100.0);
+        room.bench.touch(Button::PadMode);
+        room.until("the reason", |room| room.local().why.is_some());
+        let why = room.local().why;
+        // Now it opens, but not at once.
+        let late = dir.join("late");
+        fs::create_dir(&late).unwrap();
+        Tap::make(&late);
+        room.w.input_mut().time = Some(102.0);
+        room.until("the next try", |room| repaint(room) < Duration::from_secs(1));
+        room.draw(60);
+        assert_eq!(room.local(), Local { why: why.clone(), ..Local::default() });
+        let mut tap = Tap::open(&late);
+        room.until("the output", |room| {
+            tap.drain(1 << 16);
+            room.local() == OPEN
+        });
+        room.step();
+        assert!(!room.shows(why.as_deref().unwrap()));
+        // At rest the window is drawn now and then, to see that it broke.
+        assert_eq!(repaint(&room), Duration::from_millis(100));
+        drop(tap);
+        room.until("the next reason", |room| room.local().why.is_some());
+
+        // A preview can open before the pads try again. Then no reason is left.
+        let mut tap = Tap::open(&late);
+        room.w.get_by_label("Solo lane").click();
+        room.until("the preview", |room| {
+            tap.drain(1 << 15);
+            room.local().open
+        });
+        assert_eq!((room.local().span, room.local().why), (Some((0, 96)), None));
+    });
+}
+
+/// How long the window can wait until it is drawn again.
+fn repaint(room: &Room) -> Duration {
+    room.w.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+
+#[test]
+fn a_changed_song_is_taken_over_and_another_tempo_stops() {
+    alone("a_changed_song_is_taken_over_and_another_tempo_stops", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let mut room = Room::connected(dir);
+        room.bench.change(SongCommand::Tempo { bpm: FAST });
+        room.click("RCA line");
+        room.pads();
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        assert_eq!(room.local().span, Some((0, 384)));
+        // A Kick goes into the third bar while the first one plays.
+        let from = size(&analog);
+        room.bench.kick(2, 0);
+        let mut last = 0;
+        room.until("the Kick", |room| {
+            let heard = room.local().heard.expect("the song stopped");
+            assert!(heard >= last, "from {last} back to {heard}");
+            last = heard;
+            loud(&analog, from)
+        });
+        assert!((150..288).contains(&last), "the Kick came at {last}");
+
+        // With another tempo the song stops. The output stays open for the pads.
+        room.bench.change(SongCommand::Tempo { bpm: 240 });
+        room.until("the end of the song", |room| {
+            assert!(room.local().open);
+            room.local().heard.is_none()
+        });
+        room.draw(60);
+        assert_eq!(room.local(), OPEN);
+        // It has the new song now: this one plays, and is taken over too.
+        room.play();
+        room.until("the new song", |room| room.local().heard.is_some());
+        let from = size(&analog);
+        room.bench.kick(0, 8);
+        let mut last = 0;
+        room.until("the other Kick", |room| {
+            last = room.local().heard.expect("the new song stopped");
+            loud(&analog, from)
+        });
+        assert!(last < 100, "the other Kick came at {last}");
+        // So does another length.
+        room.bench.change(SongCommand::Bars { bars: 3 });
+        room.until("the end of the song", |room| room.local().heard.is_none());
+
+        // A preview goes on with a changed song, and stops with another tempo.
+        room.click("S/PDIF");
+        room.until("the other output", |room| room.local().open && room.shows("Open for the pads"));
+        for _ in 0..4 {
+            press(&mut room.w, Key::PageUp);
+        }
+        room.click("Solo lane");
+        room.until("the preview", |room| room.local().span == Some((0, 96)));
+        room.bench.kick(0, 12);
+        room.draw(150);
+        assert_eq!(room.local().span, Some((0, 96)));
+        // Only its lane sounds. So a strike on another one was not taken.
+        assert!(room.strike());
+        assert!(!room.sounds.play(1, Step::brush(1).key, 100));
+        assert!(room.sounds.play(1, Step::brush(1).key, 0));
+        room.bench.change(SongCommand::Tempo { bpm: 200 });
+        room.until("the end of the preview", |room| room.shows("Preview ended."));
+        room.until("the output for the pads", |room| room.local() == OPEN);
+    });
+}
+
+#[test]
+fn the_grid_is_edited_while_the_song_plays() {
+    alone("the_grid_is_edited_while_the_song_plays", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline() } else { Room::connected(dir) };
+            room.bench.change(SongCommand::Tempo { bpm: FAST });
+            room.bench.change(SongCommand::Bars { bars: 1 });
+            room.click("RCA line");
+            room.pads();
+            assert!(room.enabled("Factory"));
+            room.play();
+            room.until("the song", |room| room.local().heard.is_some());
+            let from = size(&analog);
+            room.click("Hats row 2");
+            press(&mut room.w, Key::Enter);
+            let song = room.bench.state().session.song.clone();
+            assert!(matches!(Pattern::read(&song, 0).steps[1][2], Cell::Hit(_)), "offline {offline}");
+            room.until("the Hat", |room| {
+                assert!(room.local().heard.is_some());
+                loud(&analog, from)
+            });
+            // What a song that plays cannot take over waits until it rests.
+            let rest: &[_] = if offline { &["Factory", "Connect VS-1680"] } else { &["Factory"] };
+            assert!(rest.iter().all(|name| !room.enabled(name)));
+            room.play();
+            room.until("the rest", |room| room.local() == OPEN);
+            room.draw(30);
+            assert!(rest.iter().all(|name| room.enabled(name)));
+            room.no_pads();
+            // The clock of the recorder keeps the song as it is.
+            if !offline {
+                room.bench.change(SongCommand::Play);
+                room.draw(30);
+                press(&mut room.w, Key::Delete);
+                assert_eq!(room.bench.state().session.song, song);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_cue_closes_the_pads_output_and_takes_no_strike() {
+    alone("a_cue_closes_the_pads_output_and_takes_no_strike", two_files, |dir| {
+        let (analog, pads) = (dir.join("analog.raw"), dir.join("pads.raw"));
+        let mut room = Room::connected(dir);
+        room.click("Jungle 172");
+        room.click("RCA line");
+        room.pads();
+        // The open output goes on with this file. A new one is another output.
+        fs::rename(&analog, &pads).unwrap();
+        room.click("Cue pair");
+        room.until("the cue", |room| room.shows("Carrier open"));
+        assert!(analog.exists());
+        assert!(!room.grows(&pads));
+        let closed = Local { why: Some("A cue has the output.".into()), ..Local::default() };
+        assert_eq!((room.local(), room.strike()), (closed, false));
+        assert!(!room.sounds.play(0, Step::brush(0).key, 0));
+        assert!(!room.sounds.song(true) && !room.sounds.song(false));
+        room.play();
+        assert_eq!(room.bench.message().as_deref(), Some("A cue has the output."));
+        room.draw(60);
+        assert!(room.shows("Carrier open"));
+        // It is no preview, and the song is not edited under it.
+        assert!(!room.enabled("Stop audio"));
+        press(&mut room.w, Key::Delete);
+        assert_eq!(room.bench.state().session.song.to_midi(), JUNGLE);
+
+        let cue = dir.join("cue.raw");
+        fs::rename(&analog, &cue).unwrap();
+        room.click("Release output");
+        room.until("the output for the pads", |room| room.local() == OPEN && analog.exists());
+        assert!(size(&cue) > 0 && !loud(&cue, 0));
+        assert!(room.shows("Output released."));
+
+        // The open output plays the whole mix, but a cue of it is not for that one.
+        fs::rename(&analog, &pads).unwrap();
+        room.click("Stereo mix");
+        room.click("Cue mix");
+        room.until("the cue", |room| room.shows("Carrier open"));
+        assert!(analog.exists() && !room.grows(&pads));
+        assert!(!room.strike() && !loud(&analog, 0));
+    });
+}
+
+#[test]
+fn recording_closes_it() {
+    alone("recording_closes_it", two_files, |dir| {
+        let analog = dir.join("analog.raw");
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        room.pads();
+        for plays in [false, true] {
+            if plays {
+                room.play();
+                room.until("the song", |room| room.local().heard.is_some());
+            }
+            room.bench.record(Record::Sent);
+            room.until("the end of the output", |room| !room.local().open);
+            room.draw(60);
+            assert!(!room.grows(&analog), "plays {plays}");
+            assert_eq!((room.local(), room.strike()), (Local::default(), false));
+            // It comes back after the recording, and the song does not.
+            room.bench.record(Record::Off);
+            room.until("the output", |room| room.local().open);
+            assert!(room.grows(&analog));
+            assert_eq!(room.local(), OPEN);
+        }
+    });
+}
+
+#[test]
+fn play_mix_uses_the_open_output() {
+    alone("play_mix_uses_the_open_output", two_files, |dir| {
+        let (analog, pads) = (dir.join("analog.raw"), dir.join("pads.raw"));
+        let mut room = Room::connected(dir);
+        room.click("Jungle 172");
+        room.click("RCA line");
+        room.pads();
+        fs::rename(&analog, &pads).unwrap();
+        assert!(!room.enabled("Stop audio"));
+        let from = size(&pads);
+        room.click("Play mix");
+        room.until("the song", |room| room.local().heard.is_some());
+        assert!(!room.enabled("Play mix") && room.enabled("Stop audio"));
+        let song = room.bench.state().session.song.clone();
+        assert_eq!(room.local().span, Some((0, song.end())));
+        assert!(
+            matches!(&room.bench.0.lock().unwrap().pass, Pass::Held(why) if why.starts_with("Stop local"))
+        );
+        room.until("two seconds of it", |_| size(&pads) > from + 2 * 8 * RATE as usize);
+        let mut render = Render::new(&song, Kit::default(), RATE, None, false).unwrap();
+        let expected = mixed((0..RATE).map(|_| render.next_parts().unwrap()));
+        assert!(sound(&samples(&pads, from)).starts_with(sound(&expected)));
+        room.click("Stop audio");
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(30);
+        // The place of the song is the recorder's here.
+        assert_eq!(room.bench.state().session.position, 0);
+
+        // One bar of it, round and round.
+        for _ in 0..8 {
+            press(&mut room.w, Key::PageUp);
+        }
+        room.click(">");
+        room.click("Loop bar");
+        room.until("the bar", |room| room.local().span == Some((96, 192)));
+        // It goes on with a changed song.
+        room.bench.kick(1, 1);
+        room.draw(100);
+        assert_eq!(room.local().span, Some((96, 192)));
+        let song = room.bench.state().session.song.clone();
+        // On another page it can be stopped too.
+        press(&mut room.w, Key::Num1);
+        room.click("Stop audio");
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(30);
+        assert!(!room.shows("Stop audio"));
+        // PLAY on the Mikro is the whole song, whatever was heard before.
+        room.play();
+        room.until("the song", |room| room.local().span == Some((0, song.end())));
+        assert!(!analog.exists(), "a second output was opened");
+    });
+}
+
+#[test]
+fn a_changed_kit_reaches_the_pads_at_rest() {
+    alone("a_changed_kit_reaches_the_pads_at_rest", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let wave = dir.join("click.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut file = hound::WavWriter::create(&wave, spec).unwrap();
+        (0..20000).for_each(|i: i32| file.write_sample((i % 100 * 200 - 10000) as i16).unwrap());
+        file.finalize().unwrap();
+        let mut other = Kit::default();
+        other.replace(0, &wave).unwrap();
+
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        room.pads();
+        // The song is never played here. The kit is changed while it rests.
+        for (change, kit) in [(0, &Kit::default()), (1, &other), (2, &Kit::default())] {
+            match change {
+                1 => {
+                    room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(wave.clone())));
+                    room.until("the dropped file", |room| room.shows("Loaded click.wav on"));
+                }
+                2 => room.click("Factory"),
+                _ => {}
+            }
+            room.draw(60);
+            assert_eq!(room.local(), OPEN);
+            let expected = strike_with(kit);
+            let from = size(&analog);
+            assert!(room.strike());
+            room.until("the strike", |_| sound(&samples(&analog, from)).len() > expected.len());
+            assert!(sound(&samples(&analog, from)).starts_with(&expected), "change {change}");
+            // It ends before the next one.
+            room.draw(1000);
+            assert!(!loud(&analog, size(&analog) - 8000));
+        }
+        // While the song plays, a file changes nothing.
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(wave.clone())));
+        room.draw(200);
+        assert!(!room.shows("Loaded click.wav on"));
+    });
+}
+
+/// The reader of the pipe. Until it is there, the output does not open.
+struct Tap(fs::File);
+
+impl Tap {
+    fn make(dir: &Path) {
+        let status = Process::new("mkfifo").args(["-m", "600"]).arg(dir.join("pipe")).status();
+        assert!(status.unwrap().success());
+    }
+    fn open(dir: &Path) -> Self {
+        let mut how = fs::OpenOptions::new();
+        // Linux O_NONBLOCK. It writes only to hold the pipe open.
+        how.read(true).write(true).custom_flags(0o4000);
+        Self(how.open(dir.join("pipe")).unwrap())
+    }
+    /// Takes what is there, but no more than this. Returns how much it was.
+    fn drain(&mut self, most: usize) -> usize {
+        let mut bytes = [0; 1 << 16];
+        match self.0.read(&mut bytes[..most]) {
+            Ok(count) => count,
+            Err(why) => {
+                assert_eq!(why.kind(), ErrorKind::WouldBlock);
+                0
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_that_waits_for_the_output_is_not_lost() {
+    alone("a_start_that_waits_for_the_output_is_not_lost", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.bench.touch(Button::PadMode);
+        room.draw(60);
+        assert_eq!(room.local(), Local::default());
+        for start in ["Loop bar", "Play mix"] {
+            // The output that opens is not wanted any more, and has to end first.
+            room.click("S/PDIF");
+            assert!(room.enabled(start));
+            room.click(start);
+            room.draw(100);
+            assert_eq!(room.local(), Local::default());
+            assert!(room.enabled("Stop audio") && !room.enabled(start) && room.shows("Opening"));
+            assert!(!room.shows("Preview ended."));
+            let tap = Tap::open(dir);
+            if start == "Loop bar" {
+                room.until("the bar", |room| room.local().span == Some((0, 96)));
+                room.click("Stop audio");
+            }
+            // The other output takes the whole song at once.
+            room.until("its end", |room| room.shows("Preview ended."));
+            room.until("the output for the pads", |room| room.local() == OPEN);
+            // Without a reader the line output does not open again.
+            drop(tap);
+            press(&mut room.w, Key::Enter);
+            press(&mut room.w, Key::ArrowDown);
+            assert!(!room.shows("Preview ended."));
+            room.click("RCA line");
+            room.until("the end of the other output", |room| !room.local().open);
+            room.draw(60);
+        }
+    });
+}
+
+#[test]
+fn the_output_that_opens_takes_the_song_unless_it_has_to_end() {
+    alone("the_output_that_opens_takes_the_song_unless_it_has_to_end", pipe_and_null, |dir| {
+        Tap::make(dir);
+        for ends in [false, true] {
+            let mut room = Room::connected(dir);
+            room.bench.kick(0, 0);
+            room.click("RCA line");
+            room.bench.touch(Button::PadMode);
+            room.draw(60);
+            room.click("Play mix");
+            room.draw(60);
+            assert!(room.enabled("Stop audio") && !room.enabled("Play mix"));
+            if ends {
+                // A recording ends the output, though it is not open yet, and the song with it.
+                room.bench.record(Record::Sent);
+                room.draw(30);
+                assert!(!room.enabled("Stop audio"));
+                // A click after that is not for the one that ends.
+                room.bench.record(Record::Off);
+                room.draw(30);
+                room.click("Play mix");
+                room.draw(60);
+                assert!(room.enabled("Stop audio") && !room.enabled("Play mix"));
+            }
+            let mut tap = Tap::open(dir);
+            room.until("the song", |room| {
+                tap.drain(1 << 16);
+                room.local().span == Some((0, 384))
+            });
+        }
+    });
+}
+
+#[test]
+fn a_start_that_waits_can_be_cancelled() {
+    alone("a_start_that_waits_can_be_cancelled", pipe_and_null, |dir| {
+        Tap::make(dir);
+        for (offline, way) in [(false, "Stop audio"), (false, "Escape"), (false, "record"), (true, "Stop")] {
+            let mut room = if offline { Room::offline() } else { Room::connected(dir) };
+            room.bench.kick(0, 0);
+            room.click("RCA line");
+            room.bench.touch(Button::PadMode);
+            room.draw(60);
+            // The output for the pads has to end before another one can begin.
+            room.click(if way == "record" { "Cue pair" } else { "Solo lane" });
+            room.draw(60);
+            assert!(room.shows("Opening") && room.enabled("Stop audio"), "{way}");
+            match way {
+                "Escape" => {
+                    // It is shown on every page.
+                    press(&mut room.w, Key::Num1);
+                    assert!(room.shows("Preview on RCA line") && room.enabled("Stop audio"));
+                    press(&mut room.w, Key::Num8);
+                    press(&mut room.w, Key::Escape);
+                }
+                "record" => {
+                    // No second cue. The Mikro says who gets the output.
+                    assert!(!room.enabled("Cue pair"));
+                    assert_eq!(room.local().why.as_deref(), Some("A cue has the output."));
+                    press(&mut room.w, Key::Num1);
+                    assert!(room.shows("Stop audio") && !room.shows("Preview on"));
+                    press(&mut room.w, Key::Num8);
+                    room.bench.record(Record::Sent);
+                    room.draw(30);
+                    assert!(room.shows("Stop the current pass first."));
+                }
+                button => room.click(button),
+            }
+            assert!(!room.enabled("Stop audio"), "{way}");
+            let mut tap = Tap::open(dir);
+            let end = Instant::now() + Duration::from_millis(400);
+            room.until("what comes", |room| {
+                tap.drain(1 << 16);
+                assert_eq!(room.local().span, None, "{way}");
+                assert!(!room.shows("Carrier open"), "{way}");
+                Instant::now() > end
+            });
+            if way == "record" {
+                assert!(!room.local().open);
+                room.bench.record(Record::Off);
+            }
+            room.until("the output for the pads", |room| {
+                tap.drain(1 << 16);
+                assert!(!room.shows("Carrier open"), "{way}");
+                room.local() == OPEN
+            });
+            room.no_pads();
+        }
+    });
+}
+
+#[test]
+fn a_stalled_output_is_given_up() {
+    alone("a_stalled_output_is_given_up", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.pads();
+        // Nobody takes what it writes. It says so, and takes no strike.
+        room.until("the stall", |room| room.local().why.is_some());
+        let stalled = Local { why: Some("The output stalled.".into()), ..Local::default() };
+        assert_eq!((room.local(), room.strike()), (stalled, false));
+        // It goes on by itself when it can.
+        room.until("the output", |room| {
+            tap.drain(1 << 16);
+            room.local() == OPEN
+        });
+        room.until("the stall", |room| room.local().why.is_some());
+        // It cannot end now, and it is not waited for. What was to begin does not.
+        room.w.input_mut().time = Some(100.0);
+        room.click("Solo lane");
+        room.draw(100);
+        assert!(room.shows("The output stalled."));
+        assert!(!room.enabled("Stop audio"));
+        assert_eq!(room.local().why.as_deref(), Some("The output stalled."));
+        // It is tried again as after a failure.
+        room.w.input_mut().time = Some(101.9);
+        let end = Instant::now() + Duration::from_millis(300);
+        room.until("the time", |room| {
+            tap.drain(1 << 16);
+            assert!(!room.local().open);
+            Instant::now() > end
+        });
+        // Another reason of the same output is told too.
+        let pipe = dir.join("pipe");
+        fs::remove_file(&pipe).unwrap();
+        fs::create_dir(&pipe).unwrap();
+        room.w.input_mut().time = Some(102.0);
+        room.until("the other reason", |room| room.shows("The output stopped."));
+        assert!(!room.shows("The output stalled."));
+        fs::remove_dir(&pipe).unwrap();
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        room.w.input_mut().time = Some(104.0);
+        room.until("the output", |room| {
+            tap.drain(1 << 16);
+            assert_eq!(room.local().span, None);
+            room.local() == OPEN
+        });
+    });
+}
+
+#[test]
+fn play_on_the_mikro_ends_a_preview() {
+    alone("play_on_the_mikro_ends_a_preview", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut room = Room::connected(dir);
+        room.bench.change(SongCommand::Tempo { bpm: FAST });
+        // S/PDIF takes everything at once. So one bar goes round until it is stopped.
+        room.pads();
+        // A start that waited says why it did not begin.
+        room.bench.kick(0, 0);
+        room.click("Hats row 1");
+        room.click("Solo lane");
+        room.until("the reason", |room| room.shows("No notes on this output in the chosen bars."));
+        room.until("the output for the pads", |room| room.local() == OPEN);
+        room.click("Kick row 1");
+        room.click("Solo lane");
+        room.until("the preview", |room| room.local().span == Some((0, 96)));
+        room.play();
+        room.until("the end of the preview", |room| room.shows("Preview ended."));
+        assert_eq!(room.bench.message(), None);
+        room.until("the output for the pads", |room| room.local() == OPEN);
+        // The next PLAY is the song, and one more is its end.
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        assert_eq!(room.local().span, Some((0, 384)));
+        room.play();
+        room.until("the rest", |room| room.local() == OPEN);
+
+        // A single strike is no song: it has no tick, and PLAY ends it as well.
+        room.bench.change(SongCommand::Tempo { bpm: 30 });
+        press(&mut room.w, Key::Enter);
+        press(&mut room.w, Key::ArrowDown);
+        assert!(!room.shows("Preview ended."));
+        let mut tap = Tap::open(dir);
+        room.click("RCA line");
+        room.until("the output for the pads", |room| {
+            tap.drain(1 << 16);
+            room.local() == OPEN && room.shows("Open for the pads")
+        });
+        room.w.get_by_label("Audition").click();
+        room.until("the strike", |room| {
+            tap.drain(1 << 15);
+            assert_eq!(room.local().span, None);
+            room.local().open && room.shows("Playing")
+        });
+        assert!(room.strike());
+        room.step();
+        room.bench.touch(Button::Play);
+        let mut rest = 0;
+        room.until("its end", |room| {
+            rest += tap.drain(4096);
+            assert_eq!(room.local().span, None);
+            room.shows("Preview ended.")
+        });
+        // Alone it lasts 1.2 seconds, which are 440 thousand bytes.
+        assert!(rest < 150_000, "{rest} bytes after PLAY");
+        assert_eq!(room.bench.message(), None);
+
+        // Of a pair only its two lanes sound. A release is always taken.
+        room.until("the output for the pads", |room| {
+            tap.drain(1 << 16);
+            room.local() == OPEN
+        });
+        room.w.get_by_label("Hear pair").click();
+        room.until("the pair", |room| {
+            tap.drain(1 << 15);
+            room.local().span == Some((0, 384))
+        });
+        let strike = |lane, velocity| room.sounds.play(lane, Step::brush(usize::from(lane)).key, velocity);
+        assert_eq!([0, 1, 2, 7].map(|lane| strike(lane, 100)), [true, true, false, false]);
+        assert!(strike(2, 0));
+    });
+}
+
+#[test]
+fn an_audition_ends_when_the_song_changes() {
+    alone("an_audition_ends_when_the_song_changes", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut room = Room::connected(dir);
+        room.bench.change(SongCommand::Tempo { bpm: FAST });
+        room.bench.change(SongCommand::Bars { bars: 1 });
+        room.click("RCA line");
+        // With the longest gate it lasts one bar. So does the song.
+        room.w.get_by_label("Gate").set_value_accesskit(95.0);
+        room.draw(30);
+        room.click("Audition");
+        room.until("the strike", |room| {
+            tap.drain(4096);
+            room.shows("Playing")
+        });
+        room.bench.kick(0, 8);
+        let mut rest = 0;
+        room.until("its end", |room| {
+            rest += tap.drain(4096);
+            room.shows("Preview ended.")
+        });
+        // One bar and its end are 603 thousand bytes.
+        assert!(rest < 200_000, "{rest} bytes after the change");
+    });
+}
+
+#[test]
+fn offline_the_song_keeps_its_place_and_ends_at_zero() {
+    alone("offline_the_song_keeps_its_place_and_ends_at_zero", file_and_null, |dir| {
+        let mut room = Room::offline();
+        room.bench.change(SongCommand::Tempo { bpm: FAST });
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.pads();
+        fs::rename(dir.join("analog.raw"), dir.join("pads.raw")).unwrap();
+        assert!(room.enabled("Play") && room.shows("Stopped"));
+        let place = |room: &Room| room.bench.state().session.position;
+        // Stopped with the button, and with PLAY on the Mikro.
+        for mikro in [false, true] {
+            room.bench.change(SongCommand::Locate { tick: 0 });
+            if mikro {
+                room.play();
+            } else {
+                room.click("Play mix");
+            }
+            room.until("a part of the song", |room| room.local().heard.is_some_and(|tick| tick > 24));
+            assert!(room.shows("Playing") && !room.enabled("Play"));
+            assert_eq!(place(&room), 0);
+            if mikro {
+                room.play();
+            } else {
+                room.click("Stop");
+            }
+            room.until("the rest", |room| room.local() == OPEN);
+            room.draw(30);
+            assert!((24..384).contains(&place(&room)), "stopped at {}", place(&room));
+            // It is told once. After that the ruler belongs to the user again.
+            room.bench.change(SongCommand::Locate { tick: 5 });
+            room.draw(60);
+            assert_eq!(place(&room), 5);
+        }
+        // It ends by itself.
+        room.click("Play mix");
+        room.until("the song", |room| room.local().heard.is_some());
+        room.until("its end", |room| !room.shows("Playing"));
+        room.draw(30);
+        assert_eq!((place(&room), room.local()), (0, OPEN));
+        // Another tempo stops it, and that is no place in the new song.
+        room.bench.change(SongCommand::Locate { tick: 7 });
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some_and(|tick| tick > 24));
+        room.bench.change(SongCommand::Tempo { bpm: 240 });
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(60);
+        assert_eq!(place(&room), 7);
+        // Nor is there one when the song changed before the window was drawn.
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some_and(|tick| tick > 24));
+        assert!(room.sounds.song(false));
+        let end = Instant::now() + Duration::from_secs(5);
+        while room.local().span.is_some() {
+            assert!(Instant::now() < end, "the song goes on");
+            sleep(Duration::from_millis(1));
+        }
+        room.bench.change(SongCommand::Tempo { bpm: 200 });
+        room.draw(60);
+        assert_eq!((place(&room), room.local()), (7, OPEN));
+        room.bench.change(SongCommand::Tempo { bpm: 240 });
+        room.draw(60);
+        // Nor does one bar that goes round move the ruler.
+        room.click("Loop bar");
+        room.until("the bar", |room| room.local().heard.is_some_and(|tick| tick > 24));
+        room.click("Stop");
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(60);
+        assert_eq!(place(&room), 7);
+        // A song that is shorter now ends at zero too.
+        room.bench.change(SongCommand::Bars { bars: 1 });
+        room.draw(60);
+        room.click("Play mix");
+        room.until("the song", |room| room.local().heard.is_some());
+        room.until("its end", |room| !room.shows("Playing"));
+        room.draw(30);
+        assert_eq!(place(&room), 0);
+        assert!(!dir.join("analog.raw").exists(), "a second output was opened");
+    });
+}
+
+#[test]
+fn the_mikro_plays_the_whole_song_round_and_round() {
+    alone("the_mikro_plays_the_whole_song_round_and_round", file_and_null, |dir| {
+        let mut room = Room::offline();
+        room.bench.change(SongCommand::Tempo { bpm: FAST });
+        room.bench.change(SongCommand::Bars { bars: 2 });
+        room.bench.kick(0, 0);
+        room.bench.kick(1, 0);
+        room.click("RCA line");
+        room.pads();
+        fs::rename(dir.join("analog.raw"), dir.join("pads.raw")).unwrap();
+        press(&mut room.w, Key::Num6);
+        // While it rests, LOOP and the ruler are the engine's alone.
+        let looping = "Loop: at its end the song starts again";
+        room.click(looping);
+        room.click("Play from this bar");
+        room.draw(30);
+        assert!(!room.shows("Start a song preview first."));
+        assert!(room.bench.state().session.looping);
+        assert_eq!(room.bench.state().session.position, 96);
+
+        // The song begins where the ruler is. Then LOOP goes off, and it ends.
+        room.click("Play");
+        room.until("the second bar", |room| room.local().heard.is_some_and(|tick| tick >= 96));
+        room.click(looping);
+        room.until("its end", |room| room.local().span.is_none());
+        round_and_round(&mut room);
+        // The ruler moves the song that plays. Without LOOP it ends then.
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.click("Play from this bar");
+        room.until("the second bar", |room| room.local().heard.is_some_and(|tick| tick >= 96));
+        room.until("its end", |room| room.local().span.is_none());
+        round_and_round(&mut room);
+        // So it is after a mix that was heard once.
+        press(&mut room.w, Key::Num8);
+        room.click("Play mix");
+        room.until("the song", |room| room.local().heard.is_some());
+        room.until("its end", |room| room.local().span.is_none());
+        round_and_round(&mut room);
+        assert!(!dir.join("analog.raw").exists(), "a second output was opened");
+    });
+}
+
+/// PLAY on the Mikro: the song from its first step, and again after its end.
+fn round_and_round(room: &mut Room) {
+    room.draw(30);
+    assert_eq!(room.local(), OPEN);
+    room.play();
+    room.until("the first bar", |room| room.local().heard.is_some_and(|tick| tick < 48));
+    assert_eq!(room.local().span, Some((0, 192)));
+    room.until("the second bar", |room| room.local().heard.expect("the song ended") >= 96);
+    room.until("the first bar again", |room| room.local().heard.expect("the song ended") < 48);
+    room.play();
+    room.until("the rest", |room| room.local() == OPEN);
+    room.draw(30);
+}
+
+/// Three line outputs. The name of each one begins with the one before.
+fn three_names(dir: &Path) -> String {
+    format!(
+        "{}pcm.defaultx {{ {} }}\npcm.defaultxy {{ {} }}\n",
+        file_and_null(dir),
+        into(&dir.join("x.raw")),
+        into(&dir.join("xy.raw"))
+    )
+}
+
+#[test]
+fn a_name_that_is_typed_opens_nothing_until_it_is_done() {
+    alone("a_name_that_is_typed_opens_nothing_until_it_is_done", three_names, |dir| {
+        let (analog, x, xy) = (dir.join("analog.raw"), dir.join("x.raw"), dir.join("xy.raw"));
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.pads();
+        room.w.get_by_label("PCM name").focus();
+        room.w.run_steps(2);
+        room.w.get_by_label("PCM name").type_text("x");
+        // The open output stays, and the one with half of the name does not open.
+        assert!(room.grows(&analog) && room.local().open && !x.exists());
+        room.w.get_by_label("PCM name").type_text("y");
+        assert!(room.grows(&analog) && !xy.exists());
+        press(&mut room.w, Key::Enter);
+        room.until("the output", |room| room.local().open && xy.exists());
+        assert!(!room.grows(&analog) && !x.exists());
+
+        // A click on a start means the name as it is now.
+        room.w.get_by_label("PCM name").focus();
+        room.w.run_steps(2);
+        press(&mut room.w, Key::Backspace);
+        assert!(room.grows(&xy) && !x.exists());
+        room.w.get_by_label("Loop bar").click_accesskit();
+        room.until("the bar", |room| room.local().span == Some((0, 96)));
+        assert!(x.exists());
+        room.click("Stop audio");
+        room.until("the output for the pads", |room| room.local() == OPEN);
+
+        // Nothing is open, and half of a name opens nothing.
+        room.no_pads();
+        room.name("defaultx");
+        fs::remove_file(&x).unwrap();
+        room.bench.touch(Button::PadMode);
+        room.draw(100);
+        assert!(!x.exists() && !room.local().open);
+        // The field is gone with its page, and nobody types any more.
+        room.w.get_by_label_contains("ARRANGE").click_accesskit();
+        room.until("the output", |room| room.local().open);
+        assert!(x.exists());
+    });
+}
+
+#[test]
+fn the_sink_never_waits_and_loses_nothing() {
+    alone("the_sink_never_waits_and_loses_nothing", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        room.pads();
+        room.draw(60);
+        let expected = strike_with(&Kit::default());
+        let from = size(&analog);
+        // The link has the engine, and no window is drawn meanwhile.
+        let (sounds, (done, told)) = (room.sounds.clone(), mpsc::channel());
+        let table = room.bench.0.lock().unwrap();
+        let hand = spawn(move || {
+            assert!(sounds.play(0, Step::brush(0).key, 100));
+            // The link says this at every look. Another desk lets go of what
+            // this output never had.
+            for _ in 0..50 {
+                assert!(sounds.song(false));
+                assert!(sounds.play(5, 41, 0));
+                assert_eq!(sounds.at(Instant::now()), OPEN);
+                sleep(Duration::from_millis(5));
+            }
+            assert!(sounds.song(true));
+            done.send(()).unwrap();
+        });
+        told.recv_timeout(Duration::from_secs(5)).expect("the sink waits for the engine or the window");
+        drop(table);
+        hand.join().unwrap();
+        room.until("the strike", |_| sound(&samples(&analog, from)).len() > expected.len());
+        assert!(sound(&samples(&analog, from)).starts_with(&expected), "the strike changed");
+        // The song was told to play after all of that, and it plays.
+        room.until("the song", |room| room.local().heard.is_some());
+        // The window is gone, and the link still has the sink.
+        drop(room.w);
+        let end = Instant::now() + Duration::from_secs(5);
+        while room.sounds.at(Instant::now()).open {
+            assert!(Instant::now() < end, "the output outlives its window");
+            sleep(Duration::from_millis(5));
+        }
+        assert!(!room.sounds.play(0, Step::brush(0).key, 100));
+        room.sounds.play(0, Step::brush(0).key, 0);
+        room.sounds.song(false);
+        assert_eq!(room.sounds.at(Instant::now()).span, None);
+    });
 }
