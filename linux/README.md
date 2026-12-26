@@ -126,7 +126,8 @@ notes start within 0.7 ms of one another, and the first note of a run came
 ## The Tracker's sound on this computer
 
 With PAD MODE on, the pads of the Maschine Mikro play the Tracker's sounds, and
-PLAY starts and stops the Tracker's song on this computer. SELECT, MUTE or SOLO
+PLAY starts and stops the Tracker's song on this computer. At its end the song
+starts again, unless **LOOP SONG** on the TRACKER page is off. SELECT, MUTE or SOLO
 ends PAD MODE, and a song that plays goes on, so that you can choose and mute
 tracks while you hear it. The next PLAY then only stops the song, and the
 recorder gets nothing. The PLAY after that runs the recorder again. The display
@@ -155,7 +156,7 @@ does not open, fails or stalls. While PAD MODE is on or the TRACKER page is
 open, it then looks for it again every few seconds, and uses it when it is back.
 A kept S/PDIF output opens only for the pads. A cue or a recording never begins
 by itself. An older VS Studio works with the same file, but the output is no
-longer in it after that one wrote it. If a window is still open then, its next
+longer in it after that one wrote it, and LOOP SONG is on again. If a window is still open then, its next
 click under STEREO OUT writes down again what was chosen there.
 
 ## Songs as files
@@ -372,7 +373,8 @@ Known limits:
 - Of the Maschines, only the first Maschine Mikro is known. Its reports were
   measured on one of them, because no description was found. Its steps,
   locators and effects are not there yet: BROWSE, SAMPLING, GROUP, NOTE REPEAT,
-  GRID, ERASE, SCENE, PATTERN, NAV, VIEW and DUPLICATE do nothing.
+  SCENE, PATTERN, NAV, VIEW and DUPLICATE do nothing. GRID and ERASE work only
+  in PAD MODE.
 - The knob of the Mikro asks for a value that was not heard for a quarter of a
   second before it moves it. For a quarter of a second after a step it goes on
   from the value that it set and asks nothing, so that a turn is not held up by

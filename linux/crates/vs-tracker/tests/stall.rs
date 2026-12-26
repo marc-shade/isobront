@@ -74,6 +74,7 @@ fn exercise(dir: &Path) {
     let player = Playback::start(output, render, Bus::Pair(0), true).unwrap();
     wait(&player, None, |p| p.stage == Stage::Ready && p.stalled());
     assert!(player.arrange(Some(0), true).is_err(), "Arrange cannot seek a recording pass");
+    assert!(player.set_looping(true).is_err(), "A recording pass is played once");
     let at = || Instant::now() + Duration::from_secs(2);
     assert!(player.trigger(at()).unwrap_err().contains("stalled"));
     wait(&player, Some(&mut drain), |p| p.stage == Stage::Ready && !p.stalled());

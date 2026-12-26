@@ -5,8 +5,11 @@ use super::{
     pads::{Open, Pads},
     transfer::{Transfer, heading},
 };
-use crate::theme;
-use egui::{Button, RichText, Ui};
+use crate::{
+    theme,
+    widgets::{Lit, lamp},
+};
+use egui::{Button, RichText, Ui, vec2};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -39,8 +42,19 @@ struct Start {
     bar: Option<u16>,
     bus: Bus,
     cue: bool,
+}
+
+impl Start {
     /// See [`Stream::whole`].
-    whole: bool,
+    fn whole(&self) -> bool {
+        self.bar.is_none() && self.bus == Bus::Mix && !self.cue
+    }
+
+    /// What LOOP SONG counts for: no bar, which goes round in any case, no
+    /// single strike, and no pass.
+    fn song(&self) -> bool {
+        self.bar.is_none() && !matches!(self.bus, Bus::Solo(_)) && !self.cue
+    }
 }
 
 /// An output for the pads that did not open, or that broke.
@@ -55,8 +69,8 @@ struct Stream {
     choice: Choice,
     /// It stays open for the pads, and rests while no song plays.
     live: bool,
-    /// It has the whole song with the present kit, round and round. That is
-    /// what PLAY on the Mikro starts.
+    /// It has the whole song with the present kit. That is what PLAY on the
+    /// Mikro starts.
     whole: bool,
     /// The song played, and its last place is not told yet.
     sang: bool,
@@ -84,6 +98,11 @@ impl Stream {
         (start + ticks as u32).min(session.song.end() - 1)
     }
 
+    /// As [`Start::song`].
+    fn song(&self) -> bool {
+        self.bar.is_none() && !self.single && !self.cue
+    }
+
     /// Only the pads have it: it rests, or it ends.
     fn idle(&self) -> bool {
         self.live && (self.player.stop_requested() || !self.player.plays())
@@ -104,10 +123,10 @@ impl Stream {
 
     /// Another song on the open output.
     fn load(&mut self, start: Start, play: bool) -> Result<()> {
-        let frames = start.render.frames();
+        let (frames, whole) = (start.render.frames(), start.whole());
         self.player.load(start.render, play)?;
         (self.epoch, self.revision, self.bar) = (start.epoch, start.revision, start.bar);
-        (self.whole, self.sang, self.halts, self.frames) = (start.whole, false, false, frames);
+        (self.whole, self.sang, self.halts, self.frames) = (whole, false, false, frames);
         Ok(())
     }
 }
@@ -119,6 +138,8 @@ pub(super) struct Deck {
     transfer: Transfer,
     read_epoch: Option<u64>,
     pub(super) review: bool,
+    /// The song is heard once: the user switched LOOP SONG off.
+    pub(super) once: bool,
     stream: Option<Stream>,
     /// It begins as soon as the output for the pads has ended.
     next: Option<Start>,
@@ -175,8 +196,12 @@ impl Deck {
     }
 
     /// Only the sampler advances the offline playhead. Arrange sees its
-    /// actual position instead of running a second, inaudible MIDI clock.
+    /// actual position instead of running a second, inaudible MIDI clock. So
+    /// its LOOP is LOOP SONG there. The one of the MIDI song stays off, because
+    /// a connection takes that over, and a song that goes round does not stop
+    /// the recorder at its end.
     pub(super) fn show_preview(&self, session: &mut Session) {
+        session.looping = !self.once;
         if let Some(stream) = self.active() {
             session.playback = vs_engine::Playback::Playing;
             if !stream.single && stream.revision == session.revision {
@@ -188,18 +213,33 @@ impl Deck {
     pub(super) fn mix(&mut self, state: &State, kit: &Kit, from_ruler: bool) {
         let session = &state.session;
         let rate = self.outputs.rate();
-        let looping = self.offline && session.looping;
-        let render = Render::new(&session.song, kit.clone(), rate, None, looping).and_then(|mut render| {
-            if from_ruler {
-                render.locate(tick_frame(session.position, session.song.bpm(), rate))?;
-            }
-            Ok(render)
-        });
-        self.begin(state, render, None, Bus::Mix, false, looping);
+        let render =
+            Render::new(&session.song, kit.clone(), rate, None, !self.once).and_then(|mut render| {
+                if from_ruler {
+                    render.locate(tick_frame(session.position, session.song.bpm(), rate))?;
+                }
+                Ok(render)
+            });
+        self.begin(state, render, None, Bus::Mix, false);
+    }
+
+    /// The song goes round from now on, or it ends at its end. That counts for
+    /// the one that plays too, and for one that waits for its output.
+    fn switch_loop(&mut self, on: bool) {
+        self.once = !on;
+        self.outputs.keep_looping(on);
+        if let Some(next) = self.next.as_mut().filter(|next| next.song()) {
+            next.render.set_looping(on);
+        }
+        if let Some(stream) = self.stream.as_ref().filter(|stream| stream.song())
+            && let Err(why) = stream.player.set_looping(on)
+        {
+            self.tell(Err(why));
+        }
     }
 
     pub(super) fn arrange(&mut self, state: &State, kit: &Kit, action: &SongCommand) -> bool {
-        let (position, looping) = match action {
+        let tick = match action {
             SongCommand::Play => {
                 self.mix(state, kit, true);
                 return true;
@@ -208,23 +248,25 @@ impl Deck {
                 self.stop_preview();
                 return true;
             }
-            SongCommand::Locate { tick } => (Some(*tick), state.session.looping),
-            SongCommand::Loop { on } => (None, *on),
+            SongCommand::Loop { on } => {
+                self.switch_loop(*on);
+                return true;
+            }
+            SongCommand::Locate { tick } => *tick,
             _ => return false,
         };
         if let Some(stream) = self.stream.as_mut().filter(|s| !s.idle()) {
             let p = stream.player.progress();
             if stream.bar.is_none() && p.bus == Bus::Mix {
-                stream.whole = looping;
-                let frame = position.map(|tick| tick_frame(tick, state.session.song.bpm(), p.rate));
-                if let Err(why) = stream.player.arrange(frame, looping) {
+                let frame = tick_frame(tick, state.session.song.bpm(), p.rate);
+                if let Err(why) = stream.player.arrange(Some(frame), !self.once) {
                     self.tell(Err(why));
                 }
-            } else if position.is_some() {
+            } else {
                 self.stop_preview();
             }
         }
-        // The editor also needs the new ruler position or loop flag.
+        // The editor also needs the new ruler position.
         false
     }
 
@@ -381,7 +423,7 @@ impl Deck {
         if self.failed.as_ref().is_some_and(|f| f.choice == choice && now < f.until) {
             return;
         }
-        let start = whole_song(state, kit, self.outputs.rate());
+        let start = whole_song(state, kit, self.outputs.rate(), !self.once);
         if let Err(why) = start.and_then(|start| self.open(start, true)) {
             self.fail(choice, why, now);
         }
@@ -467,7 +509,7 @@ impl Deck {
         if state.record.is_on() || !plays && unwanted || p.stalled() && (unwanted || stream.halts) {
             stream.player.stop();
         } else if !stream.keeps_up(&state.session, kit) || !plays && !stream.whole {
-            let song = whole_song(state, kit, p.rate);
+            let song = whole_song(state, kit, p.rate, !self.once);
             if song.and_then(|song| stream.load(song, false)).is_err() {
                 // The next frame opens it again, or tells why it cannot.
                 stream.player.stop();
@@ -510,12 +552,13 @@ impl Deck {
             self.tell(result.map(|_| {
                 if stream.cue {
                     "Output released.".into()
-                } else if p.underruns == 1 {
-                    "Preview ended with one HDMI audio gap.".into()
-                } else if p.underruns > 1 {
-                    format!("Preview ended with {} HDMI audio gaps.", p.underruns)
                 } else {
-                    "Preview ended.".into()
+                    let hdmi = if stream.choice.hdmi() { "HDMI " } else { "" };
+                    match p.underruns {
+                        0 => "Preview ended.".into(),
+                        1 => format!("Preview ended with one {hdmi}audio gap."),
+                        gaps => format!("Preview ended with {gaps} {hdmi}audio gaps."),
+                    }
                 }
             }));
             return;
@@ -569,31 +612,25 @@ impl Deck {
     }
 
     fn play(&mut self, state: &State, kit: &Kit, bar: Option<u16>, bus: Bus, cue: bool) {
-        let render = Render::new(&state.session.song, kit.clone(), self.outputs.rate(), bar, bar.is_some());
-        self.begin(state, render, bar, bus, cue, false);
+        // A pass is heard once, whatever the switch says.
+        let looping = bar.is_some() || !cue && !self.once;
+        let render = Render::new(&state.session.song, kit.clone(), self.outputs.rate(), bar, looping);
+        self.begin(state, render, bar, bus, cue);
     }
 
     pub(super) fn audition(&mut self, state: &State, kit: &Kit, lane: usize, step: Step) {
         let render =
             Render::audition(kit.clone(), self.outputs.rate(), lane as u8, step, state.session.song.bpm());
-        self.begin(state, render, None, Bus::Solo(lane as u8), false, false);
+        self.begin(state, render, None, Bus::Solo(lane as u8), false);
     }
 
-    fn begin(
-        &mut self,
-        state: &State,
-        render: Result<Render>,
-        bar: Option<u16>,
-        bus: Bus,
-        cue: bool,
-        whole: bool,
-    ) {
+    fn begin(&mut self, state: &State, render: Result<Render>, bar: Option<u16>, bus: Bus, cue: bool) {
         let result = (|| {
             if self.busy() || state.record.is_on() {
                 return Err(BUSY.into());
             }
             let (epoch, revision) = (state.epoch, state.session.revision);
-            let start = Start { render: render?, epoch, revision, bar, bus, cue, whole };
+            let start = Start { render: render?, epoch, revision, bar, bus, cue };
             let choice = self.outputs.choice();
             match &mut self.stream {
                 None => self.open(start, false)?,
@@ -619,7 +656,8 @@ impl Deck {
 
     /// Opens the chosen output. `live`: it stays open for the pads.
     fn open(&mut self, start: Start, live: bool) -> Result<()> {
-        let Start { render, epoch, revision, bar, bus, cue, whole } = start;
+        let whole = start.whole();
+        let Start { render, epoch, revision, bar, bus, cue } = start;
         let frames = render.frames();
         let choice = self.outputs.choice();
         let player = if live { self.outputs.live(render)? } else { self.outputs.play(render, bus, cue)? };
@@ -669,6 +707,11 @@ impl Deck {
             if ui.add_enabled(self.preview().is_some(), Button::new("Stop audio")).clicked() {
                 self.stop_preview();
             }
+            let name = "Loop song: at its end the song starts again";
+            let lit = Lit::Shown(!self.once);
+            if lamp(ui, vec2(84.0, 22.0), "LOOP SONG", name, lit, theme::LCD).clicked() {
+                self.switch_loop(self.once);
+            }
             if let Some(s) = &self.stream {
                 let p = s.player.progress();
                 let desc = match p.stage {
@@ -707,7 +750,7 @@ impl Deck {
                 ui.monospace(name);
                 let db = 20.0 * value.max(0.001).log10();
                 let width = ui.available_width() - 62.0;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 9.0), egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 9.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 1, theme::WELL);
                 for step in 0..32 {
                     let from = step as f32 / 32.0;
@@ -733,7 +776,10 @@ impl Deck {
         cmd: &mut Vec<Command>,
     ) {
         let missing = self.outputs.prompt().is_some();
-        if let Err(why) = ui.add_enabled_ui(!self.busy(), |ui| self.outputs.ui(ui)).inner {
+        let open = self.stream.as_ref().is_some_and(|stream| {
+            !matches!(stream.player.progress().stage, Stage::Opening | Stage::Finished | Stage::Failed)
+        });
+        if let Err(why) = ui.add_enabled_ui(!self.busy(), |ui| self.outputs.ui(ui, open)).inner {
             self.tell(Err(why));
         } else if missing && self.outputs.prompt().is_none() && self.error {
             self.tell(Ok(String::new()));
@@ -914,11 +960,12 @@ impl Deck {
     }
 }
 
-/// The song from its first step, round and round, for the open output.
-fn whole_song(state: &State, kit: &Kit, rate: u32) -> Result<Start> {
-    let render = Render::live(&state.session.song, kit.clone(), rate, None)?;
+/// The song from its first step, for the open output.
+fn whole_song(state: &State, kit: &Kit, rate: u32, looping: bool) -> Result<Start> {
+    let mut render = Render::live(&state.session.song, kit.clone(), rate, None)?;
+    render.set_looping(looping);
     let (epoch, revision) = (state.epoch, state.session.revision);
-    Ok(Start { render, epoch, revision, bar: None, bus: Bus::Mix, cue: false, whole: true })
+    Ok(Start { render, epoch, revision, bar: None, bus: Bus::Mix, cue: false })
 }
 
 fn stop() -> Command {

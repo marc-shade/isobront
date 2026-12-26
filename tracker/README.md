@@ -8,23 +8,23 @@ From a local release folder, run `bin/vs-studio --offline`. This opens Tracker w
 
 1. Choose **Jungle 172** and go to bar 5 for the break, or **Trip hop 84** for a slower groove. These are original arrangements of 32 and 16 bars. Both use the built-in sounds.
 2. Under **Stereo out**, select **HDMI** for a display or TV. Check its name and start at a low volume. For speakers connected to the computer, select **RCA line** and the desired PCM.
-3. Click the top **Play** triangle or **Play mix** to hear the full song. Use **Space** to toggle playback, **P** to play and **S** to stop. The top square and **Stop audio** end the same preview. **Loop bar** and **Solo lane** repeat the selected bar. **Hear pair** plays the two selected lanes.
+3. Click the top **Play** triangle or **Play mix** to hear the full song. Use **Space** to toggle playback, **P** to play and **S** to stop. The top square and **Stop audio** end the same preview. At its end the song starts again. **LOOP SONG** switches that off and on, also while the song plays: without it the song ends at its end. The choice is kept for the next start. **Loop bar** and **Solo lane** repeat the selected bar in any case. **Hear pair** plays the two selected lanes.
 4. Select a cell. Try **Break**, click a section in the waveform to audition it, or right-click a section to hear it backwards. Press **Enter** to put the selection in the song. On the grid, right-click clears a cell.
 5. Press **6** for Arrange. Give the song a new name and use **Save**. Press **8** to come back. **Export WAV + MIDI** works even with no audio device. It writes a new folder and shows its location.
 
 ## Listen over HDMI
 
-In the offline window, the top **Play** and **Stop** buttons stay available on every page. Press **8** to choose a song and output. In **Arrange** (key **6**), use the ruler to choose the starting bar. **Play Song**, the top triangle, **Space** and **Shift+Space** all use the sampler on channels 1 to 8. Stop keeps your place in Arrange. To hear the mix from the beginning, return to Tracker and use **Play mix**. The **Loop** switch in Arrange repeats the full mix.
+In the offline window, the top **Play** and **Stop** buttons stay available on every page. Press **8** to choose a song and output. In **Arrange** (key **6**), use the ruler to choose the starting bar. **Play Song**, the top triangle, **Space** and **Shift+Space** all use the sampler on channels 1 to 8. Stop keeps your place in Arrange. To hear the mix from the beginning, return to Tracker and use **Play mix**. The **LOOP** switch in Arrange is the same one as **LOOP SONG** in Tracker.
 
 The offline window selects the only HDMI output when PipeWire reports exactly one. For multiple displays, choose one in the list. After connecting or changing a display, click **Scan**. A display that you chose is used again when it is back. No other one takes its place until you choose it. The app leaves the desktop default output and volume alone.
 
 Named display playback uses the PipeWire ALSA plug-in, `pw-dump` and `timeout`. On systems with direct ALSA HDMI ports, select the specific port by hand and check the TV volume first. Direct ALSA can bypass desktop volume controls. Some advertised ports may be unplugged.
 
-If the computer briefly runs out of audio to send, the HDMI preview can resume on the same display. The window reports the gap. It retries each interrupted block once, up to three times per preview. If playback stops, check the selected device and reduce the load on the computer before retrying. Recording passes never use this recovery.
+If the computer briefly runs out of audio to send, the HDMI preview can resume on the same display. The window reports the gap. A song that starts again at its end, and a bar that repeats, go on after each gap. What plays once retries each interrupted block once, up to three times. If playback stops, check the selected device and reduce the load on the computer before retrying. Recording passes never use this recovery.
 
 HDMI starts at 48 kHz. The sample rate selector also sets the WAV export rate. The window remembers the HDMI rate separately from the recorder rate and keeps a separate device selection for each output, also after a restart.
 
-In a connected session, **Play mix** still previews the local sampler and **Esc** or **Stop audio** ends the preview. The top transport and **Space** operate the VS-1680. HDMI is for monitoring only. Select **S/PDIF** or **RCA line** for a synchronized recording pass.
+In a connected session, **Play mix** still previews the local sampler and **Esc** or **Stop audio** ends the preview. **LOOP SONG** counts for it and for **PLAY** on the Mikro in PAD MODE. A recording pass plays the song once, whatever the switch says. **LOOP** in Arrange belongs to the MIDI song there. The top transport and **Space** operate the VS-1680. HDMI is for monitoring only. Select **S/PDIF** or **RCA line** for a synchronized recording pass.
 
 ## Move a song between machines
 

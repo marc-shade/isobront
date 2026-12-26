@@ -139,6 +139,13 @@ impl Outputs {
         self.keep(OutputPart::Route);
     }
 
+    /// The song goes round from now on, or not.
+    pub(super) fn keep_looping(&mut self, on: bool) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep_looping(on);
+        }
+    }
+
     fn keep(&mut self, part: OutputPart) {
         if let Some(keeper) = &mut self.keeper {
             keeper.keep(self.chosen.clone(), part);
@@ -388,7 +395,8 @@ impl Outputs {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> Result<()> {
+    /// `open`: an output is open now, so nobody misses it.
+    pub(super) fn ui(&mut self, ui: &mut Ui, open: bool) -> Result<()> {
         let (mut chose, mut rated) = (false, false);
         ui.horizontal(|ui| {
             ui.label(RichText::new("STEREO OUT").color(theme::LCD).strong());
@@ -479,7 +487,7 @@ impl Outputs {
             self.choose();
         }
         let looked = self.look(ui);
-        if let Some(name) = self.unlisted() {
+        if !open && let Some(name) = self.unlisted() {
             let line = format!("ALSA does not list {name} now. It is used as soon as it opens.");
             ui.colored_label(theme::MUTE, line);
         }

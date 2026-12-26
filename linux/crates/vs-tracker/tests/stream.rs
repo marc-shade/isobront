@@ -123,6 +123,31 @@ fn a_live_stream_rests_open_and_plays_when_told() {
     player.finish().unwrap();
 }
 
+/// The song is told just behind its first step that it goes round no more. What
+/// was heard before that is the end of the round before.
+#[test]
+fn the_round_before_is_still_heard_when_the_song_goes_round_no_more() {
+    let player = Playback::live(null(), live(&song(BPM, &[0])), Bus::Mix).unwrap();
+    let handle = player.handle().unwrap();
+    wait(&player, "open", |p| p.stage == Stage::Holding);
+    assert!(handle.song(true));
+    let far = wait(&player, "half of the round", |p| p.elapsed > ROUND / 2).elapsed;
+    wait(&player, "the next round", |p| p.elapsed < far);
+    player.set_looping(false).unwrap();
+    wait(&player, "the last round", |_| handle.once());
+    // Half a round ago lies in the round before, as long as less of this one
+    // was played.
+    let now = Instant::now();
+    let heard = handle.heard(now - Duration::from_millis(480));
+    assert!(player.progress().elapsed < ROUND / 3, "This computer was too busy for the test.");
+    assert!(heard.is_some_and(|tick| (48..96).contains(&tick)), "{heard:?}");
+    // The end of this round is the end, also in its tail.
+    wait(&player, "the end", |p| p.stage == Stage::Holding || p.elapsed > ROUND + 1000);
+    assert_eq!(handle.heard(Instant::now()), None);
+    player.stop();
+    player.finish().unwrap();
+}
+
 #[test]
 fn a_song_that_ends_leaves_the_stream_open() {
     let player = Playback::live(null(), live(&song(BPM, &[0])), Bus::Mix).unwrap();

@@ -18,6 +18,8 @@ pub(crate) struct Round {
 pub(crate) struct Mark {
     pub round: Round,
     pub looping: bool,
+    /// The song went round since it began, also if this round is its last.
+    pub again: bool,
     /// When the block was written.
     pub at: Instant,
     /// The frame of the round behind the block.
@@ -43,7 +45,8 @@ impl Mark {
             return None;
         }
         let music = tick_frame(end - begin, bpm, rate);
-        let frame = if self.looping {
+        // Before the first frame of a later round the one before it was heard.
+        let frame = if self.looping || self.again && behind > self.frame {
             (self.frame + music - behind % music) % music
         } else {
             self.frame.checked_sub(behind)?
@@ -89,7 +92,7 @@ mod tests {
     }
 
     fn mark(round: Round, at: Instant, frame: u64, waits: u64, since: u64) -> Mark {
-        Mark { round, looping: true, at, frame, waits, since }
+        Mark { round, looping: true, again: false, at, frame, waits, since }
     }
 
     #[test]
@@ -129,6 +132,12 @@ mod tests {
         assert_eq!(once.heard(now), Some(96 + 95));
         assert_eq!(once.heard(now + ms(3)), None);
         assert_eq!(Mark { frame: 400, since: 400, ..once }.heard(now - ms(1)), None);
+        // It went round, and this round is its last. What is still heard of the
+        // round before is its end. In the tail nothing is.
+        let last = Mark { again: true, frame: 500, waits: 2000, since: 500_000, ..once };
+        assert_eq!(last.heard(now), Some(96 + 94));
+        assert_eq!(last.heard(now + ms(40)), Some(96));
+        assert_eq!(Mark { frame: 96_400, waits: 100, ..last }.heard(now), None);
         // A mark that cannot be: more frames since the song began than it has played.
         assert_eq!(Mark { frame: 400, since: 1000, ..once }.heard(now), None);
     }

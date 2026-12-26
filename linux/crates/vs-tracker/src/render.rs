@@ -407,7 +407,8 @@ impl Render {
     pub(crate) fn looping(&self) -> bool {
         self.looping
     }
-    pub(crate) fn set_looping(&mut self, looping: bool) {
+    /// It goes round from now on, or ends at the end of this round.
+    pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
     }
     pub fn sounds(&self, bus: Bus) -> bool {
@@ -442,10 +443,11 @@ impl Render {
                     v.stop = v.stop.min(v.frame);
                 }
             }
-            if self.looping {
-                self.index = 0;
-                self.cursor = 0;
-            }
+        }
+        // Later than there only if it was to end, and is to go round since.
+        if self.looping && self.cursor >= self.music {
+            self.index = 0;
+            self.cursor = 0;
         }
         if self.cursor >= self.duration {
             return None;
@@ -682,6 +684,32 @@ mod tests {
             engine.command(Command::Song(cell), Duration::ZERO).unwrap();
         }
         Render::new(&engine.state().session.song, Kit::default(), 44100, Some(0), looping).unwrap()
+    }
+
+    /// What is switched while the song plays counts at its end. While its last
+    /// sound fades the song begins again at once.
+    #[test]
+    fn a_song_can_be_told_to_go_round_until_its_last_sound_is_over() {
+        let mut render = kicks(&[0], false);
+        let (round, tail) = (render.music, render.duration - render.music);
+        for late in [0, 1, tail - 1] {
+            for _ in 0..round + late {
+                assert!(render.next_parts().is_some());
+            }
+            render.set_looping(true);
+            assert!(render.next_parts().is_some());
+            assert_eq!(render.elapsed(), 1, "{late} frames after the end");
+            // It goes round without a gap, until it is told to end.
+            for frame in 1..2 * round + 5 {
+                assert!(render.next_parts().is_some());
+                assert_eq!(render.elapsed(), frame % round + 1);
+            }
+            render.set_looping(false);
+            render.restart();
+        }
+        // Then it ends for good.
+        while render.next_parts().is_some() {}
+        assert_eq!(render.elapsed(), render.frames());
     }
 
     #[test]

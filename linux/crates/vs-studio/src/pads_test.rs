@@ -563,7 +563,7 @@ fn rec_puts_a_strike_where_it_was_heard() {
 }
 
 /// The last three ticks are nearer to the end than to the last step. A song
-/// that goes round begins there again. "Play mix" is heard once.
+/// that goes round begins there again. Without LOOP SONG it is heard once.
 #[test]
 fn a_strike_at_the_end_of_a_song_that_is_heard_once_goes_to_its_last_step() {
     both("a_strike_at_the_end_of_a_song_that_is_heard_once_goes_to_its_last_step", |room| {
@@ -573,6 +573,8 @@ fn a_strike_at_the_end_of_a_song_that_is_heard_once_goes_to_its_last_step() {
         room.pads();
         room.tap(REC, "REC", |room| room.state().mikro.capture);
         for (pad, once, grid) in [(SNARE, true, true), (HATS, false, true), (SUB, true, false)] {
+            // It is on at the start, and each of these needs it the other way.
+            room.click("Loop song: at its end the song starts again");
             if !grid {
                 room.tap(GRID, "end of GRID", |room| !room.state().mikro.grid);
             }

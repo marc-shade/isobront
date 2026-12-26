@@ -698,6 +698,10 @@ impl Room {
     fn click(&mut self, name: &str) {
         click(&mut self.w, name);
     }
+    /// This switch is on.
+    fn lit(&self, name: &str) -> bool {
+        self.w.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
     /// Chooses this way out. The top of the offline window names it too.
     fn way(&mut self, name: &str) {
         self.w.get_by_role_and_label(Role::Button, name).click();
@@ -1397,7 +1401,7 @@ fn a_start_that_waits_for_the_output_is_not_lost() {
         room.bench.touch(Button::PadMode);
         room.draw(60);
         assert_eq!(room.local(), Local::default());
-        for start in ["Loop bar", "Play mix"] {
+        for start in ["Loop bar", "Play mix", "Audition"] {
             // The output that opens is not wanted any more, and has to end first.
             room.click("S/PDIF");
             assert!(room.enabled(start));
@@ -1405,11 +1409,16 @@ fn a_start_that_waits_for_the_output_is_not_lost() {
             room.draw(100);
             assert_eq!(room.local(), Local::default());
             assert!(room.enabled("Stop audio") && !room.enabled(start) && room.shows("Opening"));
+            // This counts for a song that waits. A bar goes round in any case,
+            // and a single strike never does.
+            room.click(LOOP_SONG);
             assert!(!room.shows("Preview ended."));
             let tap = Tap::open(dir);
             if start == "Loop bar" {
                 room.until("the bar", |room| room.local().span == Some((0, 96)));
+                assert!(!room.local().once);
                 room.click("Stop audio");
+                room.click(LOOP_SONG);
             }
             // The other output takes the whole song at once.
             room.until("its end", |room| room.shows("Preview ended."));
@@ -1832,18 +1841,35 @@ fn the_sink_says_whether_what_plays_is_heard_once() {
         room.bench.kick(0, 0);
         room.click("RCA line");
         room.pads();
-        for (start, once) in
-            [("Play mix", true), ("Loop bar", false), ("Solo lane", false), ("Hear pair", true)]
-        {
-            room.click(start);
-            room.until(start, |room| room.local().heard.is_some());
-            assert_eq!(room.local().once, once, "{start}");
-            room.click("Stop audio");
-            room.until("the output for the pads", |room| room.local() == OPEN);
+        // Last without LOOP SONG, and it stays so.
+        for on in [true, false] {
+            if !on {
+                room.click(LOOP_SONG);
+            }
+            for (start, once) in
+                [("Play mix", !on), ("Loop bar", false), ("Solo lane", false), ("Hear pair", !on)]
+            {
+                room.click(start);
+                room.until(start, |room| room.local().heard.is_some());
+                assert_eq!(room.local().once, once, "{start}, LOOP SONG {on}");
+                room.click("Stop audio");
+                room.until("the output for the pads", |room| room.local() == OPEN);
+                // PLAY on the Mikro is the whole song after each of them.
+                room.draw(30);
+                room.play();
+                room.until("the song", |room| room.local().heard.is_some());
+                assert_eq!((room.local().once, room.local().span), (!on, Some((0, 384))), "{start}");
+                room.play();
+                room.until("the rest", |room| room.local() == OPEN);
+            }
+            room.play();
+            room.until("the song", |room| room.local().heard.is_some());
+            assert_eq!(room.local().once, !on);
+            if on {
+                room.play();
+                room.until("the rest", |room| room.local() == OPEN);
+            }
         }
-        room.play();
-        room.until("the song", |room| room.local().heard.is_some());
-        assert!(!room.local().once);
         // The desk of the Mikro has it with the rest.
         room.click("Stop audio");
         room.until("the rest", |room| room.local() == OPEN);
@@ -2050,6 +2076,7 @@ fn offline_the_song_keeps_its_place_and_ends_at_zero() {
             assert_eq!(place(&room), 5);
         }
         // It ends by itself.
+        room.click(LOOP_SONG);
         room.click("Play mix");
         room.until("the song", |room| room.local().heard.is_some());
         room.until("its end", |room| !room.shows("Playing"));
@@ -2108,35 +2135,271 @@ fn the_mikro_plays_the_whole_song_round_and_round() {
         room.pads();
         fs::rename(dir.join("analog.raw"), dir.join("pads.raw")).unwrap();
         press(&mut room.w, Key::Num6);
-        // While it rests, LOOP and the ruler are the engine's alone.
-        let looping = "Loop: at its end the song starts again";
-        room.click(looping);
+        // While it rests, LOOP can be switched, and the ruler is the engine's alone.
+        assert!(room.lit(LOOP));
+        room.click(LOOP);
+        assert!(!room.lit(LOOP));
+        room.click(LOOP);
         room.click("Play from this bar");
         room.draw(30);
         assert!(!room.shows("Start a song preview first."));
-        assert!(room.bench.state().session.looping);
+        assert!(room.lit(LOOP));
         assert_eq!(room.bench.state().session.position, 96);
 
         // The song begins where the ruler is. Then LOOP goes off, and it ends.
         room.click("Play");
         room.until("the second bar", |room| room.local().heard.is_some_and(|tick| tick >= 96));
-        room.click(looping);
+        room.click(LOOP);
         room.until("its end", |room| room.local().span.is_none());
+        room.click(LOOP);
         round_and_round(&mut room);
         // The ruler moves the song that plays. Without LOOP it ends then.
+        room.click(LOOP);
         room.play();
         room.until("the song", |room| room.local().heard.is_some());
         room.click("Play from this bar");
         room.until("the second bar", |room| room.local().heard.is_some_and(|tick| tick >= 96));
         room.until("its end", |room| room.local().span.is_none());
+        room.click(LOOP);
         round_and_round(&mut room);
         // So it is after a mix that was heard once.
         press(&mut room.w, Key::Num8);
+        room.click(LOOP_SONG);
         room.click("Play mix");
         room.until("the song", |room| room.local().heard.is_some());
         room.until("its end", |room| room.local().span.is_none());
+        room.click(LOOP_SONG);
         round_and_round(&mut room);
         assert!(!dir.join("analog.raw").exists(), "a second output was opened");
+    });
+}
+
+/// The switch on the page of the Tracker, and the one of ARRANGE.
+const LOOP_SONG: &str = "Loop song: at its end the song starts again";
+const LOOP: &str = "Loop: at its end the song starts again";
+
+/// Two bars with a Kick in each one.
+fn two_bars(room: &mut Room) {
+    room.bench.change(SongCommand::Tempo { bpm: FAST });
+    room.bench.change(SongCommand::Bars { bars: 2 });
+    room.bench.kick(0, 0);
+    room.bench.kick(1, 0);
+    room.click("RCA line");
+}
+
+/// Waits for the second bar of what plays, and then for the first one of the
+/// next round. `read` lets the output go on.
+fn goes_round(room: &mut Room, mut read: impl FnMut()) {
+    room.until("the second bar", |room| {
+        read();
+        room.local().heard.is_some_and(|tick| tick >= 96)
+    });
+    room.until("the first bar again", |room| {
+        read();
+        room.local().heard.expect("the song ended") < 48
+    });
+}
+
+/// Waits for the end of the song. It does not begin again.
+fn is_over(room: &mut Room, mut read: impl FnMut()) {
+    room.until("the second bar", |room| {
+        read();
+        room.local().heard.is_some_and(|tick| tick >= 96)
+    });
+    room.until("its end", |room| {
+        read();
+        room.local().span.is_none() && room.enabled("Play mix")
+    });
+    room.draw(300);
+    assert!(room.local().span.is_none() && !room.shows("Playing"));
+}
+
+/// Without PAD MODE each start opens an output of its own. Here it plays only
+/// as fast as somebody reads.
+#[test]
+fn the_song_begins_again_at_its_end_unless_loop_song_is_off() {
+    alone("the_song_begins_again_at_its_end_unless_loop_song_is_off", pipe_and_null, |dir| {
+        Tap::make(dir);
+        for offline in [false, true] {
+            let mut tap = Tap::open(dir);
+            let mut read = || _ = tap.drain(1 << 14);
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            two_bars(&mut room);
+            for start in ["Play mix", "Hear pair"] {
+                // Nobody chose anything: it goes round, and the switch says so.
+                assert!(room.lit(LOOP_SONG), "{start}, offline {offline}");
+                room.click(start);
+                goes_round(&mut room, &mut read);
+                goes_round(&mut room, &mut read);
+                // Switched off while it plays, it ends at its end.
+                room.click(LOOP_SONG);
+                assert!(!room.lit(LOOP_SONG));
+                is_over(&mut room, &mut read);
+                assert!(room.shows("Preview ended."));
+                // So does the next one, unless it is switched on meanwhile.
+                room.click(start);
+                is_over(&mut room, &mut read);
+                room.click(start);
+                room.until("the song", |room| {
+                    read();
+                    room.local().heard.is_some()
+                });
+                room.click(LOOP_SONG);
+                goes_round(&mut room, &mut read);
+                room.click("Stop audio");
+                room.until("the end", |room| {
+                    read();
+                    room.enabled("Play mix")
+                });
+            }
+        }
+    });
+}
+
+/// On the output that stays open for the pads the switch counts for PLAY on
+/// the Mikro and for "Play mix", also when it is changed while the song rests.
+#[test]
+fn loop_song_counts_for_play_on_the_mikro() {
+    alone("loop_song_counts_for_play_on_the_mikro", file_and_null, |dir| {
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            two_bars(&mut room);
+            room.pads();
+            fs::rename(dir.join("analog.raw"), dir.join("pads.raw")).unwrap();
+            for (turn, mikro) in [true, false, true].into_iter().enumerate() {
+                let start = |room: &mut Room| if mikro { room.play() } else { room.click("Play mix") };
+                start(&mut room);
+                goes_round(&mut room, || ());
+                goes_round(&mut room, || ());
+                assert!(!room.local().once);
+                room.click("Stop audio");
+                room.until("the rest", |room| room.local() == OPEN);
+                room.click(LOOP_SONG);
+                start(&mut room);
+                is_over(&mut room, || ());
+                assert_eq!(room.local(), OPEN);
+                // An edit while it rests, and one while it plays, change nothing about that.
+                room.bench.kick(0, 2 + 4 * turn);
+                room.draw(30);
+                start(&mut room);
+                room.until("the song", |room| room.local().heard.is_some());
+                room.bench.kick(0, 4 + 4 * turn);
+                is_over(&mut room, || ());
+                room.click(LOOP_SONG);
+            }
+            assert!(!dir.join("analog.raw").exists(), "a second output was opened");
+        }
+    });
+}
+
+/// A bar goes round in any case. A single strike and a cue never do.
+#[test]
+fn loop_song_leaves_a_bar_a_strike_and_a_cue_alone() {
+    alone("loop_song_leaves_a_bar_a_strike_and_a_cue_alone", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut room = Room::connected(dir);
+        two_bars(&mut room);
+        room.click("Loop bar");
+        for on in [false, true, false] {
+            room.click(LOOP_SONG);
+            assert_eq!(room.lit(LOOP_SONG), on);
+            for (what, half) in [("the second half", true), ("the first half", false)] {
+                room.until(what, |room| {
+                    tap.drain(1 << 14);
+                    room.local().heard.is_some_and(|tick| (tick >= 48) == half)
+                });
+            }
+            assert!(!room.local().once);
+        }
+        room.click("Stop audio");
+        let over = |room: &mut Room, tap: &mut Tap| {
+            room.until("the end", |room| {
+                tap.drain(1 << 14);
+                room.enabled("Play mix")
+            });
+        };
+        over(&mut room, &mut tap);
+        room.click("Audition");
+        room.until("the strike", |room| {
+            tap.drain(1024);
+            room.shows("Playing")
+        });
+        room.click(LOOP_SONG);
+        assert!(room.lit(LOOP_SONG));
+        over(&mut room, &mut tap);
+        room.click("Stereo mix");
+        room.click("Cue mix");
+        room.until("the cue", |room| {
+            tap.drain(1 << 15);
+            room.shows("Carrier open")
+        });
+        for _ in 0..2 {
+            room.click(LOOP_SONG);
+            tap.drain(1 << 15);
+            assert!(!room.shows("A recording pass plays its song once."));
+        }
+        room.click("Release output");
+        over(&mut room, &mut tap);
+    });
+}
+
+/// Without the recorder ARRANGE plays the Tracker's sounds, so there it is the
+/// same switch. With the recorder LOOP belongs to the MIDI song. A connection
+/// takes the flag of that one over, so the window without it leaves it off: a
+/// MIDI song that goes round does not stop the recorder at its end.
+#[test]
+fn loop_in_arrange_is_the_same_switch_only_without_the_recorder() {
+    alone("loop_in_arrange_is_the_same_switch_only_without_the_recorder", file_and_null, |dir| {
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            let midi = |room: &Room| room.bench.state().session.looping;
+            assert!(room.lit(LOOP_SONG) && !midi(&room));
+            press(&mut room.w, Key::Num6);
+            assert_eq!(room.lit(LOOP), offline);
+            room.click(LOOP);
+            assert_eq!((room.lit(LOOP), midi(&room)), (!offline, !offline));
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.lit(LOOP_SONG), !offline);
+            room.click(LOOP_SONG);
+            assert_eq!((room.lit(LOOP_SONG), midi(&room)), (offline, !offline));
+            press(&mut room.w, Key::Num6);
+            assert!(room.lit(LOOP));
+            for on in [false, true] {
+                room.click(LOOP);
+                assert_eq!((room.lit(LOOP), midi(&room)), (on, on && !offline));
+            }
+        }
+    });
+}
+
+#[test]
+fn loop_song_is_kept_for_the_next_start() {
+    alone("loop_song_is_kept_for_the_next_start", file_and_null, |dir| {
+        let file = dir.join("settings.json");
+        let kept = || -> serde_json::Value {
+            fs::read(&file).map_or(serde_json::Value::Null, |text| serde_json::from_slice(&text).unwrap())
+        };
+        for offline in [false, true] {
+            _ = fs::remove_file(&file);
+            for on in [true, false, true] {
+                let mut room = Room::started(dir, offline, false);
+                press(&mut room.w, Key::Num8);
+                room.draw(30);
+                assert_eq!(room.lit(LOOP_SONG), on, "offline {offline}");
+                room.click(LOOP_SONG);
+                room.until("the settings", |_| kept()["tracker_loop"] == !on);
+                // It is no choice of an output.
+                assert_eq!(kept()["output"]["route"], serde_json::Value::Null);
+            }
+        }
+        // The switch of ARRANGE is kept too where it is the same one.
+        let mut room = Room::started(dir, true, false);
+        press(&mut room.w, Key::Num6);
+        room.draw(30);
+        assert!(!room.lit(LOOP));
+        room.click(LOOP);
+        room.until("the settings", |_| kept()["tracker_loop"] == true);
     });
 }
 
@@ -2668,10 +2931,37 @@ fn an_output_that_is_gone_is_named_and_used_when_it_is_back() {
         sleep(Duration::from_millis(1100));
         fs::write(dir.join("alsa.conf"), config.replace("pcm.spdif", "pcm.nothing")).unwrap();
         room.bench.touch(Button::PadMode);
-        room.until("the reason", |room| {
-            room.local().why.is_some_and(|why| why.starts_with("spdif is not listed now. "))
-        });
+        room.until("the reason", |room| room.local().why.is_some());
+        // The name is there from the first time on.
+        let why = room.local().why.unwrap();
+        assert!(why.starts_with("spdif is not listed now. "), "{why}");
         assert!(!gone.exists() && !other.exists());
+    });
+}
+
+/// ALSA does not list each output that it can open. While such a one is open the
+/// window does not say that it is missed.
+#[test]
+fn an_output_that_is_open_is_not_missed() {
+    let hidden =
+        |dir: &Path| all_outputs(dir) + &format!("pcm.hidden {{ {} }}\n", into(&dir.join("hidden.raw")));
+    alone("an_output_that_is_open_is_not_missed", hidden, |dir| {
+        let kept = r#"{"output": {"route": "line", "line": "hidden"}}"#;
+        fs::write(dir.join("settings.json"), kept).unwrap();
+        for offline in [false, true] {
+            let mut room = Room::started(dir, offline, false);
+            press(&mut room.w, Key::Num8);
+            let line = "ALSA does not list hidden now. It is used as soon as it opens.";
+            assert!(room.shows(line));
+            room.bench.touch(Button::PadMode);
+            room.until("the output", |room| room.local().open);
+            room.draw(100);
+            assert!(!room.shows("ALSA does not list"), "offline {offline}");
+            room.bench.touch(Button::PadMode);
+            room.bench.touch(Button::Select);
+            room.until("its end", |room| !room.local().open);
+            room.until("the line", |room| room.shows(line));
+        }
     });
 }
 
@@ -2802,7 +3092,8 @@ fn a_screen_that_goes_while_the_program_runs_is_named() {
     alone("a_screen_that_goes_while_the_program_runs_is_named", all_outputs, |dir| {
         let (gone, other) = (dir.join("out.hdmi-b.raw"), dir.join("out.hdmi-a.raw"));
         let file = dir.join("settings.json");
-        let kept = serde_json::json!({ "output": { "route": "hdmi", "display": screen("b") } }).to_string();
+        let output = serde_json::json!({ "route": "hdmi", "display": screen("b") });
+        let kept = serde_json::json!({ "output": output, "tracker_loop": false }).to_string();
         let why = "Screen b is not connected";
         let line = "Screen b is not connected. It is used as soon as it is back.";
         // Nobody asked for a scan, so nobody waits for one.
@@ -2942,7 +3233,11 @@ fn a_name_that_goes_while_the_program_runs_is_named() {
     alone("a_name_that_goes_while_the_program_runs_is_named", all_outputs, |dir| {
         let config = all_outputs(dir);
         let line = "ALSA does not list spdif now. It is used as soon as it opens.";
-        fs::write(dir.join("settings.json"), r#"{"output": {"route": "spdif", "spdif": "spdif"}}"#).unwrap();
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"output": {"route": "spdif", "spdif": "spdif"}, "tracker_loop": false}"#,
+        )
+        .unwrap();
         for offline in [false, true] {
             let mut room = Room::started(dir, offline, false);
             room.bench.kick(0, 0);
@@ -3020,6 +3315,16 @@ fn the_last_click_is_kept_whoever_wrote_the_file_before() {
                 assert!(text.contains(r#""keyboard": "Keys""#), "{text}");
             }
         }
+        // Nor is the rate of HDMI a choice of the way out.
+        let [first, second] = &mut rooms;
+        first.way("HDMI");
+        first.until("HDMI", |_| output(dir)["route"] == "hdmi");
+        second.way("S/PDIF");
+        second.until("S/PDIF", |_| output(dir)["route"] == "spdif");
+        first.click("Sample rate");
+        first.click("44100 Hz");
+        first.until("the rate of HDMI", |_| output(dir)["hdmi_rate"] == 44100);
+        assert_eq!(output(dir)["route"], "spdif");
     });
 }
 

@@ -263,6 +263,7 @@ impl Tracker {
     }
 
     pub(super) fn keep_output(&mut self, keeper: OutputKeeper) {
+        self.deck.once = !keeper.looping();
         self.deck.outputs.keep_at(keeper);
     }
 
@@ -344,7 +345,7 @@ impl Tracker {
         if let Some(kit) = &self.kit {
             self.deck.follow(ui, state, kit, desk, cmd);
         }
-        if self.deck.offline && self.deck.busy() {
+        if self.deck.offline {
             self.deck.show_preview(&mut Arc::make_mut(state).session);
         }
         if let Some(job) = &self.export {

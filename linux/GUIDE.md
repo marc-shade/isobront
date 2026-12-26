@@ -29,6 +29,8 @@ says what to check, and it connects by itself when the recorder is back.
   another one if you do not want to wait.
   Offline, the top **Play** triangle, square **Stop** and **Space** work
   on every page. Use **Play mix** in Tracker to play from the beginning.
+  At its end the song starts again. Click **LOOP SONG** in Tracker to switch
+  that off or on, also while the song plays. The choice is kept.
   In Arrange, click a bar on the ruler and choose **Play Song** to start
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
 - Use **Tracker with VS-1680** or press **8** in the connected window.
@@ -207,6 +209,10 @@ Plug it in with USB. There is nothing to choose: the SESSION page says
 |---|---|
 | PLAY | plays; stops what plays, winds or records. With PAD MODE it starts and stops the Tracker's song on this computer |
 | PAD MODE | the pads play the Tracker's sounds on this computer. SELECT, MUTE or SOLO ends it |
+| Pads, with PAD MODE | 1 to 8: the eight sounds. 9 to 16: the sound that was struck last, in the steps of a minor scale. With SHIFT an octave higher. Of the break they play slices |
+| REC, with PAD MODE | while the Tracker's song plays, what you strike goes into it. REC again ends that |
+| GRID, with PAD MODE | when it is bright, such a strike goes to the nearest sixteenth |
+| ERASE held, and a pad | with PAD MODE, while the Tracker's song plays: pads 1 to 8 take their sound out of the bar that you hear, pads 9 to 16 only their key of the sound that was struck last |
 | RESTART | returns to zero |
 | Arrows beside RESTART | wind while you hold them, then the recorder goes on as before |
 | SELECT, MUTE, SOLO | what the pads do: choose, mute or solo track 1 to 16. Pad 1 is at the lower left |
@@ -279,7 +285,7 @@ program.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, and the Tracker's sound output | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, and whether its song starts again at its end | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 
@@ -293,8 +299,9 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 - Section 10 describes the Maschine Mikro as it is built. On a real one, with
   a model of the recorder, only the choice of a track with the pads and PLAY
-  were tried by hand. PAD MODE, the PLAY after it and the kept sound output
-  were tried with a model of the Mikro and with files in the place of outputs.
+  were tried by hand. PAD MODE, the PLAY after it, the song that starts again
+  at its end and the kept sound output were tried with a model of the Mikro
+  and with files in the place of outputs.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
 

@@ -1,5 +1,6 @@
 //! Which MIDI ports belong to the keyboard, the mixer and the synthesizers,
-//! how the Mikro is used, and where the Tracker's sound goes.
+//! how the Mikro is used, where the Tracker's sound goes, and whether its song
+//! goes round.
 
 use crate::{
     LinkError, SETTINGS_LOCK,
@@ -104,6 +105,10 @@ pub(crate) struct Settings {
     pub mikro: MikroChoice,
     #[serde(deserialize_with = "or_none")]
     pub output: OutputChoice,
+    /// The Tracker's song begins again at its end. So it does too as long as
+    /// nobody chose.
+    #[serde(deserialize_with = "or_none")]
+    pub tracker_loop: Option<bool>,
 }
 
 /// What is no channel is none, so that all else in the file still counts.
@@ -134,8 +139,15 @@ impl Settings {
                 kept.clone_from(now);
             }
         }
-        let Self { keyboard, keyboard_channel, surface, synths, mikro: MikroChoice { on, mode }, output } =
-            self;
+        let Self {
+            keyboard,
+            keyboard_channel,
+            surface,
+            synths,
+            mikro: MikroChoice { on, mode },
+            output,
+            tracker_loop,
+        } = self;
         one(keyboard, &before.keyboard, &now.keyboard);
         one(keyboard_channel, &before.keyboard_channel, &now.keyboard_channel);
         one(surface, &before.surface, &now.surface);
@@ -144,6 +156,7 @@ impl Settings {
         }
         one(on, &before.mikro.on, &now.mikro.on);
         one(mode, &before.mikro.mode, &now.mikro.mode);
+        one(tracker_loop, &before.tracker_loop, &now.tracker_loop);
         // A file without any output is from an older program, or nobody chose
         // one yet. Then all that this window has goes in.
         let none = OutputChoice::default();
@@ -178,7 +191,8 @@ impl Settings {
 pub const NOT_KEPT: &str = "The choice is not kept";
 
 /// Where a window keeps what is chosen in it and not in its link: the sound
-/// output, and without a link also whether it uses the Mikro.
+/// output, whether the Tracker's song goes round, and without a link also
+/// whether it uses the Mikro.
 #[derive(Clone, Debug)]
 pub struct Kept {
     /// As from [`settings_file`].
@@ -363,7 +377,8 @@ impl Drop for Keeper {
     }
 }
 
-/// Keeps the sound output that the user chose with the other settings.
+/// Keeps the sound output that the user chose with the other settings, and
+/// whether the Tracker's song goes round.
 pub struct OutputKeeper {
     keeper: Option<Keeper>,
     /// What was read, with what was chosen here since.
@@ -428,6 +443,20 @@ impl OutputKeeper {
                 }
             }
         });
+    }
+
+    /// The Tracker's song begins again at its end.
+    pub fn looping(&self) -> bool {
+        self.chosen.tracker_loop.unwrap_or(true)
+    }
+
+    /// The user chose this just now. It is written also when it was the same
+    /// here before, as with [`keep`](Self::keep).
+    pub fn keep_looping(&mut self, on: bool) {
+        self.chosen.tracker_loop = Some(on);
+        if let Some(keeper) = &self.keeper {
+            keeper.keep_from(&self.chosen, |had| had.tracker_loop = None);
+        }
     }
 
     /// Why the choice could not be read or written.
@@ -635,6 +664,50 @@ mod tests {
 
     /// The window reads what it kept, and writes only what is chosen there.
     /// The link of the same window writes to the same file.
+    /// Nobody chose: it goes round. A click is written also when this window
+    /// had the same before, and it changes nothing else there.
+    #[test]
+    fn whether_the_song_goes_round_is_kept_beside_the_other_settings() {
+        let _alone = crate::alone();
+        let folder = Folder::new("round");
+        let start = || {
+            let (told, hears) = mpsc::channel();
+            let kept = Kept { settings: folder.file(), runtime_dir: Some(folder.0.join("runtime")) };
+            (OutputKeeper::start(kept, move || _ = told.send(())), hears)
+        };
+        let (mut keeper, hears) = start();
+        assert!(keeper.looping() && !folder.file().exists());
+        keeper.keep_looping(false);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!((keeper.looping(), folder.has().tracker_loop), (false, Some(false)));
+
+        // Another window chose otherwise since, and an output too.
+        let line = OutputChoice { route: Some(OutputRoute::Line), ..OutputChoice::default() };
+        let mut theirs = Settings { output: line, tracker_loop: Some(true), ..Settings::default() };
+        theirs.surface = Some("Mixer".into());
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep_looping(false);
+        hears.recv_timeout(LIMIT).unwrap();
+        theirs.tracker_loop = Some(false);
+        assert_eq!(folder.has(), theirs);
+        // An output that is chosen here leaves it as it is there.
+        theirs.tracker_loop = Some(true);
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep(OutputChoice { rate: Some(48000), ..OutputChoice::default() }, OutputPart::Rate);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!(folder.has().tracker_loop, Some(true));
+        begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+
+        // What makes no sense there counts as no choice, and all else stays.
+        for (text, on) in [("false", false), ("true", true), ("null", true), (r#""off""#, true)] {
+            fs::write(folder.file(), format!(r#"{{"surface": "Mixer", "tracker_loop": {text}}}"#)).unwrap();
+            let (keeper, _hears) = start();
+            assert_eq!((keeper.looping(), keeper.trouble()), (on, None), "{text}");
+            assert_eq!(folder.has().surface.as_deref(), Some("Mixer"));
+            begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+        }
+    }
+
     #[test]
     fn the_sound_output_is_kept_beside_the_other_settings() {
         let _alone = crate::alone();

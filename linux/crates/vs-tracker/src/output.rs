@@ -58,7 +58,7 @@ pub struct Progress {
     pub rate: u32,
     pub format: String,
     pub peaks: [f32; 2],
-    /// Only a local HDMI preview can resume after a buffer underrun.
+    /// The gaps so far, each because the device ran out of sound.
     pub underruns: u8,
     /// What the device gave, in frames.
     pub period: u64,
@@ -277,6 +277,8 @@ enum Cue {
         frame: Option<u64>,
         looping: bool,
     },
+    /// What plays goes round, or ends with its round.
+    Looping(bool),
     /// A strike, or with velocity 0 a release, and when it was.
     Blow {
         lane: u8,
@@ -503,6 +505,14 @@ impl Playback {
         }
         self.cue.send(Cue::Arrange { frame, looping }).map_err(|e| e.to_string())
     }
+    /// What plays goes round from now on, or ends with its round. On a stream
+    /// that stays open this counts for the song that rests there too.
+    pub fn set_looping(&self, on: bool) -> Result<()> {
+        if self.mode == Mode::Cue {
+            return Err("A recording pass plays its song once.".into());
+        }
+        self.cue.send(Cue::Looping(on)).map_err(|e| e.to_string())
+    }
     pub fn finish(mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| "Audio thread stopped unexpectedly.".to_string())?;
@@ -561,7 +571,7 @@ impl Live {
         ends
     }
 
-    /// The song from its first step, round and round, or its end.
+    /// The song from its first step, or its end.
     pub fn song(&self, play: bool) -> bool {
         self.live && (!play || self.up()) && self.cue.send(Cue::Song(play)).is_ok()
     }
@@ -617,6 +627,13 @@ fn keep_writing(
     Ok(broke)
 }
 
+/// The output goes on after each gap. A pass never does, because its take is
+/// spoiled. What is heard once has the few gaps of [`Sink::write`]. What goes
+/// round plays for hours, and there they would add up to its end.
+fn mends(mode: Mode, looping: bool) -> bool {
+    mode == Mode::Live || mode != Mode::Cue && looping
+}
+
 /// A device that breaks this often in a row without taking a frame is gone.
 const MENDS: u8 = 8;
 
@@ -642,6 +659,8 @@ fn play(
     // A strike must not wait long in the device.
     let sink = if live { device.open_with(render.rate(), 128, 3)? } else { device.open(render.rate())? };
     let mut underruns: u8 = 0;
+    // Those in what is heard once. It has only a few of them.
+    let mut few: u8 = 0;
     let mut priming = if wait { sink.cue_threshold()? } else { 0 };
     let mut stage = match mode {
         Mode::Cue => Stage::Opening,
@@ -694,6 +713,7 @@ fn play(
                     }
                     render.set_looping(looping);
                 }
+                Cue::Looping(on) => render.set_looping(on),
                 Cue::Blow { lane, key, velocity, at } => {
                     render.blow(lane, key, velocity, at.elapsed());
                 }
@@ -754,10 +774,12 @@ fn play(
             }
             n += 1;
         }
-        if n > 0 && live {
+        if n > 0 && mends(mode, render.looping()) {
             underruns = underruns.saturating_add(sink.write_live(&block[..n])?);
         } else if n > 0 {
-            sink.write(&block[..n], (mode == Mode::Hdmi).then_some(&mut underruns))?;
+            let before = few;
+            sink.write(&block[..n], (mode == Mode::Hdmi).then_some(&mut few))?;
+            underruns = underruns.saturating_add(few - before);
         }
         let written = Instant::now();
         // What the device still holds. One that cannot say holds nothing.
@@ -792,6 +814,7 @@ fn play(
             p.mark = (!wait && stage == Stage::Playing).then(|| Mark {
                 round: render.round(),
                 looping: render.looping(),
+                again: since > render.elapsed(),
                 at: written,
                 frame: render.elapsed(),
                 waits,
@@ -919,6 +942,18 @@ mod tests {
         // It breaks before each piece: that is often, but never twice in a row.
         let each: Vec<_> = (0..12).map(|piece| (2 * piece + 1, EPIPE)).collect();
         assert_eq!(written(3, &each, true), (Ok(11), block, 11));
+    }
+
+    #[test]
+    fn what_goes_round_goes_on_after_each_gap_and_a_pass_never_does() {
+        for (mode, once, round) in [
+            (Mode::Play, false, true),
+            (Mode::Hdmi, false, true),
+            (Mode::Live, true, true),
+            (Mode::Cue, false, false),
+        ] {
+            assert_eq!((mends(mode, false), mends(mode, true)), (once, round));
+        }
     }
 
     /// A handle on a stream in this state, what the stream is sent, and its stop.
