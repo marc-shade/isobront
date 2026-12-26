@@ -3,7 +3,7 @@ use crate::{
     mikro::{MikroAt, MikroHost, Open, Runner, Said, Sounds},
     port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
-    settings::{Keeper, MikroChoice, Place, Settings},
+    settings::{Had, Keeper, MikroChoice, Place, Settings},
     surface::Surface,
     synths::{Present, Synths},
 };
@@ -21,7 +21,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Control, Engine, Keys, Link as Status, Pass, State};
+use vs_engine::{Command, Control, Engine, Keys, Link as Status, MikroMode, Pass, State};
 
 const BUSY: Duration = Duration::from_millis(2);
 pub(crate) const IDLE: Duration = Duration::from_millis(20);
@@ -49,6 +49,9 @@ pub(crate) enum Event {
     After(Open),
     /// The Mikro goes to the link that hears of this.
     Leave(Sender<Event>),
+    /// In the window that gave its Mikro away the pads did the first of these,
+    /// and by a last press there they do the second now.
+    Pads(MikroMode, MikroMode),
     /// From now on this plays the pads and the Tracker's song.
     UseSounds(Arc<dyn Sounds>),
     Mikro(u64, Said),
@@ -84,9 +87,9 @@ pub(crate) struct Shared {
     events: Sender<Event>,
     started: Instant,
     on_change: Option<Waker>,
-    /// How the window without a recorder used the Mikro, as from
-    /// [`MikroHost::chosen`], until the worker heard of it.
-    carried: Mutex<Vec<MikroChoice>>,
+    /// How the window without a recorder had the Mikro, until the worker
+    /// heard of it.
+    carried: Mutex<Option<Had>>,
 }
 
 struct Published {
@@ -194,7 +197,8 @@ impl Link {
         engine.import_editor(editor)?;
         let used = MikroChoice::of(editor.state());
         engine.mikro_chosen(used.on, used.mode);
-        *lock(&self.shared.carried) = mikro.and_then(MikroHost::chosen).unwrap_or_else(|| vec![used]);
+        let had = mikro.and_then(|host| host.give(used.mode));
+        *lock(&self.shared.carried) = Some(had.unwrap_or((used, None)));
         self.shared.publish(&engine);
         Ok(())
     }
@@ -238,7 +242,7 @@ impl Link {
         let (chosen, broken) =
             match settings.as_deref().map_or_else(|| Ok(Settings::default()), Settings::load) {
                 Ok(chosen) => (chosen, None),
-                Err(why) => (Settings::default(), Some(why)),
+                Err(why) => (Settings::default(), Some(format!("{NOT_KEPT}: {why}"))),
             };
         engine.ports().keyboard.clone_from(&chosen.keyboard);
         engine.ports().surface.clone_from(&chosen.surface);
@@ -477,6 +481,14 @@ impl Worker {
                         self.mikro_said(said);
                     }
                     Event::After(last) => self.mikro.comes_after(last),
+                    Event::Pads(before, mode) => {
+                        let mut engine = lock(&self.shared.engine);
+                        let now = MikroChoice::of(engine.state());
+                        // What was chosen here since is newer.
+                        if now.mode == before {
+                            engine.mikro_chosen(now.on, mode);
+                        }
+                    }
                     // Only one without a link gives its Mikro away.
                     Event::Leave(_) => {}
                     Event::Bytes(..) | Event::Closed(..) | Event::Mikro(..) => {}
@@ -527,14 +539,11 @@ impl Worker {
 
     fn transmit(&mut self) {
         let mut engine = lock(&self.shared.engine);
-        // The window before had the first of these in the file, or read it
-        // there. That is no choice, whatever the file says by now.
-        for (index, mikro) in std::mem::take(&mut *lock(&self.shared.carried)).into_iter().enumerate() {
+        if let Some((mikro, older)) = lock(&self.shared.carried).take() {
+            // That is no choice here, whatever the file says by now.
             self.chosen.mikro = mikro;
-            match &self.keeper {
-                Some(keeper) if index == 0 => keeper.goes_on(&self.chosen),
-                Some(keeper) => keeper.keep(&self.chosen),
-                None => {}
+            if let Some(keeper) = &self.keeper {
+                keeper.goes_on(&self.chosen, older);
             }
         }
         let messages = self.mikro.poll(&mut engine, self.shared.now());

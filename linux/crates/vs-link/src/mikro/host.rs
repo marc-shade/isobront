@@ -1,9 +1,9 @@
 //! Runs a Mikro for an engine that has no link to a recorder.
 
-use super::{MikroAt, Runner, Sounds};
+use super::{LAST, MikroAt, Runner, Said, Sounds};
 use crate::{
     Kept, Link, LinkError, NOT_KEPT, runtime_dir,
-    settings::{Choices, Keeper, MikroChoice, Place, Settings},
+    settings::{Choices, Had, Keeper, MikroChoice, Place, Settings},
     worker::{Event, IDLE, SCAN, lock},
 };
 use std::{
@@ -14,7 +14,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use vs_engine::{Engine, State};
+use vs_engine::{Engine, MikroMode, State};
 
 /// Runs the Mikro for the engine of a window without a recorder, on a thread
 /// of its own: a strike must sound also while the window is not drawn.
@@ -56,10 +56,10 @@ impl MikroHost {
         Self { events, thread: Some(thread::spawn(move || host.run(&inbox))), choices }
     }
 
-    /// How the window used the Mikro when all was in the file, and each choice
-    /// since then that this heard of. None: nothing is kept.
-    pub(crate) fn chosen(&self) -> Option<Vec<MikroChoice>> {
-        self.choices.as_ref().map(|choices| lock(choices).of_the_mikro())
+    /// A link goes on with the Mikro, whose pads do this, and keeps what is
+    /// chosen from now on. None: nothing was kept.
+    pub(crate) fn give(&self, mode: MikroMode) -> Option<Had> {
+        self.choices.as_ref().map(|choices| Keeper::give(choices, mode))
     }
 
     /// What plays its pads and the Tracker's song on this computer. As with
@@ -83,11 +83,12 @@ impl MikroHost {
 
 impl Drop for MikroHost {
     fn drop(&mut self) {
+        // One that has left ends by itself, and still hears of last presses:
+        // it is not to be told to stop.
+        let Some(thread) = self.thread.take() else { return };
         _ = self.events.send(Event::Stop);
-        if let Some(thread) = self.thread.take() {
-            // It has told of a panic itself.
-            _ = thread.join();
-        }
+        // A panic there was already printed by the panic handler.
+        _ = thread.join();
     }
 }
 
@@ -170,12 +171,43 @@ impl Host {
         loop {
             self.look_after();
             self.transmit();
-            if let Ok(event) = inbox.recv_timeout(IDLE)
-                && !self.hear(event)
-            {
+            let Ok(event) = inbox.recv_timeout(IDLE) else { continue };
+            if let Event::Leave(next) = event {
+                return self.leave(&next, inbox);
+            }
+            if !self.hear(event) {
                 return;
             }
         }
+    }
+
+    /// The link that hears of this goes on with the Mikro, which goes dark by
+    /// itself. Its thread can still tell of a last press meanwhile. So the
+    /// link hears what the pads do now, and what they did before that.
+    fn leave(mut self, next: &Sender<Event>, inbox: &Receiver<Event>) {
+        let began = Instant::now();
+        if let Some(last) = self.mikro.leave() {
+            // A link that is gone needs it no more.
+            _ = next.send(Event::After(last));
+        }
+        let mut before = self.keeper.as_ref().and_then(|keeper| lock(&keeper.choices).given);
+        loop {
+            let mode = lock(&self.engine).state().mikro.mode;
+            if let Some(before) = before.replace(mode) {
+                _ = next.send(Event::Pads(before, mode));
+            }
+            let Ok(event) = inbox.recv_timeout(LAST.saturating_sub(began.elapsed())) else { break };
+            if let Event::Mikro(_, Said::Opened) = event {
+                // It was given away while it was opened. A press can come
+                // right behind this, and the engine hears none before it.
+                let (mut engine, now) = take(&self.engine, self.since);
+                engine.mikro_open(true, now);
+            } else {
+                self.hear(event);
+            }
+        }
+        let (mut engine, now) = take(&self.engine, self.since);
+        engine.mikro_open(false, now);
     }
 
     /// Looks whether it is plugged in, when it is time for that. The engine
@@ -206,14 +238,6 @@ impl Host {
             Event::Settings(trouble) => {
                 self.unsaved = trouble;
                 engine.ports().troubles = self.troubles();
-            }
-            Event::Leave(next) => {
-                engine.mikro_open(false, now);
-                if let Some(last) = self.mikro.leave() {
-                    // A link that is gone needs it no more.
-                    _ = next.send(Event::After(last));
-                }
-                return false;
             }
             Event::Stop => {
                 engine.mikro_open(false, now);
@@ -254,9 +278,9 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Desk, Options, Target, Wire, mikro::Said, mikro_picture, worker::STALE};
+    use crate::{Desk, Options, SendError, Target, Wire, mikro::LOOK, mikro_picture, worker::STALE};
     use std::{fs, io, path::Path, sync::mpsc::RecvTimeoutError};
-    use vs_engine::{Command, Control, Local, MikroMode, Note, SongCommand, Turns, velocity};
+    use vs_engine::{Command, Control, Local, Note, Refusal, SongCommand, Turns, velocity};
     use vs_proto::Strip;
 
     /// Bits in its first report, as the real one sent them on 2026-12-24.
@@ -265,6 +289,7 @@ mod tests {
     const PLAY: u32 = 1 << 3;
     const RESTART: u32 = 1 << 7;
     const F2: u32 = 1 << 22;
+    const SOLO: u32 = 1 << 25;
     const PAD_MODE: u32 = 1 << 29;
     /// Its own number of pad 3. It counts its rows from the top.
     const THIRD: u16 = 14;
@@ -814,8 +839,9 @@ mod tests {
     /// and the link goes on with what that window showed all the same.
     #[test]
     fn a_connection_writes_nothing_that_nobody_chose() {
-        use MikroMode::{Mute, Pads, Select};
-        const THEIRS: &str = r#"{"mikro": {"on": false, "mode": "solo"}}"#;
+        use MikroMode::{Mute, Pads, Select, Solo};
+        const OFF: &str = r#"{"mikro": {"on": false, "mode": "solo"}}"#;
+        const ON: &str = r#"{"mikro": {"on": true, "mode": "solo"}}"#;
         let _alone = crate::alone();
         let dir = std::env::temp_dir().join(format!("vs-host-untouched-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -823,47 +849,252 @@ mod tests {
         let text = || fs::read_to_string(&file).unwrap();
         // One thread writes one choice after the other. So what the link wrote
         // before this one is in the file from before.
-        let is_theirs = |link: &Link| {
+        let is_theirs = |link: &Link, theirs: &str| {
             link.send(Command::Keyboard { port: Some("Other Keys".into()) }).unwrap();
             until("other choice", || text().contains("Other Keys"));
-            assert_eq!(fs::read_to_string(file.with_extension("bak")).unwrap(), THEIRS);
+            assert_eq!(fs::read_to_string(file.with_extension("bak")).unwrap(), theirs);
             let mikro = Settings::load(&file).unwrap().mikro;
-            assert_eq!(mikro, MikroChoice { on: false, mode: MikroMode::Solo });
+            assert_eq!(mikro, MikroChoice { on: theirs == ON, mode: Solo });
         };
         let mute = r#"{"mikro": {"on": true, "mode": "mute"}}"#;
-        for (read, chosen, shows) in
-            [(mute, None, Mute), (mute, Some(Pads), Pads), ("{ not json", None, Select)]
-        {
+        let left_alone = r#"{"mikro": {"on": false, "mode": "mute"}}"#;
+        // What the window read, what is chosen there, and how it uses the
+        // Mikro then. What the file says by then.
+        for (read, chosen, (on, shows), theirs) in [
+            (mute, None, (true, Mute), OFF),
+            (mute, Some(Pads), (true, Pads), OFF),
+            ("{ not json", None, (true, Select), OFF),
+            (left_alone, None, (false, Mute), ON),
+        ] {
             fs::write(&file, read).unwrap();
             let engine = offline();
             let host = keeps(&engine, &dir, Hands::default().at(Duration::ZERO));
             comes(&engine, "Mikro", |s| {
-                s.mikro.open && s.mikro.mode == if read == mute { Mute } else { Select }
+                s.mikro.open == on && s.mikro.mode == if read.contains("mute") { Mute } else { Select }
             });
             if let Some(mode) = chosen {
                 lock(&engine.0).mikro_chosen(true, mode);
                 until("choice in the file", || text().contains("pads") && waiting(&host) == 0);
             }
             // Another window chose something else, or the user wrote it.
-            fs::write(&file, THEIRS).unwrap();
+            fs::write(&file, theirs).unwrap();
             let link = link(&dir);
             link.import_editor(&mut lock(&engine.0), Some(&host)).unwrap();
-            let goes_on = |s: &State| s.mikro.on && s.mikro.mode == shows;
+            let goes_on = |s: &State| s.mikro.on == on && s.mikro.mode == shows;
             assert!(goes_on(&link.state()));
             host.leave(&link);
             link.use_mikro(Hands::default().at(Duration::ZERO));
-            until("Mikro", || link.state().mikro.open);
+            until("Mikro", || link.state().mikro.open == on);
             assert!(goes_on(&link.state()));
 
-            is_theirs(&link);
+            is_theirs(&link, theirs);
         }
 
-        // Nor does it when nothing was kept there.
-        fs::write(&file, THEIRS).unwrap();
+        // A file that nobody can read stays as it is until somebody chooses.
+        {
+            fs::write(&file, "{ not json").unwrap();
+            let engine = offline();
+            let host = keeps(&engine, &dir, Hands::default().at(Duration::ZERO));
+            let link = link(&dir);
+            link.import_editor(&mut lock(&engine.0), Some(&host)).unwrap();
+            host.leave(&link);
+            link.use_mikro(Hands::default().at(Duration::ZERO));
+            until("Mikro", || link.state().mikro.open);
+            // It ends when all is written.
+            drop(link);
+            assert_eq!(text(), "{ not json");
+        }
+
+        // Nor does it write when nothing was kept there.
+        fs::write(&file, OFF).unwrap();
         let link = link(&dir);
         link.import_editor(&mut lock(&offline().0), None).unwrap();
         assert!(link.state().mikro.on && link.state().mikro.mode == Select);
-        is_theirs(&link);
+        is_theirs(&link, OFF);
+
+        // What is chosen from then on is kept, also when it leads back to
+        // what that window had.
+        let hands = Hands::default();
+        link.use_mikro(hands.at(Duration::ZERO));
+        until("light", || hands.is_lit());
+        for on in [false, true] {
+            link.control(Control::Mikro { on }).unwrap();
+            until("switch", || hands.is_lit() == on);
+        }
+        until("choice in the file", || Settings::load(&file).unwrap().mikro.on);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Another window has the settings while the user connects, so what was
+    /// chosen before still waits for them. It is not written over a newer
+    /// choice, made right before the connection or right after it.
+    #[test]
+    fn what_waited_is_not_written_over_a_newer_choice() {
+        use MikroMode::{Pads, Solo};
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-newer-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("settings.json");
+        for before in [true, false] {
+            let (link, engine) = (link(&dir), offline());
+            // The two of them have locks in two folders here. So the host is
+            // the last one that can write, and not by chance.
+            let other = crate::worker::claim(&dir.join("host"), crate::SETTINGS_LOCK).unwrap();
+            let kept = Kept { settings: file.clone(), runtime_dir: Some(dir.join("host")) };
+            let none = MikroAt::Model(Box::new(|| None));
+            let host = MikroHost::start(engine.0.clone(), none, None, engine.1, Some(kept), Box::new(|| {}));
+            lock(&engine.0).mikro_chosen(false, Pads);
+            until("choice", || waiting(&host) == 1);
+
+            let mut window = lock(&engine.0);
+            if before {
+                // The host does not hear of this one any more.
+                window.mikro_chosen(true, Solo);
+            }
+            link.import_editor(&mut window, Some(&host)).unwrap();
+            drop(window);
+            let choices = Arc::downgrade(host.choices.as_ref().unwrap());
+            host.leave(&link);
+            if !before {
+                link.control(Control::Mikro { on: true }).unwrap();
+            }
+            let newest = MikroChoice { on: true, mode: if before { Solo } else { Pads } };
+            let kept = || Settings::load(&file).unwrap().mikro;
+            until("newest choice in the file", || kept() == newest);
+            // The host has its turn, and then nobody there writes any more.
+            drop(other);
+            until("end of the host", || choices.strong_count() == 0);
+            assert_eq!(kept(), newest);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A song that still plays is not given away, and then the window goes on
+    /// without a recorder. It also goes on hearing its Mikro and keeping what
+    /// is chosen there.
+    #[test]
+    fn a_connection_that_is_refused_takes_no_choices() {
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-refused-{}", std::process::id()));
+        let (link, engine, hands) = (link(&dir), offline(), Hands::default());
+        let host = keeps(&engine, &dir, hands.at(Duration::ZERO));
+        comes(&engine, "Mikro", |s| s.mikro.open);
+        let song = |command| lock(&engine.0).command(Command::Song(command), engine.1.elapsed()).unwrap();
+        song(SongCommand::Play);
+        let refused = link.import_editor(&mut lock(&engine.0), Some(&host));
+        assert!(matches!(refused, Err(SendError::Refused(Refusal::NotStopped))), "{refused:?}");
+        hands.hold(SOLO);
+        comes(&engine, "press", |s| s.mikro.mode == MikroMode::Solo);
+        song(SongCommand::Stop);
+        switch(&engine, false);
+        let kept = || Settings::load(&dir.join("settings.json")).unwrap().mikro;
+        let both = MikroChoice { on: false, mode: MikroMode::Solo };
+        until("choice in the file", || kept() == both && waiting(&host) == 0);
+        drop((host, link));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The window can hear of a last press at its Mikro after the link took
+    /// over: before the window left it, while it goes dark, and also when it
+    /// was given away while it was opened. The link hears of it then, and
+    /// keeps it, beside what was chosen there meanwhile.
+    #[test]
+    fn a_last_press_counts_after_the_connection() {
+        use vs_engine::{Button, Touch};
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-press-{}", std::process::id()));
+        for (opens, goes_dark) in [(false, false), (false, true), (true, true)] {
+            fs::create_dir(&dir).unwrap();
+            let (link, engine) = (link(&dir), offline());
+            let (events, inbox) = mpsc::channel();
+            let mut mikro = Runner::default();
+            mikro.use_it(Hands::default().at(Duration::ZERO));
+            let mut host = Host::new(engine.0.clone(), mikro, events.clone(), engine.1, Box::new(|| {}));
+            let file = dir.join("settings.json");
+            host.keep(Kept { settings: file.clone(), runtime_dir: Some(dir.join("runtime")) });
+            let choices = host.keeper.as_ref().map(|keeper| keeper.choices.clone());
+            // The host runs here. The window knows a thread of it all the same.
+            let window = MikroHost { events: events.clone(), thread: Some(thread::spawn(|| {})), choices };
+            host.look_after();
+            let mut opened = Some(inbox.recv_timeout(Duration::from_secs(5)).unwrap());
+            assert!(matches!(opened, Some(Event::Mikro(1, Said::Opened))));
+            if !opens {
+                assert!(host.hear(opened.take().unwrap()));
+            }
+
+            link.import_editor(&mut lock(&engine.0), Some(&window)).unwrap();
+            link.control(Control::Mikro { on: false }).unwrap();
+            let press = |button| Event::Mikro(1, Said::Touched(Touch::Press(button), Instant::now()));
+            if !goes_dark {
+                assert!(host.hear(press(Button::PadMode)));
+                host.transmit();
+            }
+            assert_eq!(waiting(&window), 0, "the link writes it");
+            window.leave(&link);
+            if let Some(opened) = opened {
+                events.send(opened).unwrap();
+            }
+            let mode = if goes_dark {
+                for button in [Button::PadMode, Button::Solo] {
+                    events.send(press(button)).unwrap();
+                }
+                MikroMode::Solo
+            } else {
+                MikroMode::Pads
+            };
+            let began = Instant::now();
+            host.run(&inbox);
+            assert!(began.elapsed() >= LAST, "it can take so long until it is dark");
+            assert!(!lock(&engine.0).state().mikro.open);
+            let both = MikroChoice { on: false, mode };
+            until("press", || MikroChoice::of(&link.state()) == both);
+            until("press in the file", || Settings::load(&file).unwrap().mikro == both);
+            drop(link);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Its thread reads a press only when a part of the picture is written,
+    /// and the window has left the Mikro by then. This one takes a part more
+    /// slowly than a real one, and not so slowly that reports count as lost.
+    #[test]
+    fn a_press_while_it_draws_counts_after_the_connection() {
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-draws-{}", std::process::id()));
+        let (link, engine, hands) = (link(&dir), offline(), Hands::default());
+        let host = keeps(&engine, &dir, hands.at(Duration::from_millis(20)));
+        until("first part of its picture", || !lock(&hands.shown).dots.is_empty());
+        // Then it looks for a moment, and writes the next part.
+        thread::sleep(LOOK + LOOK);
+        hands.hold(PAD_MODE);
+        link.import_editor(&mut lock(&engine.0), Some(&host)).unwrap();
+        host.leave(&link);
+        until("press", || link.state().mikro.mode == MikroMode::Pads);
+        // It ends when all is written.
+        drop(link);
+        let kept = Settings::load(&dir.join("settings.json")).unwrap().mikro;
+        assert_eq!(kept, MikroChoice { on: true, mode: MikroMode::Pads });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What the pads do by a press at the link's own Mikro is newer than a
+    /// last press before the connection, whenever the link hears of that.
+    #[test]
+    fn a_last_press_changes_nothing_that_was_chosen_since() {
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-since-{}", std::process::id()));
+        let (link, hands) = (link(&dir), Hands::default());
+        link.use_mikro(hands.at(Duration::ZERO));
+        until("Mikro", || link.state().mikro.open);
+        hands.tap(SOLO);
+        until("SOLO", || link.state().mikro.mode == MikroMode::Solo);
+        link.events().send(Event::Pads(MikroMode::Select, MikroMode::Pads)).unwrap();
+        // The link asks the output after it did all that came before.
+        let (asks, asked) = mpsc::channel();
+        link.use_sounds(Arc::new(Asked(asks)));
+        asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(link.state().mikro.mode, MikroMode::Solo);
+        drop(link);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -956,14 +1187,11 @@ mod tests {
         let began = Instant::now();
         host.leave(&link);
         assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
+        // It ends, and what looks for a Mikro with it.
+        let another = looked.recv_timeout(Duration::from_secs(5));
+        assert_eq!(another, Err(RecvTimeoutError::Disconnected));
         drop(link);
         fs::remove_dir_all(dir).unwrap();
-
-        let engine = offline();
-        let (events, _inbox) = mpsc::channel();
-        let (next, _link) = mpsc::channel();
-        let mut host = Host::new(engine.0, Runner::default(), events, engine.1, Box::new(|| {}));
-        assert!(!host.hear(Event::Leave(next)));
     }
 
     /// It is let go when it is switched off, and not at the next look.
