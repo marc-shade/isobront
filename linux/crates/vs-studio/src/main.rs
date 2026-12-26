@@ -267,7 +267,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        sync::atomic::{AtomicBool, Ordering},
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use vs_engine::{Control, MikroMode, Refusal};
     use vs_link::JoyFile;
@@ -317,30 +317,59 @@ mod tests {
             let settings = dir.join("settings.json");
             fs::write(&settings, format!(r#"{{"mikro": {{"on": {on}}}}}"#)).unwrap();
             let mut app = offline(&dir);
-            let light = Arc::<AtomicBool>::default();
-            let shines = light.clone();
+            let lights = Lights::default();
+            let theirs = lights.clone();
             let kept = Kept { settings, runtime_dir: Some(dir.join("runtime")) };
             app.use_mikro(
                 Box::new(move || {
-                    let shines = shines.clone();
-                    MikroAt::Model(Box::new(move || Some(Box::new(Slow(shines.clone())) as _)))
+                    let theirs = theirs.clone();
+                    MikroAt::Model(Box::new(move || Some(theirs.next())))
                 }),
                 Some(kept),
             );
             assert_eq!(app.desk.state().mikro.on, on);
             if on {
-                until("light", || light.load(Ordering::SeqCst));
+                until("light", || lights.shine());
             } else {
                 thread::sleep(Duration::from_millis(100));
-                assert!(!light.load(Ordering::SeqCst), "it is left alone");
+                assert_eq!(lights.went(), [], "it is left alone");
             }
         }
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// When the light of a Mikro went on or off, with the number of the Mikro:
+    /// each one that is opened has its own. One of them can be dark for less
+    /// than a millisecond before the next one is lit, so nobody can wait for
+    /// that. It is read here afterwards.
+    #[derive(Clone, Default)]
+    struct Lights {
+        opened: Arc<AtomicUsize>,
+        went: Arc<Mutex<Vec<(usize, bool)>>>,
+    }
+
+    impl Lights {
+        fn next(&self) -> Box<dyn vs_link::Wire> {
+            let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::new(Slow { number, lights: self.clone() })
+        }
+
+        fn went(&self) -> Vec<(usize, bool)> {
+            self.went.lock().unwrap().clone()
+        }
+
+        /// The last one that changed is lit.
+        fn shine(&self) -> bool {
+            self.went().last().is_some_and(|(_, on)| *on)
+        }
+    }
+
     /// A Mikro that nobody touches. Each report that is written to it takes
-    /// it 40 ms, and it says whether its light is on.
-    struct Slow(Arc<AtomicBool>);
+    /// it 40 ms.
+    struct Slow {
+        number: usize,
+        lights: Lights,
+    }
 
     impl vs_link::Wire for Slow {
         fn read(&mut self, _report: &mut [u8], limit: Duration) -> std::io::Result<usize> {
@@ -352,7 +381,7 @@ mod tests {
             Ok(())
         }
         fn light(&mut self, on: bool) -> std::io::Result<()> {
-            self.0.store(on, Ordering::SeqCst);
+            self.lights.went.lock().unwrap().push((self.number, on));
             Ok(())
         }
     }
@@ -378,17 +407,16 @@ mod tests {
         let settings = dir.join("settings.json");
         fs::create_dir(&dir).unwrap();
         fs::write(&settings, "{ not json").unwrap();
-        let (light, runtime) = (Arc::<AtomicBool>::default(), dir.join("runtime"));
-        let (shines, place) = (light.clone(), runtime.clone());
+        let (lights, runtime) = (Lights::default(), dir.join("runtime"));
+        let (theirs, place) = (lights.clone(), runtime.clone());
         app.use_mikro(
             Box::new(move || {
-                let shines = shines.clone();
-                let model = move || Some(Box::new(Slow(shines.clone())) as Box<dyn vs_link::Wire>);
-                MikroAt::OneUser(place.clone(), Box::new(model))
+                let theirs = theirs.clone();
+                MikroAt::OneUser(place.clone(), Box::new(move || Some(theirs.next())))
             }),
             Some(Kept { settings: settings.clone(), runtime_dir: Some(runtime.clone()) }),
         );
-        let has_it = |app: &App| app.desk.state().mikro.open && light.load(Ordering::SeqCst);
+        let has_it = |app: &App| app.desk.state().mikro.open && lights.shine();
         until("Mikro without a recorder", || has_it(&app));
 
         // A connection that could not be made changes nothing.
@@ -438,17 +466,18 @@ mod tests {
         let took = connect(&mut app, Ok(Connection::Owner(Link::start(options).unwrap())));
         assert!(took < Duration::from_millis(150), "{took:?}");
         assert!(matches!(app.desk, Connection::Owner(_)) && !app.desk.state().mikro.open);
-        until("end of its light", || !light.load(Ordering::SeqCst));
         until("Mikro with a recorder", || {
             assert_eq!(app.desk.state().mikro_trouble(), None);
             has_it(&app)
         });
+        // The window's was dark before the one of the connection was lit.
+        assert_eq!(lights.went(), [(1, true), (1, false), (2, true)]);
         assert_eq!(other(), 0, "times that the other one could have had it");
         assert_eq!(app.desk.state().mikro.mode, MikroMode::Pads);
         let kept = || fs::read_to_string(&settings).unwrap().contains(r#""mode": "pads""#);
         until("choice in the file", kept);
         drop(app);
-        assert!(!light.load(Ordering::SeqCst), "the window that ends leaves it dark");
+        assert_eq!(lights.went()[3..], [(2, false)], "the window that ends leaves it dark");
         fs::remove_dir_all(dir).unwrap();
     }
 }

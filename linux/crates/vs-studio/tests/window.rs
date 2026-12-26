@@ -4158,6 +4158,60 @@ fn the_window_with_the_recorder_says_that_a_choice_is_not_kept() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The settings cannot be read, so no choice is kept without a recorder. The
+/// page goes on saying why after the connection, also when nobody chose
+/// anything yet. The next choice there is kept, in a new file.
+#[test]
+fn the_window_with_the_recorder_goes_on_saying_why_a_choice_is_not_kept() {
+    let dir = folder("damaged");
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    fs::write(&settings, "{ not json").unwrap();
+    let why = format!("The choice is not kept: The settings in {} cannot be read:", settings.display());
+    let began = Instant::now();
+    let waits = |what: &str| {
+        assert!(began.elapsed() < Duration::from_secs(8), "no {what}");
+        sleep(Duration::from_millis(2));
+    };
+    let mikro = || MikroAt::Model(Box::new(|| Some(Box::new(Fingers::default()) as _)));
+    let runtime_dir = Some(dir.join("runtime"));
+    let mut desk = Offline::new(&egui::Context::default());
+    desk.use_mikro(
+        mikro(),
+        None,
+        Some(Kept { settings: settings.clone(), runtime_dir: runtime_dir.clone() }),
+    );
+    while !desk.state().ports.troubles.iter().any(|trouble| trouble.starts_with(&why)) {
+        waits("complaint of the offline window");
+    }
+
+    let link = vs_link::Link::start(vs_link::Options {
+        target: vs_link::Target::Pipes { rx: dir.join("no-recorder"), tx: dir.join("no-recorder") },
+        runtime_dir,
+        settings: Some(settings.clone()),
+        on_change: None,
+    })
+    .unwrap();
+    desk.give(&link).unwrap();
+    desk.leave(&link);
+    link.use_mikro(mikro());
+    while !link.state().mikro.open {
+        waits("Mikro");
+    }
+    let mut w = window_at("damaged", link, vec2(1600.0, 900.0), 1.0);
+    press(&mut w, &[Key::Num7]);
+    assert!(w.query_by_label_contains(&why).is_some());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{ not json");
+    w.get_by_label("Use the Mikro").click();
+    while w.query_by_label_contains("The choice is not kept").is_some() {
+        waits("end of the complaint");
+        w.run();
+    }
+    assert!(fs::read_to_string(&settings).unwrap().contains(r#""on": false"#));
+    drop(w);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Without a recorder and without a Mikro the window moves the song on, and
 /// is drawn when something happens.
 #[test]

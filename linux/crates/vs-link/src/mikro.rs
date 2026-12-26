@@ -3304,6 +3304,41 @@ mod tests {
         assert_eq!(mikro.trouble.as_deref(), Some("The Maschine Mikro stopped working: it is broken."));
     }
 
+    /// Whoever hears that it is open looks then whether its first report could
+    /// be read. So its thread notes that before it says anything.
+    #[test]
+    fn what_became_of_the_first_report_is_known_before_it_is_told_as_open() {
+        type First = fn() -> io::Result<usize>;
+        let broken: First = || Err(io::Error::other("it is broken"));
+        let nothing: First = || Ok(0);
+        for (first, then, wanted_then) in [(broken, broken, true), (nothing, broken, false)] {
+            let mut reads = 0;
+            let mut wire = Reads(move || {
+                reads += 1;
+                if reads == 1 { first() } else { then() }
+            });
+            let wanted = Mutex::new(Wanted {
+                lamps: Lamps::default(),
+                number: 0,
+                page: None,
+                about: None,
+                pads: None,
+                ends: None,
+                alive: Instant::now(),
+                unsure: true,
+                broken: false,
+            });
+            let mut knew = Vec::new();
+            let over = run(&mut wire, &wanted, None, |said| {
+                if let Said::Opened = said {
+                    knew.push(wanted.lock().unwrap().broken);
+                }
+            });
+            assert_eq!(over.unwrap_err().to_string(), "it is broken");
+            assert_eq!(knew, [wanted_then]);
+        }
+    }
+
     /// Its thread can end by a mistake of this program. That is told, and
     /// others can have the Mikro.
     #[test]
@@ -3374,7 +3409,10 @@ mod tests {
                 }
             }
             ended(&mikro);
-            mikro.look_after(true, &events)
+            let why = mikro.look_after(true, &events);
+            // However it ended, it is looked for again.
+            let (3, Said::Opened) = next(&inbox) else { panic!() };
+            why
         };
         let mistake = told(true, true, || panic!("a mistake"));
         assert_eq!(mistake.as_deref(), Some("The Maschine Mikro stopped working: VS Studio made a mistake."));
