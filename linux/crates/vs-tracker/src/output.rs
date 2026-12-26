@@ -9,14 +9,19 @@ use alsa::{
 };
 use midir::{Ignore, MidiInput};
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+/// What a panic below an output is told as. The display of the Maschine Mikro
+/// has two lines of 21 letters for it.
+pub const MISTAKE: &str = "A fault in VS Studio stopped the output.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -78,6 +83,12 @@ struct Sink {
     format: Format,
     frames: usize,
     rate: u32,
+}
+
+/// Also after a panic elsewhere. The worst that one leaves is an old value
+/// beside a new one.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn audio<T>(result: alsa::Result<T>) -> Result<T> {
@@ -364,7 +375,7 @@ impl Playback {
         if self.mode == Mode::Cue {
             return Err("A recording pass keeps its song.".into());
         }
-        if render.round() != *self.round.lock().unwrap() {
+        if render.round() != *lock(&self.round) {
             return Err("The song has another tempo or length now.".into());
         }
         self.cue.send(Cue::Change(Box::new(render))).map_err(|e| e.to_string())
@@ -378,7 +389,7 @@ impl Playback {
         if render.rate() != self.progress().rate {
             return Err("The output is open at another rate.".into());
         }
-        let mut round = self.round.lock().unwrap();
+        let mut round = lock(&self.round);
         let other = render.round();
         self.cue.send(Cue::Load(Box::new(render), play)).map_err(|e| e.to_string())?;
         *round = other;
@@ -422,8 +433,9 @@ impl Playback {
         let worker = thread::Builder::new()
             .name("tracker-output".into())
             .spawn(move || {
-                let outcome = device().and_then(|pcm| play(pcm, render, bus, mode, receive, &quit, &report));
-                let mut last = report.lock().unwrap();
+                let pass = || device().and_then(|pcm| play(pcm, render, bus, mode, receive, &quit, &report));
+                let outcome = catch_unwind(AssertUnwindSafe(pass)).unwrap_or_else(|_| Err(MISTAKE.into()));
+                let mut last = lock(&report);
                 last.error = outcome.err();
                 last.mark = None;
                 last.delay = None;
@@ -434,12 +446,12 @@ impl Playback {
         Ok(Self { mode, stop, cue, cued, progress, round, loaded, worker: Some(worker) })
     }
     pub fn progress(&self) -> Progress {
-        self.progress.lock().unwrap().clone()
+        lock(&self.progress).clone()
     }
     /// The song plays on a stream that stays open, or it was loaded to play
     /// and has not begun yet.
     pub fn plays(&self) -> bool {
-        let progress = self.progress.lock().unwrap();
+        let progress = lock(&self.progress);
         match progress.stage {
             Stage::Playing => true,
             Stage::Opening | Stage::Holding => progress.begun != self.loaded.load(Ordering::Acquire),
@@ -522,7 +534,7 @@ impl Live {
 
     /// The stream writes, and nobody asked it to stop.
     fn up(&self) -> bool {
-        let progress = self.progress.lock().unwrap();
+        let progress = lock(&self.progress);
         matches!(progress.stage, Stage::Playing | Stage::Holding)
             && !progress.stalled()
             && !self.stop.load(Ordering::Acquire)
@@ -549,18 +561,18 @@ impl Live {
 
     /// The tick of the song that was heard at this time.
     pub fn heard(&self, at: Instant) -> Option<u32> {
-        self.progress.lock().unwrap().mark?.heard(at)
+        lock(&self.progress).mark?.heard(at)
     }
 
     /// The first tick and the end of what plays.
     pub fn span(&self) -> Option<(u32, u32)> {
-        let mark = self.progress.lock().unwrap().mark?;
+        let mark = lock(&self.progress).mark?;
         Some((mark.round.begin, mark.round.end))
     }
 
     /// How long a frame waits in the device.
     pub fn delay(&self) -> Option<Duration> {
-        self.progress.lock().unwrap().delay
+        lock(&self.progress).delay
     }
 }
 
@@ -633,7 +645,7 @@ fn play(
     let mut clock = None;
     {
         let (period, buffer) = sink.sizes()?;
-        let mut p = progress.lock().unwrap();
+        let mut p = lock(progress);
         p.format = sink.format.to_string();
         (p.period, p.buffer) = (period, buffer);
     }
@@ -758,7 +770,7 @@ fn play(
             return audio(sink.pcm.drain());
         }
         {
-            let mut p = progress.lock().unwrap();
+            let mut p = lock(progress);
             p.written = Some(written);
             p.stage = stage;
             p.bus = bus;
@@ -850,6 +862,8 @@ pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::panic::resume_unwind;
+    use vs_engine::Song;
 
     const EPIPE: i32 = 32;
     const EIO: i32 = 5;
@@ -993,6 +1007,64 @@ mod tests {
         let (outcome, taken, mended) = written(5, &always, true);
         assert!(outcome.unwrap_err().starts_with("The output stopped."));
         assert_eq!((taken.len(), mended), (0, 8));
+    }
+
+    fn until(what: &str, check: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !check() {
+            assert!(Instant::now() < end, "no {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn song() -> Render {
+        Render::live(&Song::default(), Kit::default(), 44100, None).unwrap()
+    }
+
+    /// Here without a report of it.
+    #[test]
+    fn a_panic_on_the_audio_thread_ends_the_output_and_says_so() {
+        let panics = || resume_unwind(Box::new("elsewhere"));
+        let player = Playback::launch(panics, song(), Bus::Mix, Mode::Live).unwrap();
+        until("end", || player.progress().stage == Stage::Failed);
+        assert_eq!(player.progress().error.as_deref(), Some(MISTAKE));
+        assert!(!player.plays() && !player.handle().unwrap().open());
+        assert_eq!(player.finish(), Err(MISTAKE.into()));
+    }
+
+    /// A panic elsewhere left the locks of an output behind. It opens, plays
+    /// and ends all the same.
+    #[test]
+    fn a_lock_that_a_panic_left_behind_is_still_good() {
+        fn poison<T>(mutex: &Mutex<T>) {
+            let panics = || {
+                let _held = mutex.lock();
+                resume_unwind(Box::new("elsewhere"))
+            };
+            let Err(_) = catch_unwind(AssertUnwindSafe(panics));
+            assert!(mutex.is_poisoned());
+        }
+        let (go, ready) = mpsc::channel();
+        let device = move || {
+            ready.recv().unwrap();
+            Ok(Device { name: "null".into(), digital: false })
+        };
+        let player = Playback::launch(device, song(), Bus::Mix, Mode::Live).unwrap();
+        poison(&player.progress);
+        poison(&player.round);
+        go.send(()).unwrap();
+        let live = player.handle().unwrap();
+        until("output", || live.open());
+        assert!(live.play(0, 60, 90) && live.song(true));
+        until("song", || player.plays() && live.span().is_some());
+        until("place in the song", || live.heard(Instant::now()).is_some());
+        assert!(live.delay().is_some());
+        player.take_over(song()).unwrap();
+        player.load(song(), false).unwrap();
+        until("rest", || !player.plays());
+        player.stop();
+        until("end", || player.progress().stage == Stage::Finished);
+        assert_eq!(player.finish(), Ok(()));
     }
 
     #[test]

@@ -20,12 +20,16 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Button, Command, Engine, Link as Status, Local, Pass, Playback, PrintPlan, PrintTarget, Record, Refusal,
-    Song, SongCommand, State, Touch, Value,
+    Button, Command, Control, Engine, Link as Status, Local, Pass, Playback, PrintPlan, PrintTarget, Record,
+    Refusal, Song, SongCommand, State, Touch, Value,
 };
-use vs_link::{Desk, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
+use vs_link::{Desk, JoyFile, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
-use vs_studio::{console::Console, theme};
+use vs_studio::{
+    console::Console,
+    gamepad::{Axes, Pad},
+    theme,
+};
 use vs_tracker::{Bus, Cell, JUNGLE, Kit, Pattern, Render, Step, TRIP_HOP, edit};
 
 struct Model(Child);
@@ -151,6 +155,7 @@ fn tracker_to_recorder() {
             .env("ALSA_CONFIG_PATH", dir.join("alsa.conf"))
             .env("VS_TEST_TRACKER_CHILD", &dir)
             .env("VS_STUDIO_DATA_DIR", dir.join("private"))
+            .env("VS_STUDIO_CONFIG_DIR", dir.join("private"))
             .status()
             .unwrap();
         assert!(status.success(), "Tracker window failed. Evidence {}", dir.display());
@@ -201,8 +206,7 @@ fn exercise(dir: &Path, digital: bool) {
     );
     wait(&link, "initial read", |s| s.link == Status::Online && s.at_rest() && s.routes().is_some());
     let desk = link.clone();
-    let mut console =
-        Console::with_files(RouteFiles::at(dir.join("routes"))).with_songs(SongFiles::at(dir.join("songs")));
+    let mut console = own(Console::default(), dir);
     console.show_tracker();
     let mut w = Harness::builder()
         .with_size(vec2(1600.0, 900.0))
@@ -508,6 +512,7 @@ fn alone(name: &str, config: fn(&Path) -> String, run: fn(&Path)) {
         .env("ALSA_CONFIG_PATH", dir.join("alsa.conf"))
         .env("VS_TEST_PADS_CHILD", &dir)
         .env("VS_STUDIO_DATA_DIR", dir.join("private"))
+        .env("VS_STUDIO_CONFIG_DIR", dir.join("private"))
         .env("XDG_RUNTIME_DIR", &dir)
         .status()
         .unwrap();
@@ -575,6 +580,12 @@ impl Bench {
         let table = &mut *self.0.lock().unwrap();
         table.engine.mikro_open(there, table.began.elapsed());
     }
+    /// "Use it" on page 7. The link lets it go, or takes it again.
+    fn use_mikro(&self, on: bool) {
+        let table = &mut *self.0.lock().unwrap();
+        table.engine.control(Control::Mikro { on }, table.began.elapsed()).unwrap();
+        table.engine.mikro_open(on, table.began.elapsed());
+    }
     fn record(&self, record: Record) {
         self.0.lock().unwrap().record = record;
     }
@@ -614,13 +625,13 @@ impl Room {
     }
     /// The window with the MIDI connection, on page 8.
     fn connected(dir: &Path) -> Self {
-        let mut room = Self::new(Bench::new(true), console(dir));
+        let mut room = Self::new(Bench::new(true), own(Console::default(), dir));
         press(&mut room.w, Key::Num8);
         room
     }
     /// The window without the recorder.
-    fn offline() -> Self {
-        let mut room = Self::new(Bench::new(false), Console::offline_tracker());
+    fn offline(dir: &Path) -> Self {
+        let mut room = Self::new(Bench::new(false), own(Console::offline_tracker(), dir));
         room.w.run_steps(4);
         room
     }
@@ -696,8 +707,13 @@ impl Room {
     }
 }
 
-fn console(dir: &Path) -> Console {
-    Console::with_files(RouteFiles::at(dir.join("routes"))).with_songs(SongFiles::at(dir.join("songs")))
+/// This window with files of its own, and with a gamepad that is not there.
+/// Before that it looks for files only where the process of the test is told.
+fn own(window: Console, dir: &Path) -> Console {
+    window
+        .with_routes(RouteFiles::at(dir.join("routes")))
+        .with_songs(SongFiles::at(dir.join("songs")))
+        .with_gamepad(Pad::at(dir.join("gamepad"), Axes::default()), JoyFile::at(dir.join("joymap.cfg")))
 }
 
 const OPEN: Local = Local { open: true, heard: None, span: None, why: None };
@@ -740,7 +756,7 @@ fn pad_mode_opens_the_output_and_leaving_it_closes_it() {
     alone("pad_mode_opens_the_output_and_leaving_it_closes_it", two_files, |dir| {
         let (analog, digital) = (dir.join("analog.raw"), dir.join("digital.raw"));
         // A window that never showed page 8. The only S/PDIF output is chosen.
-        let mut room = Room::new(Bench::new(true), console(dir));
+        let mut room = Room::new(Bench::new(true), own(Console::default(), dir));
         room.draw(60);
         assert!(!digital.exists());
         assert_eq!((room.local(), room.strike()), (Local::default(), false));
@@ -805,6 +821,52 @@ fn pad_mode_opens_the_output_and_leaving_it_closes_it() {
         room.until("the end without a Mikro", |room| !room.local().open);
         room.draw(60);
         assert!(!room.grows(&analog));
+    });
+}
+
+/// A connection that begins takes the Mikro over, and that needs a moment.
+/// The clock of the window moves only when the test says so.
+#[test]
+fn the_output_stays_open_while_the_mikro_is_away_for_a_moment() {
+    alone("the_output_stays_open_while_the_mikro_is_away_for_a_moment", two_files, |dir| {
+        let digital = dir.join("digital.raw");
+        let mut room = Room::connected(dir);
+        let clock = |room: &mut Room, now: f64| {
+            room.w.input_mut().time = Some(now);
+            room.draw(60);
+        };
+        // Nothing opens for a Mikro that was never there.
+        room.bench.mikro(false);
+        clock(&mut room, 100.0);
+        assert!(!digital.exists());
+        room.bench.mikro(true);
+        room.pads();
+        for (away, back) in [(100.0, 102.9), (110.0, 112.9)] {
+            clock(&mut room, away);
+            room.bench.mikro(false);
+            clock(&mut room, away);
+            clock(&mut room, back);
+            assert!(room.local().open && room.grows(&digital), "closed after {} s", back - away);
+            room.bench.mikro(true);
+            clock(&mut room, back);
+        }
+        // It does not come back.
+        room.bench.mikro(false);
+        clock(&mut room, 120.0);
+        clock(&mut room, 123.0);
+        assert!(!room.local().open && !room.grows(&digital));
+        room.bench.mikro(true);
+        room.until("the output again", |room| room.local().open);
+        // It is not to be used, or PAD MODE is left. Another program can have
+        // the output at once.
+        room.bench.use_mikro(false);
+        clock(&mut room, 124.0);
+        assert!(!room.local().open && !room.grows(&digital));
+        room.bench.use_mikro(true);
+        room.until("the output once more", |room| room.local().open);
+        room.bench.touch(Button::Mute);
+        clock(&mut room, 124.0);
+        assert!(!room.local().open && !room.grows(&digital));
     });
 }
 
@@ -1043,7 +1105,7 @@ fn the_grid_is_edited_while_the_song_plays() {
     alone("the_grid_is_edited_while_the_song_plays", file_and_null, |dir| {
         let analog = dir.join("analog.raw");
         for offline in [false, true] {
-            let mut room = if offline { Room::offline() } else { Room::connected(dir) };
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
             room.bench.change(SongCommand::Tempo { bpm: FAST });
             room.bench.change(SongCommand::Bars { bars: 1 });
             room.click("RCA line");
@@ -1358,7 +1420,7 @@ fn a_start_that_waits_can_be_cancelled() {
     alone("a_start_that_waits_can_be_cancelled", pipe_and_null, |dir| {
         Tap::make(dir);
         for (offline, way) in [(false, "Stop audio"), (false, "Escape"), (false, "record"), (true, "Stop")] {
-            let mut room = if offline { Room::offline() } else { Room::connected(dir) };
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
             room.bench.kick(0, 0);
             room.click("RCA line");
             room.bench.touch(Button::PadMode);
@@ -1569,7 +1631,7 @@ fn an_audition_ends_when_the_song_changes() {
 #[test]
 fn offline_the_song_keeps_its_place_and_ends_at_zero() {
     alone("offline_the_song_keeps_its_place_and_ends_at_zero", file_and_null, |dir| {
-        let mut room = Room::offline();
+        let mut room = Room::offline(dir);
         room.bench.change(SongCommand::Tempo { bpm: FAST });
         room.bench.kick(0, 0);
         room.click("RCA line");
@@ -1651,7 +1713,7 @@ fn offline_the_song_keeps_its_place_and_ends_at_zero() {
 #[test]
 fn the_mikro_plays_the_whole_song_round_and_round() {
     alone("the_mikro_plays_the_whole_song_round_and_round", file_and_null, |dir| {
-        let mut room = Room::offline();
+        let mut room = Room::offline(dir);
         room.bench.change(SongCommand::Tempo { bpm: FAST });
         room.bench.change(SongCommand::Bars { bars: 2 });
         room.bench.kick(0, 0);

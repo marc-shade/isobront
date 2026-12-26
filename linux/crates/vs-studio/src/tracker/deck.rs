@@ -2,7 +2,7 @@
 //! normal VS Studio confirmation dialog can turn a cue into a recording.
 use super::{
     outputs::{Choice, Outputs},
-    pads::{Output, Pads},
+    pads::{Open, Pads},
     transfer::{Transfer, heading},
 };
 use crate::theme;
@@ -11,12 +11,15 @@ use std::{sync::Arc, time::Duration};
 use vs_engine::{
     Command, PRINT_LEAD, PrintPlan, PrintTarget, Session, SongCommand, State, TICKS_PER_BAR, TICKS_PER_BEAT,
 };
-use vs_link::Desk;
+use vs_link::{Desk, Sounds};
 use vs_proto::{Mmc, Setup};
-use vs_tracker::{Bus, Kit, LANES, Playback, Progress, Render, Result, Stage, Step, tick_frame};
+use vs_tracker::{Bus, Kit, LANES, MISTAKE, Playback, Progress, Render, Result, Stage, Step, tick_frame};
 
 /// An output for the pads that failed is tried again after so many seconds.
 const AGAIN: f64 = 2.0;
+/// The output stays open so many seconds for a Mikro that went away. When a
+/// connection takes it over, going dark can take it two seconds.
+const AWAY: f64 = 3.0;
 const BUSY: &str = "Stop the current pass first.";
 // The display of the Mikro has room for 21 letters.
 const CUED: &str = "A cue has the output.";
@@ -109,6 +112,8 @@ pub(super) struct Deck {
     /// It begins as soon as the output for the pads has ended.
     next: Option<Start>,
     failed: Option<Failed>,
+    /// Since when the Mikro is to be used and is not open.
+    away: Option<f64>,
     pub(super) pads: Arc<Pads>,
     pub(super) message: String,
     pub(super) error: bool,
@@ -291,8 +296,14 @@ impl Deck {
             self.tell(Err(BUSY.into()));
         }
         let (wanted, now) = (self.wants_pads(state, desk), ui.input(|i| i.time));
+        let away = state.mikro.on && !state.mikro.open;
+        self.away = away.then(|| self.away.unwrap_or(now));
+        let stays = wanted || self.away.is_some_and(|since| now < since + AWAY);
+        if self.pads.broke() {
+            self.give_up(MISTAKE, now);
+        }
         match self.stream.as_ref().map(|s| s.live) {
-            Some(true) => self.follow_pads(state, kit, wanted, now, commands),
+            Some(true) => self.follow_pads(state, kit, stays, now, commands),
             Some(false) => self.follow_stream(ui, state, kit, desk, commands),
             None => {}
         }
@@ -316,12 +327,13 @@ impl Deck {
         if again < f64::MAX {
             ui.ctx().request_repaint_after(Duration::from_secs_f64(again));
         }
-        self.pads.set(self.reached());
+        let (open, why) = self.reached();
+        self.pads.set(open, why);
     }
 
     /// What the pads reach now, or why they reach nothing: what failed, then
     /// what is still to be chosen, then the cue.
-    fn reached(&self) -> Output {
+    fn reached(&self) -> (Option<Box<dyn Sounds>>, Option<String>) {
         let (choice, stream) = (self.outputs.choice(), self.stream.as_ref());
         let failed = self.failed.as_ref().filter(|f| f.choice == choice).map(|f| f.why.as_str());
         let stalled = stream.is_some_and(|s| s.player.progress().stalled());
@@ -330,12 +342,11 @@ impl Deck {
             .or(self.outputs.prompt())
             .or(self.cued().then_some(CUED))
             .map(str::to_owned);
-        Output {
-            live: stream.and_then(|s| s.player.handle()),
-            bus: stream.map(|s| s.player.progress().bus),
-            song: stream.is_some_and(|s| !s.single),
-            why,
-        }
+        let open = stream.and_then(|s| {
+            let (bus, song) = (s.player.progress().bus, !s.single);
+            s.player.handle().map(|live| Box::new(Open { live, bus, song }) as Box<dyn Sounds>)
+        });
+        (open, why)
     }
 
     /// Opens the chosen output for the pads, unless it failed a moment ago.
@@ -358,8 +369,17 @@ impl Deck {
         self.failed = Some(Failed { choice, until: now + AGAIN, why });
     }
 
+    /// Leaves the stream alone. It ends by itself, if it can. Joining it would
+    /// block the window while its writer is blocked.
+    fn give_up(&mut self, why: &str, now: f64) {
+        self.next = None;
+        if let Some(stream) = self.stream.take() {
+            self.fail(stream.choice, why.into(), now);
+        }
+    }
+
     /// Looks after the output that stays open for the pads.
-    fn follow_pads(&mut self, state: &State, kit: &Kit, wanted: bool, now: f64, commands: &mut Vec<Command>) {
+    fn follow_pads(&mut self, state: &State, kit: &Kit, stays: bool, now: f64, commands: &mut Vec<Command>) {
         let Some(stream) = &mut self.stream else { return };
         // First whether the song plays, then where it is. The other way round
         // a song that ends in between would seem to rest before its end.
@@ -380,11 +400,7 @@ impl Deck {
         }
         if stream.player.stop_requested() {
             if p.stalled() {
-                // It cannot end while its writer is blocked. Joining it would
-                // block the window too, so it is left alone.
-                let choice = stream.choice.clone();
-                (self.stream, self.next) = (None, None);
-                self.fail(choice, STALLED.into(), now);
+                self.give_up(STALLED, now);
             }
             return;
         }
@@ -401,7 +417,7 @@ impl Deck {
         }
         // Half of a name can be the name of another output.
         let other = stream.choice != self.outputs.choice() && !self.outputs.typing;
-        if state.record.is_on() || !plays && (!wanted || other) {
+        if state.record.is_on() || !plays && (!stays || other) {
             stream.player.stop();
         } else if !stream.keeps_up(&state.session, kit) || !plays && !stream.whole {
             let song = whole_song(state, kit, p.rate);

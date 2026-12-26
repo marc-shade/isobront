@@ -9,7 +9,7 @@ pub use vs_engine::pattern::{Cell, LANES, Pattern, ROOTS, Step, edit};
 
 pub use hdmi::{HdmiOutput, hdmi_outputs};
 pub use kit::Kit;
-pub use output::{Device, Live, Playback, Progress, Stage, devices, listen};
+pub use output::{Device, Live, MISTAKE, Playback, Progress, Stage, devices, listen};
 pub use render::{Bus, Player, Render, export, tick_frame};
 
 pub const JUNGLE: &[u8] = include_bytes!("../../../../tracker/JUNGLE.MID");

@@ -21,7 +21,7 @@ use std::{
     time::Instant,
 };
 use vs_engine::{Command, Control, Engine, Link, Motion, Playback, Refusal, State};
-use vs_link::{Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, RouteFiles, SendError, SongFiles};
+use vs_link::{Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, RouteFiles, SendError, SongFiles, Sounds};
 use vs_proto::{Action, Input, Mmc, Param};
 
 /// How long an error stays in front of the recorder's own messages.
@@ -70,12 +70,13 @@ impl Offline {
         Self { engine: Arc::new(Mutex::new(engine)), since: Instant::now(), ctx: ctx.clone(), mikro: None }
     }
 
-    /// Each change that comes from the Mikro draws the window again. Whether
-    /// it is used and what its pads do is kept at `kept`.
-    pub fn use_mikro(&mut self, at: MikroAt, kept: Option<Kept>) {
+    /// Each change that comes from the Mikro draws the window again. Its pads
+    /// and its PLAY reach `sounds`. Whether it is used and what its pads do
+    /// is kept at `kept`.
+    pub fn use_mikro(&mut self, at: MikroAt, sounds: Option<Arc<dyn Sounds>>, kept: Option<Kept>) {
         let ctx = self.ctx.clone();
         let changed = Box::new(move || ctx.request_repaint());
-        self.mikro = Some(MikroHost::start(self.engine.clone(), at, None, self.since, kept, changed));
+        self.mikro = Some(MikroHost::start(self.engine.clone(), at, sounds, self.since, kept, changed));
     }
 
     /// The Mikro's thread waits for the engine while somebody has it.
@@ -191,7 +192,7 @@ impl Console {
     }
 
     /// What the pads of the Maschine Mikro and its PLAY reach.
-    pub fn sounds(&self) -> std::sync::Arc<dyn vs_link::Sounds> {
+    pub fn sounds(&self) -> Arc<dyn Sounds> {
         self.tracker.sounds()
     }
 
