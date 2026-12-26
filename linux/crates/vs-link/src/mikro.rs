@@ -584,7 +584,8 @@ fn run(
     wire.light(false)
 }
 
-/// Reads its reports and writes what it is to show, until it is to end.
+/// Reads its reports and writes what it is to show, until it is to end and
+/// what it sent before that is read.
 fn follow(
     wire: &mut dyn Wire,
     wanted: &Mutex<Wanted>,
@@ -755,27 +756,37 @@ fn follow(
                 hands.forget();
             }
         }
-        // A strike is played as soon as it is known how hard it is.
+        let (ends, lit, number, page, pads) = {
+            let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+            wanted.alive = looked;
+            wanted.unsure = unsure.is_some();
+            let due = drawing.is_none()
+                && wanted.number != drawn
+                && began.is_none_or(|began| began.elapsed() >= PICTURE);
+            let page = wanted.page.clone().filter(|_| due);
+            (wanted.ends, wanted.lamps, wanted.number, page, wanted.pads)
+        };
+        // A strike is played as soon as it is known how hard it is. None is at
+        // the end: nobody would play any more that its pad is let go.
         for (pad, highest) in hands.peaks.drain(..) {
-            let Some((played, began)) = drums.as_mut().and_then(|drums| drums.struck(pad, highest)) else {
+            let drums = drums.as_mut().filter(|_| ends.is_none());
+            let Some((played, began)) = drums.and_then(|drums| drums.struck(pad, highest)) else {
                 continue;
             };
             for drummed in played {
                 say(play(drummed, began, sounds));
             }
         }
-        let (lit, number, page, pads) = {
-            let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
-            wanted.alive = looked;
-            wanted.unsure = unsure.is_some();
-            if wanted.ends.is_some() {
+        if let Some(since) = ends {
+            // What it sent until then can wait behind the reports of its pads.
+            // All of that is read when the kernel kept nothing at a look since
+            // then. One that never stops sending ends all the same: what waits
+            // for longer than this counts as lost.
+            if empty.is_some_and(|found| found >= since) || since.elapsed() > GAP {
                 return Ok(());
             }
-            let due = drawing.is_none()
-                && wanted.number != drawn
-                && began.is_none_or(|began| began.elapsed() >= PICTURE);
-            (wanted.lamps, wanted.number, wanted.page.clone().filter(|_| due), wanted.pads)
-        };
+            continue;
+        }
         if let Some(sound) = pads {
             drums.get_or_insert_with(|| Drums::new(sound, &hands));
         } else if let Some(mut over) = drums.take() {
@@ -2779,6 +2790,114 @@ mod tests {
         assert_eq!(heard.lock().unwrap().light, Some(true));
     }
 
+    /// The touches among all that it said.
+    fn all_touches(inbox: &Receiver<Event>) -> Vec<Touch> {
+        let touch = |event| match event {
+            Event::Mikro(_, Said::Touched(touch, _)) => Some(touch),
+            _ => None,
+        };
+        inbox.try_iter().filter_map(touch).collect()
+    }
+
+    /// Its pads send all the time. So when it is told to end while a page is
+    /// drawn, what the hands did last waits behind their reports. It is told
+    /// all the same, also behind as many as the kernel keeps. The rest of the
+    /// page is not drawn any more: that would take too long.
+    #[test]
+    fn what_it_sent_before_it_was_told_to_end_is_told() {
+        let (at, sender, heard) = plugged_as(Duration::from_millis(20), None);
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        opened(&mut mikro, at, &events, &inbox);
+        mikro.show(Lamps::default(), page("One"), None);
+        let (_, Said::Drawing) = next(&inbox) else { panic!() };
+        // With the two of MUTE these are the 63 that the kernel keeps.
+        for _ in 0..KEPT - 3 {
+            sender.send(pressed(&[])).unwrap();
+        }
+        sender.send(held(&[Mute], 0)).unwrap();
+        sender.send(held(&[], 0)).unwrap();
+        mikro.close();
+        ended(&mikro);
+        assert_eq!(all_touches(&inbox), [Touch::Press(Mute), Touch::Release(Mute)]);
+        assert_eq!(heard.lock().unwrap().light, Some(false), "and then it goes dark");
+    }
+
+    /// One that is told to end while a read of it waits.
+    struct Waits {
+        wanted: Arc<Mutex<Wanted>>,
+        /// What the reads bring. Each one that begins finds nothing kept.
+        reports: std::vec::IntoIter<Vec<u8>>,
+    }
+
+    impl Wire for Waits {
+        fn read(&mut self, report: &mut [u8], _limit: Duration) -> io::Result<usize> {
+            self.wanted.lock().unwrap().ends.get_or_insert_with(Instant::now);
+            let sent = self.reports.next().unwrap_or_default();
+            report[..sent.len()].copy_from_slice(&sent);
+            Ok(sent.len())
+        }
+        fn write(&mut self, _report: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, _on: bool) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// That nothing waited when a read began says nothing about what was sent
+    /// since then. So it is read once more after it was told to end, and that
+    /// is all when nothing waited then.
+    #[test]
+    fn what_it_sent_while_a_read_waited_is_told_at_the_end() {
+        let (events, inbox) = mpsc::channel();
+        let (gives, given) = mpsc::channel();
+        let reports = vec![pressed(&[]), held(&[Mute], 0), held(&[Mute, Shift], 0)].into_iter();
+        let open: Opener = Box::new(move || Ok(Box::new(Waits { wanted: given.recv().unwrap(), reports })));
+        let open = Open::new(open, 1, events, None).unwrap();
+        gives.send(open.wanted.clone()).unwrap();
+        until(|| open.is_over());
+        assert_eq!(all_touches(&inbox), [Touch::Press(Mute)]);
+    }
+
+    /// One for which another report waits in the kernel at each read, and its
+    /// light.
+    struct Endless(Arc<Mutex<Option<bool>>>);
+
+    impl Wire for Endless {
+        fn read(&mut self, report: &mut [u8], _limit: Duration) -> io::Result<usize> {
+            thread::sleep(Duration::from_micros(100));
+            report.copy_from_slice(&pressed(&[]));
+            Ok(REPORT)
+        }
+        fn write(&mut self, _report: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn light(&mut self, on: bool) -> io::Result<()> {
+            *self.0.lock().unwrap() = Some(on);
+            Ok(())
+        }
+        fn waited(&self) -> bool {
+            false
+        }
+    }
+
+    /// The end of the program waits no longer than for any other one.
+    #[test]
+    fn one_that_never_stops_sending_goes_dark_all_the_same() {
+        let light = Arc::<Mutex<Option<bool>>>::default();
+        let mut one = Some(Endless(light.clone()));
+        let (events, inbox) = mpsc::channel();
+        let mut mikro = Mikro::default();
+        let at = MikroAt::Model(Box::new(move || one.take().map(|wire| Box::new(wire) as _)));
+        opened(&mut mikro, at, &events, &inbox);
+        assert_eq!(*light.lock().unwrap(), Some(true));
+        let began = Instant::now();
+        drop(mikro);
+        assert!(began.elapsed() < LAST, "{:?}", began.elapsed());
+        assert_eq!(*light.lock().unwrap(), Some(false));
+    }
+
     #[test]
     fn one_that_cannot_be_opened_says_why_and_is_tried_again() {
         let (events, inbox) = mpsc::channel();
@@ -3111,6 +3230,40 @@ mod tests {
         mikro.close();
         ended(&mikro);
         assert_eq!(sink.given(), [(5, 41, 0)]);
+    }
+
+    /// When it is told to end, nobody plays any more that a pad is let go. So
+    /// a strike that is read only then makes no sound, whether it began before
+    /// that or not. It is told as a touch. A note that is held ends, once.
+    #[test]
+    fn a_strike_that_is_read_at_the_end_makes_no_sound() {
+        let sink = Sink::new(false);
+        let (mikro, sender, inbox) = drumming(Some(&sink), Some(0));
+        strike(&sender, 4);
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 4, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, struck(4, 4, 29));
+        // How hard this one is, is not known before its fourth report.
+        for _ in 0..3 {
+            sender.send(pressed(&[(4, 1600), (5, 1600)])).unwrap();
+        }
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 5, pressure: 1600 }]);
+        silent(&inbox);
+        assert_eq!(sink.given(), [(4, 29, LOUD)]);
+
+        // Its thread reads the first of these, and hears then that it ends.
+        let open = mikro.open.as_ref().unwrap();
+        let mut wanted = open.wanted.lock().unwrap();
+        for _ in 0..4 {
+            sender.send(pressed(&[(4, 1600), (5, 1600), (0, 1600)])).unwrap();
+        }
+        thread::sleep(LOOK);
+        wanted.ends.replace(Instant::now());
+        drop(wanted);
+        until(|| open.is_over());
+        assert_eq!(touched(&inbox, 1), [Touch::Hit { pad: 0, pressure: 1600 }]);
+        assert_eq!(drummed(&inbox).0, Drummed::Lifted { pad: 4, lane: 4, key: 29 });
+        silent(&inbox);
+        assert_eq!(sink.given(), [(4, 29, 0)]);
     }
 
     #[test]
