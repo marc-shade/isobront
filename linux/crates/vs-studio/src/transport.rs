@@ -1,6 +1,11 @@
 //! The bar at the top: transport, position, song and connection.
 
-use crate::{adjust::keys_are_free, theme, tracker::transfer, widgets};
+use crate::{
+    adjust::keys_are_free,
+    theme,
+    tracker::{STALLED, transfer},
+    widgets,
+};
 use egui::{
     Align, Align2, Color32, Event, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role,
     Sense, Shape, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -404,6 +409,8 @@ pub(crate) fn local_controls(
                     );
                     if preview.is_some_and(|p| p.stage == vs_tracker::Stage::Opening) {
                         ui.colored_label(theme::LCD, "Opening…");
+                    } else if preview.is_some_and(vs_tracker::Progress::stalled) {
+                        ui.colored_label(theme::MUTE, STALLED);
                     } else if preview.is_some_and(|p| p.underruns > 0) {
                         ui.colored_label(theme::MUTE, "Playing after an HDMI audio gap");
                     } else if playing {

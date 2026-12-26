@@ -1919,7 +1919,7 @@ mod tests {
         worker.next_scan = Duration::MAX;
         let output = Output::open();
         worker.use_sounds(output.clone());
-        let round = Local { open: true, heard: Some(24), span: Some((0, 384)), why: None };
+        let round = Local { open: true, heard: Some(24), span: Some((0, 384)), ..Local::default() };
         output.says(round.clone());
         worker.transmit();
         assert_eq!(output.songs(), [false; 0], "nothing is recorded yet");
@@ -1981,7 +1981,7 @@ mod tests {
         let output = Output::open();
         let (mut worker, _heard) = with_output(&folder, Quiet, &output);
         worker.mikro_said(Said::Opened);
-        let round = Local { open: true, heard: Some(123), span: Some((0, 384)), why: None };
+        let round = Local { open: true, heard: Some(123), span: Some((0, 384)), ..Local::default() };
         output.says(round.clone());
         worker.transmit();
         let local = lock(&worker.shared.engine).state().mikro.local.clone();

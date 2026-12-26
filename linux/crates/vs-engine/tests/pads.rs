@@ -175,7 +175,7 @@ fn tap(b: &mut Bench, button: Button) {
 /// What the output of this computer said at a look: it is open, this tick of
 /// the song is heard, and this round plays.
 fn output(b: &mut Bench, heard: Option<u32>, span: Option<(u32, u32)>) {
-    b.engine.mikro_sound(Local { open: true, heard, span, why: None });
+    b.engine.mikro_sound(Local { open: true, heard, span, ..Local::default() });
 }
 
 /// A recorder, a Mikro in PAD MODE and an open output that rests.
@@ -437,6 +437,31 @@ fn with_grid_it_goes_to_the_nearest_sixteenth() {
     output(&mut b, Some(292), Some((292, 384)));
     hit(&mut b, &mut pads, 3, Some(382));
     assert_eq!(notes(&b, 3), [(108, 5, 60), (288, 5, 60)]);
+    assert_eq!(message(&b), "");
+}
+
+/// "Play mix" plays the song once. So nothing begins behind its end.
+#[test]
+fn just_before_the_end_of_a_song_that_is_heard_once_a_strike_stays_in_it() {
+    let (mut b, mut pads) = capturing();
+    let once = Local { open: true, heard: Some(0), span: Some(ROUND), once: true, why: None };
+    b.engine.mikro_sound(once.clone());
+    // The last three ticks are the last sixteenth, as the ones before them.
+    for (pad, tick) in [(0, 380), (1, 381), (2, 383)] {
+        hit(&mut b, &mut pads, pad, Some(tick));
+        assert_eq!(notes(&b, pad), [(378, 5, 60)], "{tick}");
+    }
+    // Everywhere else it goes to the nearest one, also behind it.
+    hit(&mut b, &mut pads, 3, Some(105));
+    assert_eq!(notes(&b, 3), [(108, 5, 60)]);
+    // The mix can end with a bar of the song.
+    b.engine.mikro_sound(Local { span: Some((96, 192)), ..once });
+    hit(&mut b, &mut pads, 5, Some(191));
+    assert_eq!(notes(&b, 5).iter().map(|note| note.0).collect::<Vec<_>>(), [186]);
+    // Without GRID it is where it was heard, to the tick.
+    tap(&mut b, Button::Grid);
+    hit(&mut b, &mut pads, 4, Some(191));
+    assert_eq!(notes(&b, 4).iter().map(|note| note.0).collect::<Vec<_>>(), [191]);
     assert_eq!(message(&b), "");
 }
 

@@ -2,9 +2,11 @@
 mod deck;
 mod grid;
 mod outputs;
+mod pads;
 pub(crate) mod transfer;
 
 use self::deck::Deck;
+pub(crate) use self::deck::STALLED;
 use crate::{adjust::presses, theme};
 use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
 use std::{
@@ -16,7 +18,7 @@ use std::{
 use vs_engine::{
     Clip, Command, Opened, Playback, PrintTarget, Session, Song, SongCommand, State, TEMPI, key_name,
 };
-use vs_link::{Desk, SongFiles};
+use vs_link::{Desk, SongFiles, Sounds};
 use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
 
 fn lane_ink(lane: usize) -> Color32 {
@@ -260,6 +262,12 @@ impl Tracker {
         }
     }
 
+    /// What the pads of the Maschine Mikro and its PLAY reach. It stays the
+    /// same as long as the Tracker does.
+    pub(super) fn sounds(&self) -> Arc<dyn Sounds> {
+        self.deck.pads.clone()
+    }
+
     pub(super) fn arrange_command(&mut self, state: &State, command: &Command) -> bool {
         match command {
             Command::Song(action) => self.deck.arrange(state, self.kit.as_ref().unwrap(), action),
@@ -293,7 +301,7 @@ impl Tracker {
         std::mem::take(&mut self.deck.review)
     }
 
-    pub(super) fn status(&self, ui: &mut Ui, state: &State) -> bool {
+    pub(super) fn status(&mut self, ui: &mut Ui, state: &State) -> bool {
         let show = ui.button("Tracker (8)").clicked();
         self.deck.status(ui, state);
         show
@@ -325,7 +333,13 @@ impl Tracker {
         desk: &dyn Desk,
         cmd: &mut Vec<Command>,
     ) {
-        self.deck.follow(ui, state, desk, cmd);
+        if self.deck.wants_pads(state, desk) {
+            // Also in a window that did not show this page yet.
+            self.init(false);
+        }
+        if let Some(kit) = &self.kit {
+            self.deck.follow(ui, state, kit, desk, cmd);
+        }
         if self.deck.offline && self.deck.busy() {
             self.deck.show_preview(&mut Arc::make_mut(state).session);
         }
@@ -402,6 +416,7 @@ impl Tracker {
         }
         let lane = self.edit.lane;
         let kit = self.kit.as_mut().unwrap();
+        self.deck.kit_changed();
         let result = if path.is_dir() {
             Kit::load(path).map(|next| {
                 *kit = next;
@@ -413,7 +428,7 @@ impl Tracker {
         self.deck.tell(result);
     }
 
-    fn title(&mut self, ui: &mut Ui, session: &Session, cmd: &mut Vec<Command>, can_edit: bool) {
+    fn title(&mut self, ui: &mut Ui, session: &Session, cmd: &mut Vec<Command>, can_edit: bool, busy: bool) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("TRACKER").size(18.0).strong().color(theme::LCD));
             ui.separator();
@@ -462,7 +477,7 @@ impl Tracker {
             if self.deck.offline {
                 let label = if self.connecting { "Connecting…" } else { "Connect VS-1680" };
                 if ui
-                    .add_enabled(can_edit && !self.connecting, Button::new(label))
+                    .add_enabled(can_edit && !busy && !self.connecting, Button::new(label))
                     .on_hover_text("Keep this song and kit. Start MIDI control in this window.")
                     .clicked()
                 {
@@ -515,6 +530,7 @@ impl Tracker {
             ui.colored_label(theme::DIM, "Drop MID, WAV or kit");
             if ui.small_button("Factory").on_hover_text("Restore all eight factory sounds").clicked() {
                 *kit = Kit::default();
+                self.deck.kit_changed();
                 self.deck.tell(Ok("Factory kit restored.".into()));
             }
         });
@@ -537,14 +553,17 @@ impl Tracker {
         let mut cmd = Vec::new();
         self.init(false);
         let session = &state.session;
-        let edit = !self.deck.busy() && session.playback == Playback::Stopped && !state.record.is_on();
+        // The song can be edited while the output of this computer plays it.
+        let busy = self.deck.busy();
+        let still = session.playback == Playback::Stopped || self.deck.offline && busy;
+        let edit = still && !self.deck.cued() && !state.record.is_on();
         self.edit.bar = self.edit.bar.min(session.song.bars() - 1);
         let head = self.deck.head(state);
         if let Some((bar, _)) = head {
             self.edit.bar = bar;
         }
         let mut write = None;
-        if edit && free && self.need_discard.is_none() {
+        if edit && !busy && free && self.need_discard.is_none() {
             self.drop_file(ui);
         }
         if free && self.need_discard.is_none() {
@@ -568,7 +587,7 @@ impl Tracker {
         let line = ((height - 228.0) / 16.0).floor().clamp(22.0, 44.0);
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.set_width(left + side + 12.0);
-            self.title(ui, session, &mut cmd, edit);
+            self.title(ui, session, &mut cmd, edit, busy);
             ui.separator();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -611,7 +630,7 @@ impl Tracker {
                             let cell = self.pattern.steps[self.edit.row][self.edit.lane];
                             write = self.edit.inspector(ui, cell == Cell::Complex).or(write);
                             ui.separator();
-                            self.samples(ui, state);
+                            ui.add_enabled_ui(!busy, |ui| self.samples(ui, state));
                         });
                         ui.separator();
                         self.deck.output(ui, state, desk, self.kit.as_ref().unwrap(), &mut cmd);

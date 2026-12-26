@@ -458,7 +458,8 @@ mod tests {
         }
         fn at(&self, _time: Instant) -> Local {
             let plays = lock(&self.songs).last() == Some(&true);
-            Local { open: true, heard: plays.then_some(8), span: plays.then_some((0, 384)), why: None }
+            let (heard, span) = (plays.then_some(8), plays.then_some((0, 384)));
+            Local { open: true, heard, span, ..Local::default() }
         }
     }
 

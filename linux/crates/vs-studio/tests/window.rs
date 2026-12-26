@@ -4123,7 +4123,7 @@ fn offline(test: &str, at: MikroAt, kept: Option<Kept>) -> (Harness<'static, Con
     let counted = wakes.clone();
     ctx.set_repaint_observer(move |_| _ = counted.fetch_add(1, Ordering::SeqCst));
     let mut desk = Offline::new(&ctx);
-    desk.use_mikro(at, kept);
+    desk.use_mikro(at, None, kept);
     let mut w = window_at(test, desk, vec2(1600.0, 900.0), 1.0);
     press(&mut w, &[Key::Num7]);
     (w, wakes)
@@ -4273,7 +4273,11 @@ fn the_window_with_the_recorder_goes_on_saying_why_a_choice_is_not_kept() {
     let mikro = || MikroAt::Model(Box::new(|| Some(Box::new(Fingers::default()) as _)));
     let runtime_dir = Some(dir.join("runtime"));
     let mut desk = Offline::new(&egui::Context::default());
-    desk.use_mikro(mikro(), Some(Kept { settings: settings.clone(), runtime_dir: runtime_dir.clone() }));
+    desk.use_mikro(
+        mikro(),
+        None,
+        Some(Kept { settings: settings.clone(), runtime_dir: runtime_dir.clone() }),
+    );
     while !desk.state().ports.troubles.iter().any(|trouble| trouble.starts_with(&why)) {
         waits("complaint of the offline window");
     }
@@ -4345,7 +4349,7 @@ fn the_offline_window_and_its_mikro_have_one_time() {
     let mut fingers = Some(Box::new(fingers) as Box<dyn vs_link::Wire>);
     let mut desk = Offline::new(&egui::Context::default());
     sleep(Duration::from_millis(2600));
-    desk.use_mikro(MikroAt::Model(Box::new(move || fingers.take())), None);
+    desk.use_mikro(MikroAt::Model(Box::new(move || fingers.take())), None, None);
     let until = |what: &str, check: &dyn Fn(&State) -> bool| {
         let began = Instant::now();
         while !check(&desk.state()) {

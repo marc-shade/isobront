@@ -4,6 +4,8 @@
 mod connected_test;
 #[cfg(test)]
 mod offline_test;
+#[cfg(test)]
+mod pads_test;
 
 use clap::Parser;
 use std::{
@@ -110,7 +112,7 @@ impl App {
     /// each link that comes later.
     fn use_mikro(&mut self, mut mikro: Box<dyn FnMut() -> MikroAt>, kept: Option<Kept>) {
         if let Connection::Offline(desk) = &mut self.desk {
-            desk.use_mikro(mikro(), kept);
+            desk.use_mikro(mikro(), Some(self.console.sounds()), kept);
         }
         self.mikro = Some(mikro);
     }
@@ -154,6 +156,8 @@ impl App {
                 self.replace(opened.unwrap_or_else(|e| Connection::Shared(Failed::new(&e.to_string()))));
             }
             if let (Connection::Owner(link), Some(mikro)) = (&self.desk, &mut self.mikro) {
+                // First, so that the Mikro is opened once.
+                link.use_sounds(self.console.sounds());
                 link.use_mikro(mikro());
             }
         }
