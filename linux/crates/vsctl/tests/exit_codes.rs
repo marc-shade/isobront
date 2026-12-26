@@ -396,6 +396,37 @@ fn the_song_is_driven_from_the_command_line() {
 }
 
 #[test]
+fn the_keyboard_plays_on_the_channel_that_is_chosen() {
+    let bench = Bench::new("keyboard");
+    let keys = bench.dir.join("keys");
+    let keys = keys.to_str().unwrap();
+    assert!(Command::new("mkfifo").arg(keys).status().unwrap().success());
+    let wrong = |text: &str| format!("{text} is not a channel from 1 to 16 and not as-played");
+    bench.check(&[
+        ("song", 0, "Keyboard recorder's port as played"),
+        (&format!("song keyboard {keys}"), 0, &format!("Keyboard {keys} as played")),
+        ("song keyboard-channel 9", 0, &format!("Keyboard {keys} channel 9")),
+        ("song keyboard-channel 0", 2, &wrong("0")),
+        ("song keyboard-channel 17", 2, &wrong("17")),
+        ("song keyboard-channel nine", 2, &wrong("nine")),
+        ("song", 0, &format!("Keyboard {keys} channel 9")),
+        // On the recorder's port it is kept, and does not count.
+        (
+            "song keyboard recorder",
+            0,
+            "Keyboard recorder's port as played: channel 9 is for a port of its own",
+        ),
+        ("song keyboard-channel 16", 0, "as played: channel 16 is for a port of its own"),
+        (&format!("song keyboard {keys}"), 0, &format!("Keyboard {keys} channel 16")),
+    ]);
+    let (code, output) = bench.run("--json song keyboard-channel 1");
+    let state: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!((code, &state["ports"]["keyboard_channel"]), (0, &0.into()));
+    bench.check(&[("song keyboard-channel as-played", 0, &format!("Keyboard {keys} as played"))]);
+    assert_eq!(bench.link.as_ref().unwrap().state().ports.keyboard_channel, None);
+}
+
+#[test]
 fn a_locator_is_stored_only_after_a_yes() {
     let bench = Bench::new("store");
     // A stop is reported at once, the place it stopped at with the next reading.

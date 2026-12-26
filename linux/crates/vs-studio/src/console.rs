@@ -513,7 +513,7 @@ impl Console {
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => {
-                    for command in self.arrange.ui(ui, &state, free) {
+                    for command in self.arrange.ui(ui, &state, desk, free) {
                         if self.offline && self.tracker.arrange_command(&state, &command) {
                             ui.ctx().request_repaint();
                         } else {

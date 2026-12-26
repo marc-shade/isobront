@@ -43,6 +43,14 @@ impl Keys {
         true
     }
 
+    /// Holds down what the other one does, too.
+    pub fn join(&mut self, other: &Self) {
+        for (strikes, more) in self.down.iter_mut().flatten().zip(other.down.iter().flatten()) {
+            *strikes = strikes.saturating_add(*more);
+        }
+        self.pedals |= other.pedals;
+    }
+
     pub fn is_down(&self, channel: u8, key: u8) -> bool {
         self.down
             .get(usize::from(channel))
@@ -133,6 +141,21 @@ mod tests {
         let mut keys = Keys::default();
         assert!(keys.follow(&[0xB3, 64, 127]) && keys.follow(&[0xB3, 64, 100]));
         assert!(keys.follow(&[0xB3, 64, 0]) && !keys.follow(&[0xB3, 64, 10]));
+    }
+
+    #[test]
+    fn what_two_of_them_hold_down_is_all_released() {
+        let (mut keys, mut other) = (Keys::default(), Keys::default());
+        for message in [[0x90, 60, 1], [0x91, 61, 1], [0xB2, 64, 127], [0xB3, 64, 127]] {
+            keys.follow(&message);
+        }
+        for message in [[0x90, 60, 1], [0x90, 62, 1], [0xB3, 64, 127], [0xB4, 64, 127]] {
+            other.follow(&message);
+        }
+        keys.join(&other);
+        let strikes = [[0x80, 60, 0], [0x80, 60, 0], [0x80, 62, 0], [0x81, 61, 0]];
+        let pedals = [[0xB2, 64, 0], [0xB3, 64, 0], [0xB4, 64, 0]];
+        assert_eq!(keys.release(|_| true), [&strikes[..], &pedals].concat());
     }
 
     #[test]

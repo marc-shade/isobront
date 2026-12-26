@@ -42,7 +42,8 @@ pub trait Desk: Send + Sync {
     fn record_tracker(&self, _target: vs_engine::PrintTarget, _question: u64) -> Result<u64, SendError> {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }
-    /// The question before a recording, the chosen strip, and the Mikro.
+    /// The question before a recording, the chosen strip, the Mikro, and
+    /// where the keyboard plays.
     fn control(&self, _control: Control) -> Result<(), SendError> {
         Err(SendError::Refused(vs_engine::Refusal::NotConnected))
     }

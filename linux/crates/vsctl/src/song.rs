@@ -1,11 +1,11 @@
 //! The sequencer's song from the command line. The window keeps the song, so
 //! these commands need it to be open.
 
-use super::{Session, Switch, json};
+use super::{CONFIRM, Session, Switch, json};
 use clap::{Subcommand, ValueEnum};
 use vs_engine::{
-    Clock, Command, MAX_BARS, Note, Playback, Refusal, SongCommand, State, TEMPI, key_name, key_named, place,
-    tick_at,
+    Clock, Command, Control, MAX_BARS, Note, Playback, Refusal, SongCommand, State, TEMPI, key_name,
+    key_named, place, tick_at,
 };
 use vs_link::SongFiles;
 
@@ -102,6 +102,24 @@ pub enum SongAction {
     Keyboard {
         port: String,
     },
+    /// Choose the channel that a keyboard on a port of its own plays on: 1 to 16, or `as-played`.
+    KeyboardChannel {
+        #[arg(value_parser = Plays::read)]
+        channel: Plays,
+    },
+}
+
+/// The channel for the keyboard. None is as it is played.
+#[derive(Clone, Copy)]
+pub struct Plays(Option<u8>);
+
+impl Plays {
+    fn read(text: &str) -> Result<Self, String> {
+        match text {
+            "as-played" => Ok(Self(None)),
+            _ => channel(text).map(Some).map(Self).map_err(|why| format!("{why} and not as-played")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -221,6 +239,13 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
             (Command::Synth { channel, port: port(name) }, Vec::new())
         }
         Some(SongAction::Keyboard { port: name }) => (Command::Keyboard { port: port(name) }, Vec::new()),
+        Some(SongAction::KeyboardChannel { channel: Plays(channel) }) => {
+            session.desk.control(Control::KeyboardChannel { channel }).map_err(|e| e.to_string())?;
+            let state = session
+                .until(CONFIRM, |s| s.ports.keyboard_channel == channel)
+                .map_err(|s| format!("Sent, but not confirmed. {}", s.notice))?;
+            return text(&state, as_json, Vec::new());
+        }
     };
     let asks = matches!(&command, Command::Song(SongCommand::New { .. } | SongCommand::Open { .. }));
     let state = session.confirm(command, |_| true).map_err(|why| {
@@ -268,7 +293,11 @@ fn text(state: &State, as_json: bool, mut lines: Vec<String>) -> Result<String, 
         on(now.moves)
     ));
     let port = |port: &Option<String>| port.clone().unwrap_or_else(|| "recorder's port".into());
-    lines.push(format!("Keyboard  {}", port(&ports.keyboard)));
+    let plays = match ports.keyboard_channel.filter(|_| !ports.keyboard_is_apart()) {
+        Some(channel) => format!("as played: channel {} is for a port of its own", channel + 1),
+        None => ports.keyboard_plays(),
+    };
+    lines.push(format!("Keyboard  {}  {plays}", port(&ports.keyboard)));
     for (channel, synth) in (0..).zip(&ports.synths) {
         let notes = now.song.notes(channel, 0, now.song.end()).len();
         if notes > 0 || synth.is_some() {

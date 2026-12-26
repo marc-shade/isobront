@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Note, Playback, SongCommand, State};
+use vs_engine::{Command, Control, Note, Playback, SongCommand, State};
 use vs_link::{Client, Desk, Link, Options, SongFiles, Target};
 
 type Heard = Arc<Mutex<Vec<(Instant, Vec<u8>)>>>;
@@ -259,6 +259,59 @@ fn a_keyboard_that_is_chosen_again_is_heard_whole() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(wait(&at_a, 202)[2..], played);
+}
+
+fn plays_on(desk: &dyn Desk, channel: Option<u8>) {
+    desk.control(Control::KeyboardChannel { channel }).unwrap();
+    until(desk, "the channel", |s| s.ports.keyboard_channel == channel);
+}
+
+/// The channel is chosen by another program, while a key is down, and it is
+/// there again after a restart. The keyboard says its channel only once.
+#[test]
+fn the_keyboards_channel_is_chosen_and_kept() {
+    let bench = Bench::new();
+    let ((a, at_a), (b, at_b), keys) = (bench.synth("a"), bench.synth("b"), bench.pipe("keys"));
+    let link = bench.start();
+    let client = Client::connect(Some(&bench.0.join("runtime")), None).unwrap().unwrap();
+    client.send(Command::Keyboard { port: Some(keys.clone()) }).unwrap();
+    use_synth(&client, 0, Some(&a));
+    use_synth(&client, 8, Some(&b));
+    let opened = |s: &State| s.ports.troubles.is_empty() && s.ports.synths[8].is_some();
+    until(&link, "open ports", opened);
+    let mut keyboard = open_for_writing(keys.as_ref());
+    keyboard.write_all(&[0x90, 60, 99]).unwrap();
+    assert_eq!(wait(&at_a, 1), [[0x90, 60, 99]], "as it is played");
+    plays_on(&client, Some(8));
+    keyboard.write_all(&[62, 90, 60, 0]).unwrap();
+    assert_eq!(wait(&at_a, 2), [[0x90, 60, 99], [0x80, 60, 0]]);
+    assert_eq!(wait(&at_b, 1), [[0x98, 62, 90]]);
+    let refused = client.control(Control::KeyboardChannel { channel: Some(16) }).unwrap_err();
+    assert_eq!(refused.to_string(), "There is no such control, or the value is outside its range.");
+    // Taken away while the key is down, and chosen again.
+    client.send(Command::Keyboard { port: None }).unwrap();
+    assert_eq!(wait(&at_b, 2)[1], [0x88, 62, 0]);
+    client.send(Command::Keyboard { port: Some(keys.clone()) }).unwrap();
+    let saved = || fs::read_to_string(bench.settings()).unwrap_or_default();
+    until(&link, "settings", |_| saved().contains(r#""keyboard_channel": 8"#));
+    drop((client, link));
+
+    let link = bench.start();
+    assert_eq!(link.state().ports.keyboard_channel, Some(8));
+    until(&link, "open ports", opened);
+    let mut keyboard = open_for_writing(keys.as_ref());
+    keyboard.write_all(&[0x90, 64, 80]).unwrap();
+    assert_eq!(wait(&at_b, 3)[2], [0x98, 64, 80]);
+    drop(link);
+    assert_eq!(wait(&at_b, 4)[3], [0x88, 64, 0]);
+
+    // A file from before this choice.
+    let mut older: serde_json::Value = serde_json::from_str(&saved()).unwrap();
+    older.as_object_mut().unwrap().remove("keyboard_channel");
+    fs::write(bench.settings(), older.to_string()).unwrap();
+    let ports = &bench.start().state().ports;
+    assert_eq!((ports.keyboard_channel, ports.keyboard.as_ref()), (None, Some(&keys)));
+    assert_eq!(wait(&at_a, 2).len(), 2, "the first channel had no more than its one key");
 }
 
 /// A port that was chosen and then not any more still gets the releases it

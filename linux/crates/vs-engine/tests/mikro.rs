@@ -560,6 +560,8 @@ fn nothing_but_the_yes_records() {
         Control::Select { strip: track(3) },
         Control::Mikro { on: false },
         Control::Mikro { on: true },
+        Control::KeyboardChannel { channel: Some(8) },
+        Control::KeyboardChannel { channel: None },
     ] {
         b.engine.control(control, b.now).unwrap();
         b.run(1000);

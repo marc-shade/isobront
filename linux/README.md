@@ -98,6 +98,15 @@ device or a named pipe. Messages that load a sound on a synthesizer (program
 change, bank select) never go to the recorder, where they would load a scene or
 an effect.
 
+"Keys" beside the keyboard's port chooses the channel that a keyboard on a port
+of its own plays on: "as played", which is the channel that it sends, or one of
+the channels 1 to 16. Its keys, wheels, pedals and program changes then all go
+to the synthesizer of that channel, and with Capture on into the song. The
+recorder gets nothing from the keyboard, so on a channel without a synthesizer
+of its own the keyboard is silent. When the choice changes, held keys and the
+pedal end on the channel where they sound. Notes that come through the
+recorder's port stay on their channels. This choice is kept with the ports.
+
 Controllers that the recorder takes as mixer moves are sent to it only while
 "Mixer moves" is on. It is off for files of other programs. A save writes the
 choice into a file `NAME.moves` beside the song, because the Atari version
@@ -152,6 +161,7 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl song notes 2 3         vsctl song remove 2 3.1 C4
     vsctl song play              vsctl song port 2 "D-20 MIDI 1"
     vsctl song save              vsctl song keyboard recorder
+    vsctl song keyboard-channel 9      vsctl song keyboard-channel as-played
     vsctl surface "MIDI Mix MIDI 1"    vsctl surface none
     vsctl mikro                  vsctl mikro off
 

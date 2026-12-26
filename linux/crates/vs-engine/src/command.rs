@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use vs_proto::{AudioRead, Edit, Mix, Mmc, Param, Routes, Strip, SyncGen, TrackStatus, Unit, UnitParam};
 
-/// What the windows and the Mikro have in common. The recorder is told
-/// nothing of it, and none of it can start a recording.
+/// What the windows and the Mikro have in common, and where the keyboard
+/// plays. The recorder is told nothing of it, and none of it can start a
+/// recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "control", rename_all = "snake_case")]
 pub enum Control {
@@ -29,6 +30,10 @@ pub enum Control {
     Select { strip: Strip },
     /// Use the Maschine Mikro when it is plugged in, or leave it alone.
     Mikro { on: bool },
+    /// Play what comes from the keyboard's own port on this channel, from 0,
+    /// or without one as it is played. See
+    /// [`Ports::keyboard_channel`](crate::Ports::keyboard_channel).
+    KeyboardChannel { channel: Option<u8> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -245,6 +245,7 @@ impl Link {
                 Err(why) => (Settings::default(), Some(format!("{NOT_KEPT}: {why}"))),
             };
         engine.ports().keyboard.clone_from(&chosen.keyboard);
+        engine.ports().keyboard_channel = chosen.keyboard_channel;
         engine.ports().surface.clone_from(&chosen.surface);
         engine.ports().synths.clone_from(&chosen.synths);
         engine.mikro_chosen(chosen.mikro.on, chosen.mikro.mode);
@@ -554,11 +555,13 @@ impl Worker {
         let mikro = MikroChoice::of(engine.state());
         let old = &self.chosen;
         let same = ports.keyboard == old.keyboard
+            && ports.keyboard_channel == old.keyboard_channel
             && ports.surface == old.surface
             && ports.synths == old.synths
             && mikro == old.mikro;
         let chosen = (!same).then(|| Settings {
             keyboard: ports.keyboard.clone(),
+            keyboard_channel: ports.keyboard_channel,
             surface: ports.surface.clone(),
             synths: ports.synths.clone(),
             mikro,
@@ -975,6 +978,35 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(told, OFF);
+    }
+
+    /// Only that channel's synthesizer hears it. The recorder does not, also
+    /// when the channel has none.
+    #[test]
+    fn a_keyboard_on_a_chosen_channel_is_heard_there_and_not_at_the_recorder() {
+        let _alone = crate::alone();
+        let folder = Folder::new("channel");
+        let ((path, mut heard), (keys, _at_keys)) = (folder.pipe("recorder"), folder.pipe("keys"));
+        let ((synth, mut at_synth), (other, mut at_other)) = (folder.pipe("synth"), folder.pipe("other"));
+        let mut worker = online(&path);
+        command(&mut worker, Command::Keyboard { port: Some(keys) });
+        command(&mut worker, Command::Synth { channel: 8, port: Some(synth) });
+        command(&mut worker, Command::Synth { channel: 0, port: Some(other) });
+        let mut plays_on = |channel, bytes: &[u8]| {
+            let now = worker.shared.now();
+            let mut engine = lock(&worker.shared.engine);
+            engine.control(Control::KeyboardChannel { channel }, now).unwrap();
+            engine.keyboard(bytes, now);
+            drop(engine);
+            worker.transmit();
+            assert_eq!(worker.chosen.keyboard_channel, channel);
+            (notes(&mut at_synth), notes(&mut at_other))
+        };
+        let (none, vec) = (Vec::<Vec<u8>>::new, |notes: &[[u8; 3]]| notes.iter().map(Vec::from).collect());
+        assert_eq!(plays_on(Some(8), &ON), (vec(&[[0x98, 60, 100]]), none()));
+        assert_eq!(plays_on(None, &[62, 90]), (vec(&[[0x88, 60, 0]]), vec(&[[0x90, 62, 90]])));
+        assert_eq!(plays_on(Some(9), &[64, 80]), (none(), vec(&[[0x80, 62, 0]])));
+        assert_eq!(notes(&mut heard), none());
     }
 
     /// A worker with the recorder's port and a mixer, and the ends of the

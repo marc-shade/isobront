@@ -6,7 +6,7 @@ use crate::{
     files::{place, replace, told},
     worker::{claim, lock},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fs::{self, File},
     io,
@@ -45,10 +45,19 @@ impl MikroChoice {
 #[serde(default)]
 pub(crate) struct Settings {
     pub keyboard: Option<String>,
+    /// From 0, as in [`Ports`](vs_engine::Ports::keyboard_channel).
+    #[serde(deserialize_with = "channel")]
+    pub keyboard_channel: Option<u8>,
     pub surface: Option<String>,
     /// For MIDI channels 1 to 16.
     pub synths: [Option<String>; 16],
     pub mikro: MikroChoice,
+}
+
+/// What is no channel is none, so that all else in the file still counts.
+fn channel<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    let number = serde_json::Value::deserialize(deserializer)?.as_u64();
+    Ok(number.filter(|number| *number < 16).map(|number| number as u8))
 }
 
 /// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.
@@ -68,8 +77,9 @@ impl Settings {
                 kept.clone_from(now);
             }
         }
-        let Self { keyboard, surface, synths, mikro: MikroChoice { on, mode } } = self;
+        let Self { keyboard, keyboard_channel, surface, synths, mikro: MikroChoice { on, mode } } = self;
         one(keyboard, &before.keyboard, &now.keyboard);
+        one(keyboard_channel, &before.keyboard_channel, &now.keyboard_channel);
         one(surface, &before.surface, &now.surface);
         for (channel, synth) in synths.iter_mut().enumerate() {
             one(synth, &before.synths[channel], &now.synths[channel]);
@@ -351,6 +361,7 @@ mod tests {
             }
             change(&|s| s.mikro.on = !s.mikro.on);
             change(&|s| s.mikro.mode = if round == 1 { MikroMode::Pads } else { MikroMode::Mute });
+            change(&|s| s.keyboard_channel = [Some(8), Some(0), None][round]);
         }
         all
     }
@@ -371,17 +382,40 @@ mod tests {
             folder.place(false).keep(&changed(before, now)).unwrap();
             let mut both = serde_json::to_value(mine).unwrap();
             let (before, now) = (serde_json::to_value(before).unwrap(), serde_json::to_value(now).unwrap());
-            let fields: Vec<String> = ["/keyboard", "/surface", "/mikro/on", "/mikro/mode"]
-                .map(str::to_owned)
-                .into_iter()
-                .chain((0..16).map(|channel| format!("/synths/{channel}")))
-                .collect();
+            let fields: Vec<String> =
+                ["/keyboard", "/keyboard_channel", "/surface", "/mikro/on", "/mikro/mode"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .chain((0..16).map(|channel| format!("/synths/{channel}")))
+                    .collect();
             for field in fields {
                 if before.pointer(&field) != now.pointer(&field) {
                     *both.pointer_mut(&field).unwrap() = now.pointer(&field).unwrap().clone();
                 }
             }
             assert_eq!(serde_json::to_value(folder.has()).unwrap(), both, "{index}");
+        }
+    }
+
+    /// Somebody can have written anything there, and a file from before this
+    /// choice does not have it. All else in it still counts.
+    #[test]
+    fn a_channel_that_is_none_leaves_the_rest_as_it_is() {
+        let folder = Folder::new("channel");
+        let read = |channel: &str| {
+            let text = format!(r#"{{"keyboard": "Keys"{channel}, "surface": "Mixer"}}"#);
+            fs::write(folder.file(), text).unwrap();
+            let has = folder.has();
+            assert_eq!((has.keyboard.as_deref(), has.surface.as_deref()), (Some("Keys"), Some("Mixer")));
+            has.keyboard_channel
+        };
+        assert_eq!(read(""), None, "from before");
+        for channel in 0..16 {
+            assert_eq!(read(&format!(r#", "keyboard_channel": {channel}"#)), Some(channel));
+        }
+        let none = ["null", "16", "255", "256", "264", "-1", "8.5", "1e99", r#""9""#, "true", "[8]", "{}"];
+        for text in none {
+            assert_eq!(read(&format!(r#", "keyboard_channel": {text}"#)), None, "{text}");
         }
     }
 

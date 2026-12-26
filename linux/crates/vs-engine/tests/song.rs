@@ -4,8 +4,8 @@ use common::{Bench, DEVICE};
 use serde_json::Value as Json;
 use std::time::Duration;
 use vs_engine::{
-    Clock, Command, Event, MAX_EVENTS, Motion, Note, Opened, Playback, Refusal, Song, SongCommand, SongError,
-    TICKS_PER_BAR,
+    Clock, Command, Control, Event, MAX_EVENTS, Motion, Note, Opened, Playback, Ports, Refusal, Song,
+    SongCommand, SongError, TICKS_PER_BAR,
 };
 use vs_proto::{Mmc, Param, Strip, mmc};
 
@@ -578,6 +578,311 @@ fn a_key_held_when_the_keyboard_goes_is_released() {
     b.engine.keyboard_gone(b.now);
     b.run(1);
     assert_eq!(messages(&b), [[0x90, 65, 100], [0x80, 65, 0]]);
+}
+
+/// The keyboard plays on this channel, from 0, or as it is played.
+fn plays_on(b: &mut Bench, channel: Option<u8>) -> Result<(), Refusal> {
+    b.engine.control(Control::KeyboardChannel { channel }, b.now)
+}
+
+/// A song that captures, with the keyboard on this channel.
+fn capturing(channel: Option<u8>) -> Bench {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    plays_on(&mut b, channel).unwrap();
+    b
+}
+
+#[test]
+fn all_that_the_keyboard_plays_is_on_the_chosen_channel() {
+    let played = |channel: Option<u8>| {
+        let mut b = capturing(channel);
+        // A key, and its release with running status; pitch wheel, wheel,
+        // key pressure, channel pressure and program.
+        keys(&mut b, &[0x90, 60, 100]);
+        b.run(100);
+        keys(&mut b, &[60, 0, 0xE0, 1, 64, 0xF8, 0xB0, 1, 30]);
+        keys(&mut b, &[0xA2, 60, 20, 0xD2, 40, 0xCF, 5]);
+        b.run(100);
+        song(&mut b, SongCommand::Stop).unwrap();
+        for (_, played) in &b.played {
+            assert_eq!(played.channel, played.message[0] & 15);
+            assert!(played.synth_only && played.from_keyboard && !played.ends_nothing);
+        }
+        let captured: Vec<_> = events(&b).iter().map(|(_, status, a, b)| (*status, *a, *b)).collect();
+        (messages(&b), captured)
+    };
+    let expected = |on: [u8; 3]| {
+        let [first, third, last] = on;
+        let all = [
+            (0x90 | first, 60, 100),
+            (0x90 | first, 60, 0),
+            (0xE0 | first, 1, 64),
+            (0xB0 | first, 1, 30),
+            (0xA0 | third, 60, 20),
+            (0xD0 | third, 40, 0),
+            (0xC0 | last, 5, 0),
+        ];
+        let message = |(status, a, b): (u8, u8, u8)| match status {
+            0xC0..=0xDF => vec![status, a],
+            _ => vec![status, a, b],
+        };
+        (all.map(message).to_vec(), all.to_vec())
+    };
+    assert_eq!(played(None), expected([0, 2, 15]), "as it is played");
+    for channel in 0..16 {
+        assert_eq!(played(Some(channel)), expected([channel; 3]));
+    }
+}
+
+/// Which controllers are the recorder's faders depends on the channel, and
+/// that is the one that the song gets.
+#[test]
+fn a_controller_is_the_recorders_by_the_channel_it_plays_on() {
+    // The pan of input 9, while channel 16 has no input.
+    let captured = |channel, status| {
+        let mut b = capturing(channel);
+        keys(&mut b, &[status, 70, 30]);
+        b.run(1);
+        assert_eq!(messages(&b).len(), 1, "it is heard");
+        events(&b).len()
+    };
+    assert_eq!((captured(None, 0xB8), captured(None, 0xBF)), (0, 1));
+    assert_eq!((captured(Some(15), 0xB8), captured(Some(8), 0xBF)), (1, 0));
+}
+
+#[test]
+fn what_the_keyboard_holds_ends_where_it_sounds_when_its_channel_changes() {
+    let mut b = capturing(None);
+    keys(&mut b, &[0xB0, 64, 127, 0x90, 60, 100, 0x91, 64, 90]);
+    b.run(100);
+    b.played.clear();
+    plays_on(&mut b, Some(8)).unwrap();
+    // Struck at once, by a keyboard that does not say its channel again.
+    keys(&mut b, &[67, 80]);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x80, 60, 0], [0xB0, 64, 0], [0x81, 64, 0], [0x98, 67, 80]]);
+    assert!(b.played.iter().all(|(_, p)| p.synth_only), "the recorder hears none of it");
+    // The hands leave the keys that ended, and the pedal: nobody hears that.
+    b.run(100);
+    b.played.clear();
+    keys(&mut b, &[0x80, 60, 0, 0xB0, 64, 0, 0x91, 64, 0]);
+    b.run(1);
+    assert_eq!(messages(&b), [[0; 0]; 0]);
+    keys(&mut b, &[67, 0]);
+    // Struck again they play on the new channel, and end there.
+    keys(&mut b, &[0x90, 60, 70, 0xB0, 64, 127]);
+    b.run(100);
+    keys(&mut b, &[0x80, 60, 0, 0xB0, 64, 0]);
+    b.run(100);
+    let again = [[0x98, 67, 0], [0x98, 60, 70], [0xB8, 64, 127], [0x88, 60, 0], [0xB8, 64, 0]].map(Vec::from);
+    assert_eq!(messages(&b), again);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let expected = [
+        (0, 0xB0, 64, 127),
+        (0, 0x90, 60, 100),
+        (0, 0x91, 64, 90),
+        (4, 0x80, 60, 0),
+        (4, 0x81, 64, 0),
+        (4, 0xB0, 64, 0),
+        (4, 0x98, 67, 80),
+        (9, 0x98, 67, 0),
+        (9, 0x98, 60, 70),
+        (9, 0xB8, 64, 127),
+        (14, 0x88, 60, 0),
+        (14, 0xB8, 64, 0),
+    ];
+    assert_eq!(events(&b), expected);
+    // The song that was captured leaves nothing sounding either.
+    song(&mut b, SongCommand::Capture { on: false }).unwrap();
+    song(&mut b, SongCommand::Locate { tick: 0 }).unwrap();
+    b.run(1);
+    b.played.clear();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(400);
+    assert_eq!((messages(&b).len(), hanging(&b)), (expected.len(), vec![]));
+}
+
+/// The bench does not look at the song between the strike and the choice.
+#[test]
+fn a_key_that_ends_with_its_channel_ends_at_the_tick_that_sounds() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 100]);
+    b.now += Duration::from_millis(105);
+    plays_on(&mut b, Some(8)).unwrap();
+    assert_eq!(events(&b), [(0, 0x90, 60, 100), (5, 0x80, 60, 0)]);
+}
+
+/// The hands leave a key after its channel changed. That says nothing about
+/// the same key of the song on the new channel.
+#[test]
+fn a_release_that_comes_after_the_change_does_not_end_the_songs_note() {
+    for choices in [&[Some(8)][..], &[Some(3), Some(8)], &[Some(3), None, Some(8)]] {
+        let mut b = Bench::online();
+        keys(&mut b, &[0x90, 60, 100]);
+        for channel in choices {
+            plays_on(&mut b, *channel).unwrap();
+        }
+        song(
+            &mut b,
+            SongCommand::Notes { remove: vec![], add: vec![Note { channel: 8, ..note(0, 96, 60) }] },
+        )
+        .unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        b.run(100);
+        assert_eq!(messages(&b), [[0x90, 60, 100], [0x80, 60, 0], [0x98, 60, 100]]);
+        keys(&mut b, &[0x80, 60, 0]);
+        b.run(100);
+        assert_eq!(hanging(&b), [(8, 60)], "it still sounds");
+        // One release was owed, and no more.
+        keys(&mut b, &[0x80, 60, 0]);
+        b.run(1);
+        assert_eq!(messages(&b).last(), Some(&vec![0x88, 60, 0]));
+    }
+}
+
+/// As from two hands on two keyboards with one cable: the key that was held
+/// before the change is let go behind the one struck after it.
+#[test]
+fn a_key_struck_again_before_its_release_does_not_ring_on() {
+    let mut b = Bench::online();
+    keys(&mut b, &[0x90, 60, 100]);
+    plays_on(&mut b, Some(8)).unwrap();
+    keys(&mut b, &[0x90, 60, 90, 0x80, 60, 0, 0x80, 60, 0]);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x90, 60, 100], [0x80, 60, 0], [0x98, 60, 90], [0x88, 60, 0]]);
+}
+
+#[test]
+fn a_keyboard_that_goes_ends_its_keys_on_the_chosen_channel() {
+    let mut b = capturing(Some(8));
+    keys(&mut b, &[0x90, 60, 100, 0xB1, 64, 127]);
+    b.run(100);
+    b.played.clear();
+    b.engine.command(Command::Keyboard { port: Some("another one".into()) }, b.now).unwrap();
+    // The other one plays there too.
+    keys(&mut b, &[0x92, 62, 90]);
+    b.run(100);
+    assert_eq!(messages(&b), [[0x88, 60, 0], [0xB8, 64, 0], [0x98, 62, 90]]);
+    b.played.clear();
+    b.engine.keyboard_gone(b.now);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x88, 62, 0]]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let ends: Vec<_> = events(&b).into_iter().filter(|e| e.1 < 0x90 || e.1 == 0xB8 && e.3 == 0).collect();
+    assert_eq!(ends, [(4, 0x88, 60, 0), (4, 0xB8, 64, 0), (9, 0x88, 62, 0)]);
+
+    // What was down on a keyboard that went is no matter of the next one, nor
+    // is the channel that it said last.
+    keys(&mut b, &[0x90, 60, 100]);
+    plays_on(&mut b, Some(9)).unwrap();
+    b.engine.keyboard_gone(b.now);
+    b.run(1);
+    b.played.clear();
+    keys(&mut b, &[61, 100, 0x80, 60, 0]);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x89, 60, 0]]);
+}
+
+#[test]
+fn a_channel_there_is_not_is_refused_and_the_same_one_ends_nothing() {
+    let mut b = Bench::online();
+    plays_on(&mut b, Some(15)).unwrap();
+    keys(&mut b, &[0x90, 60, 100]);
+    b.run(1);
+    b.played.clear();
+    for channel in [16, 255] {
+        assert_eq!(plays_on(&mut b, Some(channel)), Err(Refusal::OutOfRange));
+    }
+    plays_on(&mut b, Some(15)).unwrap();
+    b.run(1);
+    assert_eq!((b.engine.state().ports.keyboard_channel, messages(&b)), (Some(15), vec![]));
+    keys(&mut b, &[0x80, 60, 0]);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x8F, 60, 0]]);
+}
+
+/// They are on the channels that the recorder's port gives them.
+#[test]
+fn notes_from_the_recorders_port_stay_on_their_channels() {
+    let mut b = capturing(Some(8));
+    b.run(1);
+    b.engine.receive(&[0x94, 60, 9, 0x84, 60, 0], b.now);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0x94, 60, 9), (1, 0x84, 60, 0)]);
+}
+
+#[test]
+fn where_the_keyboard_plays_counts_on_a_port_of_its_own() {
+    let plays = |keyboard: Option<&str>, recorder: Option<&str>, keyboard_channel| {
+        let (keyboard, recorder) = (keyboard.map(Into::into), recorder.map(Into::into));
+        let ports = Ports { keyboard, recorder, keyboard_channel, ..Ports::default() };
+        (ports.keyboard_is_apart(), ports.keyboard_plays())
+    };
+    let as_played = || "as played".to_owned();
+    assert_eq!(plays(None, None, Some(8)), (false, as_played()));
+    assert_eq!(plays(None, Some("Cable"), Some(8)), (false, as_played()));
+    assert_eq!(plays(Some("Cable"), Some("Cable"), Some(8)), (false, as_played()));
+    assert_eq!(plays(Some("Keys"), Some("Cable"), None), (true, as_played()));
+    assert_eq!(plays(Some("Keys"), Some("Cable"), Some(8)), (true, "channel 9".into()));
+    assert_eq!(plays(Some("Keys"), None, Some(0)), (true, "channel 1".into()));
+}
+
+/// A window from before this choice does not tell it.
+#[test]
+fn a_state_without_the_keyboards_channel_is_as_played() {
+    let ports = Ports { keyboard: Some("Keys".into()), keyboard_channel: Some(8), ..Ports::default() };
+    let mut text = serde_json::to_value(&ports).unwrap();
+    assert_eq!(text["keyboard_channel"], 8, "from 0, as all channels there");
+    assert_eq!(serde_json::from_value::<Ports>(text.clone()).unwrap(), ports);
+    text.as_object_mut().unwrap().remove("keyboard_channel");
+    let older: Ports = serde_json::from_value(text).unwrap();
+    assert_eq!(older, Ports { keyboard_channel: None, ..ports });
+}
+
+/// Whatever is chosen, and whatever is open meanwhile: the recorder gets the
+/// same bytes at the same times as without the choice, and none that record.
+#[test]
+fn the_recorder_is_told_nothing_of_where_the_keyboard_plays() {
+    let sent = |choices: &[Option<u8>]| {
+        let mut b = Bench::online();
+        b.arm(0b101);
+        add(&mut b, &[Note { channel: 8, ..note(12, 6, 60) }]);
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        b.sent.clear();
+        let mut choices = choices.iter();
+        let mut choose = |b: &mut Bench| {
+            if let Some(channel) = choices.next() {
+                plays_on(b, *channel).unwrap();
+            }
+            keys(b, &[0x90, 60, 100, 0xB0, 7, 20, 0xB0, 64, 127, 0xC0, 5, 0x90, 60, 0]);
+            b.run(500);
+        };
+        // At rest, with the question before a recording, and while it plays.
+        choose(&mut b);
+        b.engine.control(Control::Ask, b.now).unwrap();
+        let question = b.engine.state().question.clone().unwrap();
+        choose(&mut b);
+        let open = b.engine.state().question.clone().unwrap();
+        assert_eq!((open.number, open.answered), (question.number, false));
+        press(&mut b, Mmc::Play);
+        choose(&mut b);
+        choose(&mut b);
+        press(&mut b, Mmc::Stop);
+        b.run(500);
+        // The song's notes go to its port too, and none of the keyboard's.
+        let notes = b.played.into_iter().filter(|(_, played)| !played.synth_only);
+        (b.sent, notes.collect::<Vec<_>>())
+    };
+    let without = sent(&[]);
+    let told = |action| without.0.iter().any(|(_, m)| *m == mmc(DEVICE, action));
+    assert!(told(Mmc::Play) && !told(Mmc::Record), "it is told what it is to do");
+    let song: Vec<_> = without.1.iter().map(|(_, played)| played.message.clone()).collect();
+    assert_eq!(song, [[0x98, 60, 100], [0x88, 60, 0]]);
+    assert_eq!(sent(&[Some(8), Some(0), None, Some(15)]), without);
 }
 
 #[test]

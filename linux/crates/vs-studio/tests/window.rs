@@ -91,6 +91,7 @@ impl Desk for Fake {
                 state.chosen += 1;
             }
             Control::Mikro { on } => state.mikro.on = on,
+            Control::KeyboardChannel { channel } => state.ports.keyboard_channel = channel,
         }
         Ok(())
     }
@@ -2518,6 +2519,102 @@ fn ports_for_synthesizers_and_the_keyboard_are_chosen() {
     fake.change(|s| s.ports.troubles = vec!["Juno-60 cannot be opened.".into()]);
     w.run();
     assert!(shown(&w, "Juno-60 cannot be opened."));
+}
+
+#[test]
+fn the_keyboards_channel_is_chosen_beside_its_port() {
+    let fake = Fake::online();
+    let chosen = |fake: &Fake| fake.state().ports.keyboard_channel;
+    let keyboard = |port: &str| fake.change(|s| s.ports.keyboard = Some(port.into()));
+    fake.change(|s| s.ports.recorder = Some("Cable".into()));
+    let off = |w: &Harness<'_, Console>| w.get_by_label("Keys: as played").accesskit_node().is_disabled();
+    let mut w = arrange_page(&fake);
+    assert!(off(&w), "notes from the recorder's port stay on their channels");
+    let says = |w: &mut Harness<'_, Console>, text: &str| {
+        w.get_by_label("Keys: as played").hover();
+        w.run_steps(60);
+        assert!(shown(w, text));
+    };
+    says(&mut w, "Only a keyboard with a port of its own can play on another channel.");
+    keyboard("Keys");
+    w.run();
+    assert!(!off(&w));
+    says(&mut w, "The channel that the keys, wheels and pedals of the keyboard play on.");
+    w.get_by_label("Keys: as played").click();
+    w.run();
+    w.get_by_label("Channel 9").click();
+    w.run();
+    assert_eq!(chosen(&fake), Some(8));
+    assert!(shown(&w, "Keys: channel 9") && !shown(&w, "Channel 9"), "the list is closed");
+    keyboard("Cable");
+    w.run();
+    assert!(off(&w), "it is kept and does not count there");
+    keyboard("Keys");
+    w.run();
+
+    // With the keyboard of the computer, right behind the port.
+    w.get_by_label("Keyboard: Keys, not plugged in").focus();
+    w.run();
+    press(&mut w, &[Key::Tab]);
+    assert!(w.get_by_label("Keys: channel 9").is_focused());
+    press(&mut w, &[Key::Enter]);
+    assert!(lit(&w, "Channel 9") && !lit(&w, "Channel 8") && !lit(&w, "As played"));
+    press(&mut w, &[Key::Tab]);
+    assert!(w.get_by_label("As played").is_focused());
+    press(&mut w, &[Key::Enter]);
+    assert_eq!((chosen(&fake), shown(&w, "Keys: as played")), (None, true));
+    assert!(!shown(&w, "As played"), "the list is closed");
+    assert_eq!(fake.take(), [], "nothing for the recorder");
+
+    // However wide the window is, it stands beside the port.
+    fake.change(|s| s.ports.keyboard_channel = Some(15));
+    for width in (9..=25).map(|width| width as f32 * 100.0) {
+        let mut w = window_of("none", &fake, vec2(width, 460.0), 1.0);
+        press(&mut w, &[Key::Num6]);
+        let port = w.get_by_label("Keyboard: Keys, not plugged in").rect();
+        let button = w.get_by_label("Keys: channel 16").rect();
+        let name = w.get_by_label("Keyboard").rect();
+        assert!((port.center().y - button.center().y).abs() < 1.0, "{width}: {port} {button}");
+        assert!((port.center().y - name.center().y).abs() < 2.0, "{width}: {port} {name}");
+        assert!((0.0..20.0).contains(&(button.left() - port.right())), "{width}: {port} {button}");
+        assert!(button.right() < width, "{width}: {button}");
+    }
+    // The whole list has room in the narrowest and lowest one.
+    let mut w = window_of("none", &fake, vec2(900.0, 460.0), 1.0);
+    press(&mut w, &[Key::Num6]);
+    w.get_by_label("Keys: channel 16").click();
+    w.run();
+    let whole = egui::Rect::from_min_size(Pos2::ZERO, vec2(900.0, 460.0));
+    for text in (1..=16).map(|channel| format!("Channel {channel}")).chain(["As played".into()]) {
+        assert!(whole.contains_rect(w.get_by_label(&text).rect()), "{text}");
+    }
+    let line = |channel| w.get_by_label(&format!("Channel {channel}")).rect().center().y;
+    assert!(line(1) == line(4) && line(4) < line(5), "four in a line");
+}
+
+/// A desk that takes no choices, as an older one or one that went away.
+struct Closed(Fake);
+
+impl Desk for Closed {
+    fn state(&self) -> Arc<State> {
+        self.0.state()
+    }
+    fn send(&self, command: Command) -> Result<u64, SendError> {
+        self.0.send(command)
+    }
+}
+
+#[test]
+fn a_keyboards_channel_that_is_refused_says_why() {
+    let fake = Fake::online();
+    fake.change(|s| s.ports.keyboard = Some("Keys".into()));
+    let mut w = window_at("none", Closed(fake), vec2(1600.0, 900.0), 1.0);
+    press(&mut w, &[Key::Num6]);
+    w.get_by_label("Keys: as played").click();
+    w.run();
+    w.get_by_label("Channel 9").click();
+    w.run();
+    assert!(shown(&w, &Refusal::NotConnected.to_string()));
 }
 
 #[test]

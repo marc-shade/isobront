@@ -337,6 +337,7 @@ impl Engine {
                 }
                 self.state.mikro.on = on;
             }
+            Control::KeyboardChannel { channel } => return self.keyboard_plays_on(channel),
         }
         Ok(())
     }

@@ -78,8 +78,12 @@ pub(super) struct Sequencer {
     /// Captured events that lie ahead of the place that plays. The keyboard
     /// sounded them already, so the song leaves them out once.
     ahead: Vec<Event>,
-    /// Keys and pedals that are down on the keyboard.
+    /// Keys and pedals that are down on the keyboard, on the channels that
+    /// they have there.
     held: Keys,
+    /// Those that were down when it got another channel. They ended there and
+    /// then, so their own release is for nobody.
+    ended: Keys,
     /// The first revision of the song that is open now.
     since: u64,
     keyboard: Parser,
@@ -112,6 +116,7 @@ impl Default for Sequencer {
             keys: BTreeMap::new(),
             ahead: Vec::new(),
             held: Keys::default(),
+            ended: Keys::default(),
             since: 0,
             keyboard: Parser::default(),
             out: Vec::new(),
@@ -705,20 +710,48 @@ impl Engine {
         self.run_song();
         for byte in bytes {
             let Some(Incoming::Channel { status, a, b }) = self.seq.keyboard.feed(*byte) else { continue };
-            let message = Event { tick: 0, status, a, b }.message();
-            self.seq.held.follow(&message);
-            self.seq.out.push(Played {
-                channel: status & 15,
-                message,
-                synth_only: true,
-                from_keyboard: true,
-                ends_nothing: false,
-            });
-            // Its volume pedal is not the recorder's fader.
-            if !(self.state.session.moves && moves_mixer(status, a)) {
-                self.capture(status, a, b);
+            let message = [status, a, b];
+            if self.seq.held.follow(&message) || !self.seq.ended.follow(&message) {
+                self.play_keyboard(message, true);
             }
         }
+    }
+
+    /// Plays a message of the keyboard on the channel that is chosen for it,
+    /// and captures it there. `from_keyboard` is as in [`Played`].
+    fn play_keyboard(&mut self, [status, a, b]: [u8; 3], from_keyboard: bool) {
+        let channel = self.state.ports.keyboard_channel.unwrap_or(status & 15);
+        let status = status & 0xF0 | channel;
+        let message = Event { tick: 0, status, a, b }.message();
+        self.seq.out.push(Played { channel, message, synth_only: true, from_keyboard, ends_nothing: false });
+        // Its volume pedal is not the recorder's fader.
+        if !(self.state.session.moves && moves_mixer(status, a)) {
+            self.capture(status, a, b);
+        }
+    }
+
+    /// Ends what the keyboard holds down.
+    fn release_keyboard(&mut self) {
+        for message in self.seq.held.release(|_| true) {
+            // Made here and not played there: a port that has become the
+            // keyboard since gets it too.
+            self.play_keyboard(message, false);
+        }
+    }
+
+    /// The keyboard's own port plays on this channel from now on, or as it is
+    /// played. What it holds down ends where it sounds.
+    pub(super) fn keyboard_plays_on(&mut self, channel: Option<u8>) -> Result<(), Refusal> {
+        if channel.is_some_and(|channel| channel > 15) {
+            return Err(Refusal::OutOfRange);
+        }
+        if channel != self.state.ports.keyboard_channel {
+            self.run_song();
+            self.seq.ended.join(&self.seq.held);
+            self.release_keyboard();
+            self.state.ports.keyboard_channel = channel;
+        }
+        Ok(())
     }
 
     /// The keyboard's port went away, or another one was chosen. What it
@@ -726,22 +759,8 @@ impl Engine {
     pub fn keyboard_gone(&mut self, now: Duration) {
         self.now = now;
         self.run_song();
-        self.seq.keyboard = Parser::default();
-        for [status, a, b] in self.seq.held.release(|_| true) {
-            let message = vec![status, a, b];
-            self.seq.out.push(Played {
-                channel: status & 15,
-                message,
-                synth_only: true,
-                // Made here and not played there: a port that has become the
-                // keyboard since gets it too.
-                from_keyboard: false,
-                ends_nothing: false,
-            });
-            if !(self.state.session.moves && moves_mixer(status, a)) {
-                self.capture(status, a, b);
-            }
-        }
+        (self.seq.keyboard, self.seq.ended) = (Parser::default(), Keys::default());
+        self.release_keyboard();
     }
 
     /// A change of the recorder's mixer, made here or on the recorder.

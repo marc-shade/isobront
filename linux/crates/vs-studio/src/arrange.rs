@@ -8,18 +8,20 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{
-    Align2, Button, DragValue, Id, Key, Modifiers, Popup, Rect, RichText, Role, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, TextWrapMode, Ui, WidgetInfo, pos2, vec2,
+    Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modifiers, Popup, Rect, RichText, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextWrapMode, Ui, WidgetInfo, pos2, vec2,
 };
 use std::{mem, sync::Arc};
 use vs_engine::{
-    Clip, Clock, Command, Link, MAX_BARS, Opened, Playback, Session, SongCommand, State, TEMPI,
-    TICKS_PER_BAR, TICKS_PER_BEAT,
+    Clip, Clock, Command, Control, Link, MAX_BARS, Opened, Playback, Ports, Session, SongCommand, State,
+    TEMPI, TICKS_PER_BAR, TICKS_PER_BEAT,
 };
-use vs_link::SongFiles;
+use vs_link::{Desk, SongFiles};
 
 const LABEL: f32 = 150.0;
 const HEAD: f32 = 18.0;
+/// Room for the keyboard's name, port and channel.
+const KEYBOARD: f32 = 370.0;
 const CELL: f32 = 30.0;
 /// Room for the bar that scrolls the bars.
 const SCROLL: f32 = 10.0;
@@ -176,7 +178,7 @@ impl Arrange {
     }
 
     /// `free` is whether the keyboard belongs to the page.
-    pub fn ui(&mut self, ui: &mut Ui, state: &State, free: bool) -> Vec<Command> {
+    pub fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, free: bool) -> Vec<Command> {
         let session = &state.session;
         let (mut wishes, mut commands) = (Vec::new(), Vec::new());
         self.follow(session);
@@ -190,13 +192,22 @@ impl Arrange {
             ui.add_space(10.0);
             self.settings(ui, session, &mut wishes);
             ui.add_space(10.0);
-            ui.label(RichText::new("Keyboard").color(theme::DIM));
-            let (rect, _) = ui.allocate_exact_size(vec2(170.0, 26.0), Sense::hover());
-            let id = ui.scope_id().with("keyboard");
-            let ports = &state.ports;
-            if let Some(port) = port(ui, id, rect, "Keyboard", RECORDER, &ports.keyboard, &ports.inputs) {
-                commands.push(Command::Keyboard { port });
-            }
+            // Its name, its port and its channel go to the next line together.
+            let layout = Layout::left_to_right(Align::Center);
+            ui.allocate_ui_with_layout(vec2(KEYBOARD, 26.0), layout, |ui| {
+                ui.label(RichText::new("Keyboard").color(theme::DIM));
+                let (rect, _) = ui.allocate_exact_size(vec2(170.0, 26.0), Sense::hover());
+                let id = ui.scope_id().with("keyboard");
+                let ports = &state.ports;
+                if let Some(port) = port(ui, id, rect, "Keyboard", RECORDER, &ports.keyboard, &ports.inputs) {
+                    commands.push(Command::Keyboard { port });
+                }
+                if let Some(channel) = keyboard_channel(ui, ports)
+                    && let Err(why) = desk.control(Control::KeyboardChannel { channel })
+                {
+                    self.tell(false, why.to_string(), session);
+                }
+            });
         });
         self.status(ui, state);
 
@@ -697,6 +708,35 @@ impl Arrange {
 
 fn play_or_stop(session: &Session) -> SongCommand {
     if session.playback == Playback::Stopped { SongCommand::Play } else { SongCommand::Stop }
+}
+
+/// A button that shows where the keyboard plays and opens the list of the
+/// channels. Returns the new choice.
+fn keyboard_channel(ui: &mut Ui, ports: &Ports) -> Option<Option<u8>> {
+    let button = Button::new(format!("Keys: {}", ports.keyboard_plays()));
+    let button = ui
+        .add_enabled(ports.keyboard_is_apart(), button)
+        .on_hover_text("The channel that the keys, wheels and pedals of the keyboard play on.")
+        .on_disabled_hover_text("Only a keyboard with a port of its own can play on another channel.");
+    let mut wanted = None;
+    Popup::menu(&button).show(|ui| {
+        let mut choice = |ui: &mut Ui, channel: Option<u8>, text: &str| {
+            if ui.selectable_label(ports.keyboard_channel == channel, text).clicked() {
+                wanted = Some(channel);
+                ui.close();
+            }
+        };
+        choice(ui, None, "As played");
+        Grid::new("keyboard channel").show(ui, |ui| {
+            for channel in 0..16 {
+                choice(ui, Some(channel), &format!("Channel {}", channel + 1));
+                if channel % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
+    wanted
 }
 
 /// A button that shows a MIDI port and opens the list of them. Returns the

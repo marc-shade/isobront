@@ -100,6 +100,9 @@ The ARRANGE page is a sequencer: 16 channels by bars.
   MIDI clock (SESSION page).
 - At the left of each channel choose where it plays: the recorder's port, or a
   port of its own for a synthesizer. The keyboard can have its own port too.
+- "Keys" beside the keyboard's port chooses the channel that such a keyboard
+  plays on. Choose the channel of a synthesizer when the keys are silent. "As
+  played" is the channel that the keyboard sends.
 - With Capture on, what you play on the keyboard and move on the mixer while
   the song plays goes into the song.
 - Enter opens the notes of a bar. `C` copies a bar, `V` pastes it into an empty
@@ -262,7 +265,7 @@ program.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix, and how the Mikro is used | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, and how the Mikro is used | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 

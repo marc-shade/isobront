@@ -450,6 +450,10 @@ mod outline {
 pub struct Ports {
     /// The chosen keyboard. Without one, notes are taken from the recorder's port.
     pub keyboard: Option<String>,
+    /// The channel, from 0, on which all plays that comes from the keyboard's
+    /// own port. Without one it plays on the channels that it has there. See
+    /// [`keyboard_is_apart`](Self::keyboard_is_apart).
+    pub keyboard_channel: Option<u8>,
     /// The port of each channel's synthesizer.
     pub synths: [Option<String>; 16],
     /// The mixer whose controls move the recorder's. See [`Surface`].
@@ -463,6 +467,23 @@ pub struct Ports {
     pub outputs: Vec<String>,
     /// What cannot be used, one sentence each.
     pub troubles: Vec<String>,
+}
+
+impl Ports {
+    /// Whether the chosen keyboard has a port of its own. Only there
+    /// [`keyboard_channel`](Self::keyboard_channel) counts: what comes
+    /// through the recorder's port stays on its channels.
+    pub fn keyboard_is_apart(&self) -> bool {
+        self.keyboard.is_some() && self.keyboard != self.recorder
+    }
+
+    /// Where the keyboard plays now, in words.
+    pub fn keyboard_plays(&self) -> String {
+        match self.keyboard_channel.filter(|_| self.keyboard_is_apart()) {
+            Some(channel) => format!("channel {}", channel + 1),
+            None => "as played".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
