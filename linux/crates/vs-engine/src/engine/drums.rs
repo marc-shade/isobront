@@ -1,6 +1,7 @@
 //! PAD MODE of a Maschine Mikro: its pads play the Tracker's sounds on this
 //! computer, and what they play goes into the song. The sound itself is made
 //! elsewhere. Here is what the engine does with what it is told about it.
+//! A song that plays here goes on in the other modes, and PLAY ends it.
 
 use super::{
     Engine,
@@ -37,6 +38,11 @@ struct Caught {
 pub(super) struct Drums {
     /// PLAY was pressed: the song here is to play, or to stop.
     wish: Option<bool>,
+    /// The last PLAY was to end what plays here, and it was not seen to end
+    /// yet. The next one is not for it any more.
+    ends: bool,
+    /// When it was seen that what played here had ended by itself.
+    ended: Option<Duration>,
     /// The captured notes of the pads that are still down.
     caught: [Option<Caught>; 16],
 }
@@ -46,6 +52,14 @@ impl State {
     /// does not record.
     pub fn pads(&self) -> bool {
         self.mikro.open && self.mikro.mode == MikroMode::Pads && !self.record.is_on()
+    }
+
+    /// What PLAY of the Mikro ends on this computer without PAD MODE, if it
+    /// does that now. A recorder that runs comes first.
+    pub(super) fn play_ends(&self) -> Option<&'static str> {
+        let local = &self.mikro.local;
+        let here = local.plays() && !self.runs();
+        here.then_some(if local.span.is_some() { "PLAY stops the song" } else { "PLAY stops the sound" })
     }
 }
 
@@ -130,19 +144,30 @@ impl Engine {
     pub fn mikro_sound(&mut self, local: Local) {
         let heard = local.heard.map(|tick| tick / TICKS_PER_BEAT * TICKS_PER_BEAT);
         let there = self.state.mikro.open;
-        self.state.mikro.local = if there { Local { heard, ..local } } else { Local::default() };
+        let local = if there { Local { heard, ..local } } else { Local::default() };
+        let played = std::mem::replace(&mut self.state.mikro.local, local).plays();
+        if !self.state.mikro.local.plays() {
+            let drums = &mut self.player.drums;
+            if played && !drums.ends {
+                drums.ended = Some(self.now);
+            }
+            drums.ends = false;
+        }
     }
 
-    /// PLAY was pressed in PAD MODE: the song here is to play, or to stop.
-    /// It is told once.
+    /// PLAY was pressed: the song here is to play, or what plays here is to
+    /// stop. It is told once.
     pub fn take_song_wish(&mut self) -> Option<bool> {
         self.player.drums.wish.take()
     }
 
     /// The output was told the wish and did not take it: it went away since
-    /// PLAY was pressed.
+    /// PLAY was pressed. In another mode there is nothing left to end then.
     pub fn mikro_song_not_taken(&mut self) {
-        self.mikro_says(NO_OUTPUT);
+        self.player.drums.ends = false;
+        if self.state.mikro.mode == MikroMode::Pads {
+            self.mikro_says(NO_OUTPUT);
+        }
     }
 
     /// PLAY in PAD MODE, while nothing of the recorder runs. A second press
@@ -156,6 +181,20 @@ impl Engine {
         let plays = local.span.is_some();
         let drums = &mut self.player.drums;
         drums.wish = Some(!drums.wish.unwrap_or(plays));
+        drums.ends = drums.wish == Some(false);
+    }
+
+    /// PLAY in another mode, pressed at `at`, while nothing of the recorder
+    /// runs. It is for what plays here, or for what played here when it was
+    /// pressed. False if it is for the recorder.
+    pub(super) fn ends_here(&mut self, at: Duration) -> bool {
+        let plays = self.state.mikro.local.plays();
+        let drums = &mut self.player.drums;
+        if plays && !drums.ends {
+            (drums.wish, drums.ends) = (Some(false), true);
+            return true;
+        }
+        drums.ended.is_some_and(|ended| at < ended)
     }
 
     /// REC in PAD MODE. A note whose pad is still down keeps its length.
@@ -165,10 +204,11 @@ impl Engine {
         self.state.mikro.capture = on;
     }
 
-    /// PAD MODE is left, or the Mikro went away.
+    /// PAD MODE is left, or the Mikro went away. No song begins any more. One
+    /// that plays goes on, unless PLAY has ended it.
     pub(super) fn drums_rest(&mut self) {
         self.capture_pads(false);
-        self.player.drums.wish = None;
+        self.player.drums.wish.take_if(|play| *play);
         self.state.mikro.held = 0;
     }
 

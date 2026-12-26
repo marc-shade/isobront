@@ -1,12 +1,13 @@
 //! Which MIDI ports belong to the keyboard, the mixer and the synthesizers,
-//! and how the Mikro is used.
+//! how the Mikro is used, and where the Tracker's sound goes.
 
 use crate::{
     LinkError, SETTINGS_LOCK,
     files::{place, replace, told},
+    runtime_dir,
     worker::{claim, lock},
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
     io,
@@ -40,7 +41,56 @@ impl MikroChoice {
     }
 }
 
-/// What the user chose, kept between runs.
+/// The way that the Tracker's sound leaves this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputRoute {
+    #[serde(rename = "spdif")]
+    Optical,
+    Line,
+    Hdmi,
+}
+
+/// A display, by its name and by what plays on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputDisplay {
+    pub label: String,
+    pub pcm: String,
+}
+
+/// The sound output of the Tracker as the user chose it. What he did not
+/// choose is None: there the program looks for one by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputChoice {
+    #[serde(deserialize_with = "or_none")]
+    pub route: Option<OutputRoute>,
+    /// The PCM for S/PDIF, and the one for the line output.
+    #[serde(deserialize_with = "or_none")]
+    pub spdif: Option<String>,
+    #[serde(deserialize_with = "or_none")]
+    pub line: Option<String>,
+    /// Of those two, in Hz.
+    #[serde(deserialize_with = "or_none")]
+    pub rate: Option<u32>,
+    #[serde(deserialize_with = "or_none")]
+    pub display: Option<OutputDisplay>,
+    #[serde(deserialize_with = "or_none")]
+    pub hdmi_rate: Option<u32>,
+}
+
+/// What the user chose with one click, or with one name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputPart {
+    /// The way out, and what plays there: its PCM or its display.
+    Route,
+    /// The sample rate of S/PDIF and of the line output.
+    Rate,
+    HdmiRate,
+}
+
+/// What the user chose, kept between runs. An older program leaves out what
+/// it does not know, and so does this one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
@@ -52,12 +102,19 @@ pub(crate) struct Settings {
     /// For MIDI channels 1 to 16.
     pub synths: [Option<String>; 16],
     pub mikro: MikroChoice,
+    #[serde(deserialize_with = "or_none")]
+    pub output: OutputChoice,
 }
 
 /// What is no channel is none, so that all else in the file still counts.
 fn channel<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
     let number = serde_json::Value::deserialize(deserializer)?.as_u64();
     Ok(number.filter(|number| *number < 16).map(|number| number as u8))
+}
+
+/// So it is with what cannot be meant here, or what is not known here.
+fn or_none<'de, T: DeserializeOwned + Default, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+    Ok(T::deserialize(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
 /// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.
@@ -77,7 +134,8 @@ impl Settings {
                 kept.clone_from(now);
             }
         }
-        let Self { keyboard, keyboard_channel, surface, synths, mikro: MikroChoice { on, mode } } = self;
+        let Self { keyboard, keyboard_channel, surface, synths, mikro: MikroChoice { on, mode }, output } =
+            self;
         one(keyboard, &before.keyboard, &now.keyboard);
         one(keyboard_channel, &before.keyboard_channel, &now.keyboard_channel);
         one(surface, &before.surface, &now.surface);
@@ -86,6 +144,18 @@ impl Settings {
         }
         one(on, &before.mikro.on, &now.mikro.on);
         one(mode, &before.mikro.mode, &now.mikro.mode);
+        // A file without any output is from an older program, or nobody chose
+        // one yet. Then all that this window has goes in.
+        let none = OutputChoice::default();
+        let (before, now) = (&before.output, &now.output);
+        let before = if before != now && *output == none { &none } else { before };
+        let OutputChoice { route, spdif, line, rate, display, hdmi_rate } = output;
+        one(route, &before.route, &now.route);
+        one(spdif, &before.spdif, &now.spdif);
+        one(line, &before.line, &now.line);
+        one(rate, &before.rate, &now.rate);
+        one(display, &before.display, &now.display);
+        one(hdmi_rate, &before.hdmi_rate, &now.hdmi_rate);
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -107,7 +177,9 @@ impl Settings {
 /// this, when its choice could not be kept.
 pub const NOT_KEPT: &str = "The choice is not kept";
 
-/// Where a window without a link keeps whether it uses the Mikro.
+/// Where a window keeps what is chosen in it and not in its link: the sound
+/// output, and without a link also whether it uses the Mikro.
+#[derive(Clone, Debug)]
 pub struct Kept {
     /// As from [`settings_file`].
     pub settings: PathBuf,
@@ -239,11 +311,18 @@ impl Keeper {
 
     /// The user chose this.
     pub fn keep(&self, now: &Settings) {
+        self.keep_from(now, |_| ());
+    }
+
+    /// The same. What `had` takes out of what the window had before is written
+    /// also when it did not change here.
+    fn keep_from(&self, now: &Settings, had: impl FnOnce(&mut Settings)) {
         let mut choices = lock(&self.choices);
         if choices.given.is_some() {
             return;
         }
-        let before = std::mem::replace(&mut choices.now, now.clone());
+        let mut before = std::mem::replace(&mut choices.now, now.clone());
+        had(&mut before);
         choices.made.push((before, now.clone()));
         self.wake();
     }
@@ -281,6 +360,79 @@ impl Drop for Keeper {
             // A panic there was already printed by the panic handler.
             let _ = writer.join();
         }
+    }
+}
+
+/// Keeps the sound output that the user chose with the other settings.
+pub struct OutputKeeper {
+    keeper: Option<Keeper>,
+    /// What was read, with what was chosen here since.
+    chosen: Settings,
+    trouble: Arc<Mutex<Option<String>>>,
+}
+
+impl OutputKeeper {
+    /// Begins with what was chosen the last time. `changed` is called on
+    /// another thread, after each attempt to write.
+    pub fn start(kept: Kept, changed: impl Fn() + Send + 'static) -> Self {
+        let trouble = Arc::<Mutex<Option<String>>>::default();
+        let chosen = Settings::load(&kept.settings).unwrap_or_else(|why| {
+            *lock(&trouble) = Some(why);
+            Settings::default()
+        });
+        let told = {
+            let trouble = trouble.clone();
+            move |why| {
+                *lock(&trouble) = why;
+                changed();
+            }
+        };
+        let keeper = kept.runtime_dir.map_or_else(runtime_dir, Ok).and_then(|runtime_dir| {
+            let file = kept.settings;
+            let place = Place { file: file.clone(), runtime_dir, renews: false };
+            Keeper::start(place, chosen.clone(), told).map_err(|e| LinkError::Io(file, e))
+        });
+        if let Err(why) = &keeper {
+            *lock(&trouble) = Some(why.to_string());
+        }
+        Self { keeper: keeper.ok(), chosen, trouble }
+    }
+
+    pub fn chosen(&self) -> &OutputChoice {
+        &self.chosen.output
+    }
+
+    /// The user chose this part just now, and has all of these. The part is
+    /// written also when it was the same here before, because another window
+    /// or an older program can have written something else meanwhile. A file
+    /// that cannot be read stays as it is.
+    pub fn keep(&mut self, output: OutputChoice, part: OutputPart) {
+        self.chosen.output = output;
+        let Some(keeper) = &self.keeper else { return };
+        let now = &self.chosen.output;
+        keeper.keep_from(&self.chosen, |had| {
+            let had = &mut had.output;
+            match (part, now.route) {
+                (OutputPart::Rate, _) => had.rate = None,
+                (OutputPart::HdmiRate, _) => had.hdmi_rate = None,
+                (OutputPart::Route, route) => {
+                    had.route = None;
+                    // Without a name or a display that of the file stays,
+                    // unless it was taken away here.
+                    match route {
+                        Some(OutputRoute::Optical) if now.spdif.is_some() => had.spdif = None,
+                        Some(OutputRoute::Line) if now.line.is_some() => had.line = None,
+                        Some(OutputRoute::Hdmi) if now.display.is_some() => had.display = None,
+                        _ => {}
+                    }
+                }
+            }
+        });
+    }
+
+    /// Why the choice could not be read or written.
+    pub fn trouble(&self) -> Option<String> {
+        lock(&self.trouble).clone()
     }
 }
 
@@ -362,6 +514,14 @@ mod tests {
             change(&|s| s.mikro.on = !s.mikro.on);
             change(&|s| s.mikro.mode = if round == 1 { MikroMode::Pads } else { MikroMode::Mute });
             change(&|s| s.keyboard_channel = [Some(8), Some(0), None][round]);
+            let ways = [Some(OutputRoute::Line), Some(OutputRoute::Hdmi), None];
+            change(&|s| s.output.route = ways[round]);
+            change(&|s| s.output.spdif = port("iec958:CARD=Card"));
+            change(&|s| s.output.line = port("line"));
+            change(&|s| s.output.rate = [Some(48000), Some(44100), None][round]);
+            let screen = |label| OutputDisplay { label, pcm: "hdmi:CARD=Card,DEV=0".into() };
+            change(&|s| s.output.display = port("Screen").map(screen));
+            change(&|s| s.output.hdmi_rate = [Some(44100), Some(32000), None][round]);
         }
         all
     }
@@ -387,9 +547,15 @@ mod tests {
                     .map(str::to_owned)
                     .into_iter()
                     .chain((0..16).map(|channel| format!("/synths/{channel}")))
+                    .chain(
+                        ["route", "spdif", "line", "rate", "display", "hdmi_rate"]
+                            .map(|name| format!("/output/{name}")),
+                    )
                     .collect();
+            // Without any output in the file all of it is new there.
+            let first = mine.output == OutputChoice::default() && before["output"] != now["output"];
             for field in fields {
-                if before.pointer(&field) != now.pointer(&field) {
+                if before.pointer(&field) != now.pointer(&field) || first && field.starts_with("/output/") {
                     *both.pointer_mut(&field).unwrap() = now.pointer(&field).unwrap().clone();
                 }
             }
@@ -416,6 +582,207 @@ mod tests {
         let none = ["null", "16", "255", "256", "264", "-1", "8.5", "1e99", r#""9""#, "true", "[8]", "{}"];
         for text in none {
             assert_eq!(read(&format!(r#", "keyboard_channel": {text}"#)), None, "{text}");
+        }
+    }
+
+    /// So it is with the sound output, and with each part of it.
+    #[test]
+    fn an_output_that_makes_no_sense_leaves_the_rest_as_it_is() {
+        let folder = Folder::new("output");
+        let read = |output: &str| {
+            let text = format!(r#"{{"keyboard": "Keys"{output}, "mikro": {{"mode": "pads"}}}}"#);
+            fs::write(folder.file(), text).unwrap();
+            let has = folder.has();
+            assert_eq!((has.keyboard.as_deref(), has.mikro.mode), (Some("Keys"), MikroMode::Pads));
+            has.output
+        };
+        let none = OutputChoice::default();
+        assert_eq!(read(""), none, "from before");
+        for text in ["null", "5", r#""line""#, "[]", "true"] {
+            assert_eq!(read(&format!(r#", "output": {text}"#)), none, "{text}");
+        }
+        let screen = OutputDisplay { label: "Screen".into(), pcm: "hdmi".into() };
+        let all = OutputChoice {
+            route: Some(OutputRoute::Optical),
+            spdif: Some("iec958".into()),
+            line: Some("default".into()),
+            rate: Some(48000),
+            display: Some(screen),
+            hdmi_rate: Some(32000),
+        };
+        let good = serde_json::to_value(&all).unwrap();
+        assert_eq!(good["route"], "spdif", "as the window names it");
+        assert_eq!(read(&format!(r#", "output": {good}"#)), all);
+        // One part of it is damaged, or is from a program that knows more.
+        for (part, bad) in [
+            ("route", r#""usb""#),
+            ("route", "1"),
+            ("spdif", "7"),
+            ("line", "{}"),
+            ("rate", r#""fast""#),
+            ("rate", "-1"),
+            ("display", r#""Screen""#),
+            ("display", r#"{"label": "Screen"}"#),
+            ("hdmi_rate", "[48000]"),
+        ] {
+            let (mut text, mut has) = (good.clone(), good.clone());
+            text[part] = serde_json::from_str(bad).unwrap();
+            has[part] = serde_json::Value::Null;
+            let read = serde_json::to_value(read(&format!(r#", "output": {text}"#))).unwrap();
+            assert_eq!(read, has, "{part} {bad}");
+        }
+    }
+
+    /// The window reads what it kept, and writes only what is chosen there.
+    /// The link of the same window writes to the same file.
+    #[test]
+    fn the_sound_output_is_kept_beside_the_other_settings() {
+        let _alone = crate::alone();
+        let folder = Folder::new("sound");
+        let kept = || Kept { settings: folder.file(), runtime_dir: Some(folder.0.join("runtime")) };
+        let start = || {
+            let (told, hears) = mpsc::channel();
+            // The keeper ends before the test does.
+            (OutputKeeper::start(kept(), move || _ = told.send(())), hears)
+        };
+        let ends = |keeper: OutputKeeper| begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+
+        // Nothing was kept yet, and nothing is written before a choice.
+        let (mut keeper, hears) = start();
+        assert_eq!((keeper.chosen(), keeper.trouble()), (&OutputChoice::default(), None));
+        let line = OutputChoice {
+            route: Some(OutputRoute::Line),
+            line: Some("default".into()),
+            ..OutputChoice::default()
+        };
+        assert!(!folder.file().exists());
+        keeper.keep(line.clone(), OutputPart::Route);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!((keeper.chosen(), folder.has().output), (&line, line.clone()));
+        // It had its turn in the folder that it was given.
+        assert!(folder.0.join("runtime").join(SETTINGS_LOCK).exists());
+        ends(keeper);
+
+        // Another window writes meanwhile. Each keeps what it chose.
+        let there = Settings { output: line.clone(), surface: Some("Mixer".into()), ..Settings::default() };
+        there.save(&folder.file()).unwrap();
+        let (mut keeper, hears) = start();
+        assert_eq!(keeper.chosen(), &line);
+        let theirs = Settings { keyboard: Some("Keys".into()), ..there.clone() };
+        let mut theirs = Settings { mikro: MikroChoice { on: false, mode: MikroMode::Pads }, ..theirs };
+        theirs.output.hdmi_rate = Some(32000);
+        folder.place(true).keep(&changed(&there, &theirs)).unwrap();
+        keeper.keep(OutputChoice { rate: Some(48000), ..line.clone() }, OutputPart::Rate);
+        hears.recv_timeout(LIMIT).unwrap();
+        theirs.output.rate = Some(48000);
+        assert_eq!((folder.has(), keeper.trouble()), (theirs, None));
+
+        // A file that cannot be read stays as it is, and the window says so.
+        // What was chosen goes in when it was mended.
+        ends(keeper);
+        fs::write(folder.file(), "{ not json").unwrap();
+        let (mut keeper, hears) = start();
+        let why = format!("The settings in {} cannot be read: ", folder.file().display());
+        assert!(keeper.trouble().is_some_and(|told| told.starts_with(&why)), "{:?}", keeper.trouble());
+        assert_eq!(keeper.chosen(), &OutputChoice::default());
+        keeper.keep(line.clone(), OutputPart::Route);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert!(keeper.trouble().is_some_and(|told| told.starts_with(&why)), "{:?}", keeper.trouble());
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), "{ not json");
+        fs::write(folder.file(), r#"{"keyboard": "Keys"}"#).unwrap();
+        keeper.keep(OutputChoice { rate: Some(32000), ..line.clone() }, OutputPart::Rate);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!(keeper.trouble(), None);
+        let output = OutputChoice { rate: Some(32000), ..line };
+        let has = Settings { keyboard: Some("Keys".into()), output, ..Settings::default() };
+        assert_eq!(folder.has(), has);
+        ends(keeper);
+    }
+
+    /// What is chosen last is what the file has, also when this window had the
+    /// same before. Of all else there it takes nothing away.
+    #[test]
+    fn a_choice_that_is_made_again_is_written_again() {
+        let _alone = crate::alone();
+        let folder = Folder::new("again");
+        let screen = |label: &str| OutputDisplay { label: label.into(), pcm: "hdmi".into() };
+        let mine = OutputChoice {
+            route: None,
+            spdif: Some("iec958".into()),
+            line: Some("default".into()),
+            rate: Some(48000),
+            display: Some(screen("Mine")),
+            hdmi_rate: Some(48000),
+        };
+        let theirs = OutputChoice {
+            route: None,
+            spdif: Some("spdif".into()),
+            line: Some("line".into()),
+            rate: Some(32000),
+            display: Some(screen("Theirs")),
+            hdmi_rate: Some(32000),
+        };
+        let ways = [OutputRoute::Optical, OutputRoute::Line, OutputRoute::Hdmi];
+        for (part, route) in [OutputPart::Route, OutputPart::Rate, OutputPart::HdmiRate]
+            .into_iter()
+            .flat_map(|part| ways.map(|route| (part, route)))
+        {
+            let mine = OutputChoice { route: Some(route), ..mine.clone() };
+            let has = |output: &OutputChoice| Settings {
+                output: output.clone(),
+                surface: Some("Mixer".into()),
+                ..Settings::default()
+            };
+            let start = || {
+                has(&mine).save(&folder.file()).unwrap();
+                let (told, hears) = mpsc::channel();
+                let runtime_dir = Some(folder.0.join("runtime"));
+                let kept = Kept { settings: folder.file(), runtime_dir };
+                (OutputKeeper::start(kept, move || _ = told.send(())), hears)
+            };
+            let (mut keeper, hears) = start();
+            // Another window chose something else since, and so did this one
+            // long before: nothing of that is new here.
+            let theirs = OutputChoice { route: ways.into_iter().find(|&way| way != route), ..theirs.clone() };
+            has(&theirs).save(&folder.file()).unwrap();
+            keeper.keep(mine.clone(), part);
+            hears.recv_timeout(LIMIT).unwrap();
+            let mut both = theirs.clone();
+            match part {
+                OutputPart::Rate => both.rate = mine.rate,
+                OutputPart::HdmiRate => both.hdmi_rate = mine.hdmi_rate,
+                OutputPart::Route => {
+                    both.route = Some(route);
+                    match route {
+                        OutputRoute::Optical => both.spdif = mine.spdif.clone(),
+                        OutputRoute::Line => both.line = mine.line.clone(),
+                        OutputRoute::Hdmi => both.display = mine.display.clone(),
+                    }
+                }
+            }
+            assert_eq!(folder.has(), has(&both), "{part:?} {route:?}");
+
+            // An older program left the output out. All that was chosen here
+            // is there again.
+            fs::write(folder.file(), r#"{"surface": "Mixer"}"#).unwrap();
+            keeper.keep(mine.clone(), part);
+            hears.recv_timeout(LIMIT).unwrap();
+            assert_eq!(folder.has(), has(&mine), "{part:?} {route:?}, an older program");
+            begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+
+            // A name that is taken away here is gone there. Without one a way
+            // out takes no name of another window away.
+            let bare = OutputChoice { route: Some(route), rate: Some(44100), ..OutputChoice::default() };
+            let (mut keeper, hears) = start();
+            keeper.keep(bare.clone(), OutputPart::Route);
+            hears.recv_timeout(LIMIT).unwrap();
+            assert_eq!(folder.has(), has(&bare), "{route:?}, taken away");
+            has(&theirs).save(&folder.file()).unwrap();
+            keeper.keep(bare.clone(), OutputPart::Route);
+            hears.recv_timeout(LIMIT).unwrap();
+            let both = OutputChoice { route: Some(route), ..theirs };
+            assert_eq!(folder.has(), has(&both), "{route:?} without a name");
+            begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
         }
     }
 

@@ -23,6 +23,10 @@ says what to check, and it connects by itself when the recorder is back.
 - Start `vs-studio --offline` or choose **Open Tracker offline**. Select
   **Jungle 172** or **Trip hop 84**. Under **Stereo out** choose **HDMI** and
   check the display name. Use **Scan** after connecting a display.
+  VS Studio keeps the output that you clicked last, its name and its sample
+  rate, and uses them again after a restart. If that output is not there, or
+  goes away before you play, the window names it and waits for it. Choose
+  another one if you do not want to wait.
   Offline, the top **Play** triangle, square **Stop** and **Space** work
   on every page. Use **Play mix** in Tracker to play from the beginning.
   In Arrange, click a bar on the ruler and choose **Play Song** to start
@@ -201,7 +205,8 @@ Plug it in with USB. There is nothing to choose: the SESSION page says
 
 | On the Mikro | Does |
 |---|---|
-| PLAY | plays; stops what plays, winds or records |
+| PLAY | plays; stops what plays, winds or records. With PAD MODE it starts and stops the Tracker's song on this computer |
+| PAD MODE | the pads play the Tracker's sounds on this computer. SELECT, MUTE or SOLO ends it |
 | RESTART | returns to zero |
 | Arrows beside RESTART | wind while you hold them, then the recorder goes on as before |
 | SELECT, MUTE, SOLO | what the pads do: choose, mute or solo track 1 to 16. Pad 1 is at the lower left |
@@ -215,6 +220,15 @@ Plug it in with USB. There is nothing to choose: the SESSION page says
 
 A bright button is on. One that glows does something when you press it now. A
 dark one does nothing.
+
+The Tracker's song goes on when you end PAD MODE, so you can choose and mute
+tracks while it plays. The next PLAY only stops the song, and the display says so:
+"PLAY stops the song". The PLAY after that runs the recorder. If the recorder
+runs already, PLAY stops the recorder first.
+
+The pads sound through the output under **Stereo out** on the TRACKER page.
+Choose it once. If PAD MODE was on when you closed VS Studio, that output opens
+by itself at the next start, and the pads sound at once.
 
 To record with it:
 
@@ -265,7 +279,7 @@ program.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, and how the Mikro is used | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, and the Tracker's sound output | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 
@@ -279,7 +293,8 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 - Section 10 describes the Maschine Mikro as it is built. On a real one, with
   a model of the recorder, only the choice of a track with the pads and PLAY
-  were tried by hand.
+  were tried by hand. PAD MODE, the PLAY after it and the kept sound output
+  were tried with a model of the Mikro and with files in the place of outputs.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
 

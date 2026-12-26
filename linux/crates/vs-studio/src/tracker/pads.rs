@@ -37,15 +37,19 @@ impl Sounds for Open {
     }
 
     fn at(&self, time: Instant) -> Local {
+        // It is there from the click on. A song says itself where it is.
+        let other = self.live.preview();
         if !self.live.open() {
-            return Local::default();
+            return Local { other, ..Local::default() };
         }
         let song = self.song.then_some(&self.live);
+        let span = song.and_then(Live::span);
         Local {
             open: true,
             heard: song.and_then(|live| live.heard(time)),
-            span: song.and_then(Live::span),
+            span,
             once: song.is_some_and(Live::once),
+            other: other && span.is_none(),
             why: None,
         }
     }
@@ -105,7 +109,7 @@ impl Sounds for Pads {
         let mut output = self.output();
         match output.ask(|open| open.at(time)) {
             Some(local) if local.open => local,
-            _ => Local { why: output.why.clone(), ..Local::default() },
+            local => Local { why: output.why.clone(), ..local.unwrap_or_default() },
         }
     }
 }

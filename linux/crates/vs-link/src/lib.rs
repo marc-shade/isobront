@@ -20,7 +20,9 @@ pub use error::{LinkError, SendError};
 pub use files::{JoyFile, MixFiles, RouteFiles, SongFiles, recordings_folder};
 pub use mikro::{MikroAt, MikroHost, Sounds, Wire, picture as mikro_picture};
 pub use port::{PortInfo, Target, ports};
-pub use settings::{Kept, NOT_KEPT, settings_file};
+pub use settings::{
+    Kept, NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute, settings_file,
+};
 pub use worker::{Link, Options};
 
 use serde::{Deserialize, Serialize};

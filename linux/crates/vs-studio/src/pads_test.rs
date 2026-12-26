@@ -21,9 +21,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     thread::sleep,
 };
-use vs_engine::{Control, Local, MikroMode, Note, Record, Song, SongCommand, velocity};
+use vs_engine::{Control, Local, MikroMode, Motion, Note, Record, Song, SongCommand, velocity};
 use vs_link::{JoyFile, Wire};
-use vs_proto::TrackStatus;
+use vs_proto::{Strip, TrackStatus};
 use vs_studio::gamepad::{Axes, Pad};
 use vs_tracker::{Bus, JUNGLE, Kit, Render, Step, edit};
 
@@ -31,6 +31,7 @@ use vs_tracker::{Bus, JUNGLE, Kit, Render, Step, edit};
 const REC: u32 = 1 << 2;
 const PLAY: u32 = 1 << 3;
 const GRID: u32 = 1 << 4;
+const SELECT: u32 = 1 << 26;
 const PAD_MODE: u32 = 1 << 29;
 /// Pads that play these lanes. Both count from 0.
 const KICK: usize = 0;
@@ -158,11 +159,16 @@ fn both(name: &str, run: fn(&mut Room)) {
 
 /// Runs a test in a process of its own for each of these windows.
 fn alone(name: &str, windows: &[&str], run: fn(&mut Room)) {
+    apart(name, windows, |dir| run(&mut Room::new(dir)));
+}
+
+/// The same, and the test starts the windows itself in this folder.
+fn apart(name: &str, windows: &[&str], run: impl Fn(&Path)) {
     if let Some(dir) = env::var_os("VS_TEST_PADS").map(PathBuf::from) {
         assert_eq!(env::var_os("VS_STUDIO_RUNTIME_DIR").unwrap(), dir.join("run"));
         assert_eq!(env::var_os("ALSA_CONFIG_PATH").unwrap(), dir.join("alsa.conf"));
         assert_eq!(fs::read_to_string(dir.join("alsa.conf")).unwrap(), configuration(&dir));
-        return run(&mut Room::new(&dir));
+        return run(&dir);
     }
     // The path of a socket has a limit of 108 bytes, so this is short.
     static ROOMS: AtomicUsize = AtomicUsize::new(0);
@@ -195,7 +201,7 @@ fn alone(name: &str, windows: &[&str], run: fn(&mut Room)) {
 impl Room {
     /// The program as `main` starts it, but with the model of the Mikro and
     /// with a gamepad that is not there.
-    fn new(dir: &Path) -> Self {
+    fn start(dir: &Path) -> Self {
         let recorder = dir.ends_with("recorder").then(|| Recorder::start(dir));
         let target = Target::Pipes { rx: dir.join("from-recorder"), tx: dir.join("to-recorder") };
         let mut app = App::new(&egui::Context::default(), target, recorder.is_none(), false);
@@ -204,6 +210,7 @@ impl Room {
         let (hands, lock) = (Hands::default(), dir.join("run"));
         let model = hands.clone();
         let kept = settings_file().map(|settings| Kept { settings, runtime_dir: None });
+        app.keep(&egui::Context::default(), kept.as_ref());
         app.use_mikro(Box::new(move || model.at(lock.clone())), kept);
         let draw = |ui: &mut egui::Ui, app: &mut App| {
             app.update_connection(ui.ctx());
@@ -214,7 +221,12 @@ impl Room {
             .with_context_setup(theme::install)
             .build_ui_state(draw, app);
         let file = dir.join("line.raw");
-        let mut room = Self { w, hands, began: Instant::now(), drawn: true, dir: dir.into(), file, recorder };
+        Self { w, hands, began: Instant::now(), drawn: true, dir: dir.into(), file, recorder }
+    }
+
+    /// The same with the line output, on page 8.
+    fn new(dir: &Path) -> Self {
+        let mut room = Self::start(dir);
         room.key(Key::Num8);
         room.click("RCA line");
         room.ready();
@@ -448,6 +460,46 @@ fn play_runs_the_song_and_ends_it() {
     });
 }
 
+/// The song is left playing, so that tracks can be chosen. Then one PLAY is
+/// for the song and the next one is for the recorder.
+#[test]
+fn without_pad_mode_play_ends_the_song_and_then_runs_the_recorder() {
+    both("without_pad_mode_play_ends_the_song_and_then_runs_the_recorder", |room| {
+        let recorder = room.recorder.is_some();
+        let page = |room: &Room| room.state().page().text();
+        room.song(open(jungle()));
+        room.pads();
+        room.tap(PLAY, "song", |room| room.local().heard.is_some());
+        room.keep_output();
+        room.tap(SELECT, "choice of tracks", |room| room.state().mikro.mode == MikroMode::Select);
+        if recorder {
+            room.hands.press(4, HARD);
+            room.until("other track", |room| room.state().selected == Strip::Track(4));
+            room.hands.press(4, 0);
+        }
+        let from = room.plays_on(500);
+        assert!(room.loud(from), "the song ended");
+        assert!(page(room).contains("PLAY stops the song"), "{}", page(room));
+        let quiet = |room: &Room| {
+            let state = room.state();
+            assert_eq!(state.mikro.message, None);
+            assert!(state.motion != Motion::Playing && state.notice != "Play sent.", "{}", state.notice);
+        };
+        quiet(room);
+        room.tap(PLAY, "end of the song", |room| !room.local().plays());
+        assert!(room.closes());
+        quiet(room);
+        assert!(!page(room).contains("PLAY stops"), "{}", page(room));
+        if recorder {
+            room.tap(PLAY, "recorder that plays", |room| room.state().motion == Motion::Playing);
+        } else {
+            let why = Some("The recorder is not connected.");
+            room.tap(PLAY, "reason", |room| room.state().mikro.message.as_deref() == why);
+        }
+        assert!(!room.local().plays() && !room.opened_again(), "the song began again");
+    });
+}
+
 #[test]
 fn rec_puts_a_strike_where_it_was_heard() {
     both("rec_puts_a_strike_where_it_was_heard", |room| {
@@ -596,6 +648,41 @@ fn the_mikro_says_why_no_output_is_open() {
         room.click("RCA line");
         room.until("output", |room| room.local().open);
         assert_eq!(room.local().why, None);
+    });
+}
+
+/// The program ends and is started again. The output that was chosen opens by
+/// itself for PAD MODE, and only for that.
+#[test]
+fn the_pads_sound_at_once_after_a_restart() {
+    apart("the_pads_sound_at_once_after_a_restart", &["offline", "recorder"], |dir| {
+        let settings = || fs::read_to_string(settings_file().unwrap()).unwrap_or_default();
+        let mut room = Room::new(dir);
+        room.until("choice of the output", |_| settings().contains(r#""route": "line""#));
+        room.pads();
+        room.until("choice of PAD MODE", |_| settings().contains(r#""mode": "pads""#));
+        drop(room);
+        // Neither of the two writers took anything from the other one.
+        assert!(settings().contains(r#""route": "line""#) && settings().contains(r#""mode": "pads""#));
+
+        fs::remove_file(dir.join("line.raw")).unwrap();
+        let mut room = Room::start(dir);
+        room.until("output", |room| room.local().open);
+        room.strike(KICK);
+        room.tap(SELECT, "end of PAD MODE", |room| room.state().mikro.mode == MikroMode::Select);
+        room.until("other choice", |_| settings().contains(r#""mode": "select""#));
+        drop(room);
+
+        fs::remove_file(dir.join("line.raw")).unwrap();
+        let mut room = Room::start(dir);
+        room.ready();
+        for page in [Key::Num8, Key::Num6] {
+            room.key(page);
+            room.wait(300);
+        }
+        assert!(!dir.join("line.raw").exists() && !room.local().open, "nobody wants it open");
+        room.pads();
+        room.strike(KICK);
     });
 }
 

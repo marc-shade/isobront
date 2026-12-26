@@ -11,7 +11,7 @@ pub const LINES: usize = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// Lines of up to [`WIDTH`] letters, and what ENTER does now.
+    /// Lines of up to [`WIDTH`] letters, and what ENTER or PLAY does now.
     Text {
         lines: Vec<String>,
         foot: Option<String>,
@@ -25,6 +25,8 @@ pub struct Desk {
     /// What F1, F2 and F3 let the knob turn, and which of them it is.
     pub tabs: [(&'static str, bool); 3],
     pub time: String,
+    /// The recorder's song and what the recorder does, or what PLAY ends on
+    /// this computer before it runs the recorder.
     pub song: String,
     pub motion: &'static str,
     pub strip: String,
@@ -156,12 +158,14 @@ impl State {
             Link::Silent => "The VS-1680 is not answering",
             Link::Lost => "No connection",
         };
-        let mut lines = wrap(heading, LINES);
+        let foot = self.play_ends().map(str::to_owned);
+        let most = LINES - usize::from(foot.is_some());
+        let mut lines = wrap(heading, most);
         if self.notice != "Looking for the recorder." {
             lines.push(String::new());
-            lines.extend(wrap(&self.notice, LINES - lines.len()));
+            lines.extend(wrap(&self.notice, most - lines.len()));
         }
-        Page::Text { lines, foot: None }
+        Page::Text { lines, foot }
     }
 
     /// The desk in PAD MODE: bar and beat of what is heard here, the sound
@@ -210,6 +214,10 @@ impl State {
             (_, Some(TrackStatus::Play | TrackStatus::Mute)) => "PLAY",
         };
         let param = turns.param();
+        let (song, motion) = match self.play_ends() {
+            Some(what) => (what, ""),
+            None => (self.song.as_deref().unwrap_or("--").trim(), self.motion_text()),
+        };
         // A linked pair has its sends on the first of the two.
         let owner = if param.is_shared() { self.leader(self.selected) } else { Some(self.selected) };
         let value = owner.and_then(|owner| self.strip(owner)[param].get());
@@ -220,8 +228,8 @@ impl State {
                 (effect, matches!(turns, Turns::Fx1 | Turns::Fx2)),
             ],
             time: self.time_text(),
-            song: self.song.as_deref().unwrap_or("--").trim().into(),
-            motion: self.motion_text(),
+            song: song.into(),
+            motion,
             strip: name,
             status,
             value: value.map_or("--".into(), |value| param.text(value)),

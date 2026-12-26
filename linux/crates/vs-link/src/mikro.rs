@@ -144,9 +144,9 @@ pub trait Sounds: Send + Sync {
     /// A strike on this lane and key. Velocity 0 lets the note go. False if
     /// no output took it.
     fn play(&self, lane: u8, key: u8, velocity: u8) -> bool;
-    /// The song from its start, round and round, or its end. False if no
-    /// output took it. Its end is told again and again while the recorder
-    /// records, until [`at`](Self::at) gives no round any more.
+    /// The song from its start, round and round, or the end of what plays.
+    /// False if no output took it. The end is told again and again while the
+    /// recorder records, until [`at`](Self::at) gives no round any more.
     fn song(&self, play: bool) -> bool;
     /// What is open, and which tick of the song was heard at this time. A
     /// pass that plays into the recorder is not told here.

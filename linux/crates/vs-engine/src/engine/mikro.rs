@@ -211,8 +211,18 @@ pub struct Local {
     pub span: Option<(u32, u32)>,
     /// No other round follows that one.
     pub once: bool,
+    /// Something that is not the song plays, or is about to: a strike of the
+    /// window, or a preview that still opens or that stalls.
+    pub other: bool,
     /// Why no output is open.
     pub why: Option<String>,
+}
+
+impl Local {
+    /// Something plays here that PLAY can end.
+    pub fn plays(&self) -> bool {
+        self.span.is_some() || self.other
+    }
 }
 
 impl Mikro {
@@ -221,6 +231,13 @@ impl Mikro {
 }
 
 impl State {
+    /// The recorder moves or records, or the song of the keyboard runs. Then
+    /// PLAY stops that, and does nothing else.
+    pub(super) fn runs(&self) -> bool {
+        let recorder = matches!(self.motion, Motion::Playing | Motion::Shuttling);
+        recorder || self.session.playback != Playback::Stopped || self.record.is_on()
+    }
+
     pub fn mikro_trouble(&self) -> Option<&str> {
         self.ports.troubles.iter().find(|trouble| trouble.starts_with(Mikro::NAME)).map(String::as_str)
     }
@@ -572,14 +589,14 @@ impl Engine {
         match button {
             Button::Play => {
                 self.player.winding = None;
-                let recorder = matches!(self.state.motion, Motion::Playing | Motion::Shuttling);
-                let song = self.state.session.playback != Playback::Stopped;
-                let runs = recorder || song || self.state.record.is_on();
-                if !runs && self.state.mikro.mode == MikroMode::Pads {
+                // One press does one of these things, and never two.
+                if self.state.runs() {
+                    self.run(Mmc::Stop);
+                } else if self.state.mikro.mode == MikroMode::Pads {
                     // The song on this computer, and never the recorder.
                     self.wish_song();
-                } else {
-                    self.run(if runs { Mmc::Stop } else { Mmc::Play });
+                } else if !self.ends_here(at) {
+                    self.run(Mmc::Play);
                 }
             }
             Button::Rec if self.state.record.is_on() => _ = self.run(Mmc::PunchOut),
@@ -622,7 +639,7 @@ impl Engine {
             // REC that is held arms nothing any more, and asks nothing when it is let go.
             (self.player.rec, self.state.mikro.arming) = (None, false);
         }
-        // Leaving PAD MODE ends its take, and nothing of it is held or wished any more.
+        // Leaving PAD MODE ends its take, and nothing of it is held any more.
         self.drums_rest();
         self.state.mikro.mode = mode;
     }
@@ -937,7 +954,11 @@ impl Engine {
             Button::Erase => works(state.pads() && mikro.local.open, false),
             // In PAD MODE it runs the song here, and stops a recorder that moves.
             Button::Play if pads => level(mikro.local.span.is_some() || state.motion == Motion::Playing),
-            Button::Play => works(online || state.takes_stop(), state.motion == Motion::Playing),
+            // In the others it ends what plays here, or runs the recorder.
+            Button::Play => {
+                let ends = state.play_ends().is_some();
+                works(ends || online || state.takes_stop(), ends || state.motion == Motion::Playing)
+            }
             Button::Rec if state.question.is_some() || pads && recording => works(blinks, true),
             Button::Rec if pads => level(mikro.capture),
             Button::Rec => works(online, recording || mikro.arming),

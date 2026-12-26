@@ -3,7 +3,7 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{
-    Button, Command, Drummed, Engine, Local, MikroMode, Motion, Note, Pads, Refusal, SCALE, Song,
+    Button, Command, Drummed, Engine, Local, MikroMode, Motion, Note, Pads, Page, Refusal, SCALE, Song,
     SongCommand, Strike, Touch,
     pattern::{Cell, LANES, Pattern, ROOTS, Step, edit},
     velocity,
@@ -444,7 +444,7 @@ fn with_grid_it_goes_to_the_nearest_sixteenth() {
 #[test]
 fn just_before_the_end_of_a_song_that_is_heard_once_a_strike_stays_in_it() {
     let (mut b, mut pads) = capturing();
-    let once = Local { open: true, heard: Some(0), span: Some(ROUND), once: true, why: None };
+    let once = Local { open: true, heard: Some(0), span: Some(ROUND), once: true, other: false, why: None };
     b.engine.mikro_sound(once.clone());
     // The last three ticks are the last sixteenth, as the ones before them.
     for (pad, tick) in [(0, 380), (1, 381), (2, 383)] {
@@ -926,6 +926,273 @@ fn a_wish_that_no_output_took_is_said() {
     let mut b = Bench::online();
     b.engine.mikro_song_not_taken();
     assert_eq!(b.engine.state().mikro.message, None);
+}
+
+/// A song that plays here, while the pads do something else.
+fn song_goes_on(leave: Button) -> Bench {
+    let (mut b, _) = drums();
+    tap(&mut b, Button::Play);
+    assert_eq!(b.engine.take_song_wish(), Some(true));
+    output(&mut b, Some(0), Some(ROUND));
+    tap(&mut b, leave);
+    assert!(!b.engine.state().pads());
+    b
+}
+
+#[test]
+fn after_pad_mode_play_ends_the_song_here_and_the_next_one_runs_the_recorder() {
+    for leave in [Button::Select, Button::Mute, Button::Solo] {
+        let mut b = song_goes_on(leave);
+        assert_eq!(b.engine.take_song_wish(), None, "{leave:?}: it goes on");
+        // The pads do what the mode says, and nothing of that ends the song.
+        let before = b.registers.clone();
+        touch(&mut b, Touch::Hit { pad: 3, pressure: 900 });
+        touch(&mut b, Touch::Lift(3));
+        b.run(300);
+        match leave {
+            Button::Select => assert_eq!(b.engine.state().selected, Strip::Track(3)),
+            _ => assert_ne!(b.registers, before, "{leave:?}: the recorder took it"),
+        }
+        output(&mut b, Some(40), Some(ROUND));
+        assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], None), "{leave:?}");
+        // One PLAY for the song, and the next one for the recorder.
+        tap(&mut b, Button::Play);
+        assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], Some(false)), "{leave:?}");
+        output(&mut b, None, None);
+        tap(&mut b, Button::Play);
+        assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], None), "{leave:?}");
+        assert_eq!(message(&b), "");
+    }
+}
+
+/// The second press can come before anybody looked at the output, and an
+/// output that was told to end plays on for a moment.
+#[test]
+fn two_quick_presses_end_the_song_and_run_the_recorder() {
+    let mut b = song_goes_on(Button::Select);
+    tap(&mut b, Button::Play);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], Some(false)));
+
+    let mut b = song_goes_on(Button::Select);
+    tap(&mut b, Button::Play);
+    assert_eq!(b.engine.take_song_wish(), Some(false));
+    output(&mut b, Some(80), Some(ROUND));
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], None));
+
+    // Once the end was seen, a song that plays is another one.
+    let mut b = song_goes_on(Button::Select);
+    tap(&mut b, Button::Play);
+    assert_eq!(b.engine.take_song_wish(), Some(false));
+    output(&mut b, None, None);
+    output(&mut b, Some(0), Some(ROUND));
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], Some(false)));
+}
+
+/// PLAY was still pressed in PAD MODE, and nobody has looked since. Leaving
+/// takes back a song that was to begin, and not the end of one.
+#[test]
+fn an_end_that_was_wished_in_pad_mode_is_not_taken_back() {
+    let (mut b, _) = drums();
+    output(&mut b, Some(0), Some(ROUND));
+    tap(&mut b, Button::Play);
+    tap(&mut b, Button::Select);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], Some(false)));
+
+    // It was asked for a moment ago, and nothing plays yet.
+    let (mut b, _) = drums();
+    tap(&mut b, Button::Play);
+    tap(&mut b, Button::Select);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], None));
+}
+
+#[test]
+fn a_recorder_that_runs_is_stopped_before_the_song_here() {
+    let mut b = song_goes_on(Button::Select);
+    plays(&mut b);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["stop"], None));
+    b.speed = 0.0;
+    b.run(1500);
+    assert_eq!(b.engine.state().motion, Motion::Stopped);
+    told(&mut b);
+    // What plays here still does. So the next one is for that.
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], Some(false)));
+    output(&mut b, None, None);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], None));
+
+    // A recording that somebody else started ends too, also when that PLAY
+    // is told late.
+    for late in [false, true] {
+        let mut b = song_goes_on(Button::Select);
+        records(&mut b);
+        let pressed = b.now;
+        b.run(100);
+        if late {
+            b.engine.mikro_pressed_late(Button::Play, pressed, b.now);
+            b.run(20);
+        } else {
+            tap(&mut b, Button::Play);
+        }
+        assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["stop"], None), "{late}");
+    }
+
+    // REC was pressed on the recorder, and waits for PLAY there. PLAY here
+    // would begin the recording, so it takes that back, as before.
+    let mut b = song_goes_on(Button::Select);
+    b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 6, 0xF7], b.now);
+    b.run(1000);
+    let state = b.engine.state();
+    assert!(state.motion == Motion::Stopped && state.record.is_on());
+    told(&mut b);
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["stop"], None));
+
+    // The keyboard's song of the engine runs with the recorder: it is stopped there.
+    let mut b = song_goes_on(Button::Select);
+    b.engine.command(Command::Song(SongCommand::Play), b.now).unwrap();
+    b.run(50);
+    b.sent.clear();
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["stop"], None));
+}
+
+/// The press is a moment old when it is told. The song that it was for has
+/// ended by itself since. It starts no recorder.
+#[test]
+fn a_press_for_a_song_that_has_just_ended_starts_nothing() {
+    let mut b = song_goes_on(Button::Select);
+    let pressed = b.now;
+    b.run(30);
+    output(&mut b, None, None);
+    b.run(10);
+    b.engine.mikro_touched_at(Touch::Press(Button::Play), pressed, b.now);
+    b.run(10);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], None));
+    touch(&mut b, Touch::Release(Button::Play));
+    tap(&mut b, Button::Play);
+    assert_eq!(told(&mut b), ["play"], "one that is pressed later does");
+
+    // So it is after a preview or a strike of the window.
+    let mut b = Bench::online();
+    b.engine.mikro_open(true, b.now);
+    b.engine.mikro_sound(Local { open: true, other: true, ..Local::default() });
+    let pressed = b.now;
+    b.run(30);
+    b.engine.mikro_sound(Local::default());
+    b.run(10);
+    b.engine.mikro_touched_at(Touch::Press(Button::Play), pressed, b.now);
+    b.run(10);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], None));
+
+    // Nothing played here, so a press that is told late is for the recorder.
+    let mut b = Bench::online();
+    b.engine.mikro_open(true, b.now);
+    output(&mut b, None, None);
+    let pressed = b.now;
+    b.run(30);
+    output(&mut b, None, None);
+    b.engine.mikro_touched_at(Touch::Press(Button::Play), pressed, b.now);
+    b.run(10);
+    assert_eq!(told(&mut b), ["play"]);
+
+    // Two presses, and the end was seen before the second one is told. The
+    // first one ended the song, so the second is for the recorder.
+    let mut b = song_goes_on(Button::Select);
+    tap(&mut b, Button::Play);
+    let pressed = b.now;
+    b.run(30);
+    output(&mut b, None, None);
+    b.engine.mikro_touched_at(Touch::Press(Button::Play), pressed, b.now);
+    b.run(10);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], Some(false)));
+}
+
+/// A preview is ended as the song is, also while it still opens or stalls,
+/// and a single strike of the window.
+#[test]
+fn play_ends_what_else_plays_here_before_it_runs_the_recorder() {
+    let mut b = Bench::online();
+    b.engine.mikro_open(true, b.now);
+    for open in [true, false] {
+        b.engine.mikro_sound(Local { open, other: true, ..Local::default() });
+        tap(&mut b, Button::Play);
+        assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], Some(false)), "{open}");
+        b.engine.mikro_sound(Local::default());
+    }
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec!["play"], None));
+}
+
+/// It ended by itself since the press. PLAY has done its work, so nothing
+/// is said, and the next one is for what plays then.
+#[test]
+fn an_end_that_no_output_took_is_not_said() {
+    let mut b = song_goes_on(Button::Mute);
+    tap(&mut b, Button::Play);
+    assert_eq!(b.engine.take_song_wish(), Some(false));
+    b.engine.mikro_song_not_taken();
+    assert_eq!(message(&b), "");
+    // Something plays there all the same, and PLAY can end it.
+    output(&mut b, Some(0), Some(ROUND));
+    tap(&mut b, Button::Play);
+    assert_eq!((told(&mut b), b.engine.take_song_wish()), (vec![], Some(false)));
+    // It is said in PAD MODE, where an output is wanted.
+    let (mut b, _) = drums();
+    b.engine.mikro_song_not_taken();
+    assert_eq!(message(&b), "No output is open for the pads.");
+}
+
+#[test]
+fn without_a_recorder_play_ends_the_song_too() {
+    let mut b = Bench::new();
+    b.engine.mikro_open(true, b.now);
+    output(&mut b, Some(0), Some(ROUND));
+    assert_eq!(lamp(&b, Button::Play), 31);
+    let page = lines(&b);
+    assert_eq!((page[0].as_str(), page.last().unwrap().as_str()), ("No connection", "[PLAY stops the song]"));
+    tap(&mut b, Button::Play);
+    assert_eq!((b.engine.take_song_wish(), message(&b)), (Some(false), ""));
+    output(&mut b, None, None);
+    assert_eq!((lamp(&b, Button::Play), lines(&b).len()), (0, page.len() - 1));
+    tap(&mut b, Button::Play);
+    assert_eq!((b.engine.take_song_wish(), message(&b)), (None, "The recorder is not connected."));
+
+    // However much is said there, all of it fits.
+    b.engine.lost(&"The cable was pulled out. ".repeat(9));
+    b.run(3000);
+    output(&mut b, Some(0), Some(ROUND));
+    let Page::Text { lines, foot } = b.engine.state().page() else { panic!() };
+    assert_eq!((lines.len(), foot.as_deref()), (6, Some("PLAY stops the song")));
+    assert!(lines[5].ends_with('~'), "{lines:?}");
+}
+
+#[test]
+fn the_display_and_the_lamp_say_what_play_will_do() {
+    let mut b = Bench::online();
+    b.engine.mikro_open(true, b.now);
+    let recorders = "Tobias01      Stopped";
+    assert_eq!((lines(&b)[2].as_str(), lamp(&b, Button::Play)), (recorders, 3));
+    output(&mut b, Some(0), Some(ROUND));
+    assert_eq!(
+        lines(&b),
+        ["[LEVEL]  PAN  FX1", "00:00:00.0", "PLAY stops the song", "Track 1          PLAY", "100"]
+    );
+    assert_eq!(lamp(&b, Button::Play), 31);
+    b.engine.mikro_sound(Local { other: true, ..Local::default() });
+    assert_eq!((lines(&b)[2].as_str(), lamp(&b, Button::Play)), ("PLAY stops the sound", 31));
+    output(&mut b, None, None);
+    assert_eq!((lines(&b)[2].as_str(), lamp(&b, Button::Play)), (recorders, 3));
+    // PLAY stops a recorder that runs first, so that is what stands there.
+    output(&mut b, Some(0), Some(ROUND));
+    plays(&mut b);
+    assert_eq!((lines(&b)[2].as_str(), lamp(&b, Button::Play)), ("Tobias01      Playing", 31));
 }
 
 #[test]

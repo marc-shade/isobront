@@ -1,6 +1,6 @@
 //! Real VS Studio window, engine, MIDI link and Python VS-1680. The only PCM
 //! available to this subprocess is a file. No settings or physical ports.
-use egui::{Key, vec2};
+use egui::{Key, accesskit::Role, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -8,7 +8,7 @@ use egui_kittest::{
 use std::{
     env, fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command as Process, Stdio},
     sync::{
@@ -20,10 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Button, Command, Control, Engine, Link as Status, Local, Pass, Playback, PrintPlan, PrintTarget, Record,
-    Refusal, Song, SongCommand, State, Touch, Value,
+    Button, Command, Control, Engine, Link as Status, Local, MikroMode, Pass, Playback, PrintPlan,
+    PrintTarget, Record, Refusal, Song, SongCommand, State, Touch, Value,
 };
-use vs_link::{Desk, JoyFile, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
+use vs_link::{Desk, JoyFile, Kept, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
 use vs_studio::{
     console::Console,
@@ -514,6 +514,8 @@ fn alone(name: &str, config: fn(&Path) -> String, run: fn(&Path)) {
         .env("VS_STUDIO_DATA_DIR", dir.join("private"))
         .env("VS_STUDIO_CONFIG_DIR", dir.join("private"))
         .env("XDG_RUNTIME_DIR", &dir)
+        // A program that a test puts there is found first.
+        .env("PATH", format!("{}:{}", dir.join("bin").display(), env::var("PATH").unwrap()))
         .status()
         .unwrap();
     // The files can be large, and the folder for them can be in the memory.
@@ -635,6 +637,25 @@ impl Room {
         room.w.run_steps(4);
         room
     }
+    /// One of these windows as the program starts it: with the output that was
+    /// chosen before, and with PAD MODE as it was kept.
+    fn started(dir: &Path, offline: bool, pads: bool) -> Self {
+        Self::started_with(&egui::Context::default(), dir, offline, pads)
+    }
+    fn started_with(ctx: &egui::Context, dir: &Path, offline: bool, pads: bool) -> Self {
+        let mut console = if offline { Console::offline_tracker() } else { Console::default() };
+        let kept = Kept { settings: dir.join("settings.json"), runtime_dir: Some(dir.join("run")) };
+        console.keep_output(ctx, kept);
+        let bench = Bench::new(!offline);
+        if pads {
+            bench.0.lock().unwrap().engine.mikro_chosen(true, MikroMode::Pads);
+        }
+        Self::new(bench, own(console, dir))
+    }
+    /// What this field of the window has.
+    fn value(&self, label: &str) -> String {
+        self.w.get_by_label(label).accesskit_node().value().unwrap_or_default()
+    }
     fn step(&mut self) {
         self.w.step();
         self.bench.look(&*self.sounds);
@@ -655,8 +676,32 @@ impl Room {
             self.step();
         }
     }
+    /// The same for a window that is drawn only when it asked for that, as the
+    /// desktop does it, and with the time as it is. Returns how long it took.
+    fn wakes(&mut self, what: &str, mut check: impl FnMut(&Self) -> bool) -> Duration {
+        let (began, from) = (Instant::now(), self.w.ctx.input(|i| i.time));
+        let mut next = Duration::ZERO;
+        while !check(self) {
+            let now = began.elapsed();
+            assert!(now < Duration::from_secs(12), "Waiting for {what}: {:?}", self.local());
+            if now >= next {
+                self.w.input_mut().time = Some(from + now.as_secs_f64());
+                self.step();
+                next = now.saturating_add(repaint(self));
+            }
+            sleep(Duration::from_millis(1));
+        }
+        // From here on each step is a quarter of a second again.
+        self.w.input_mut().time = None;
+        began.elapsed()
+    }
     fn click(&mut self, name: &str) {
         click(&mut self.w, name);
+    }
+    /// Chooses this way out. The top of the offline window names it too.
+    fn way(&mut self, name: &str) {
+        self.w.get_by_role_and_label(Role::Button, name).click();
+        self.w.run_steps(4);
     }
     /// Another name in the field of the PCM. The field keeps the focus.
     fn name(&mut self, pcm: &str) {
@@ -716,7 +761,7 @@ fn own(window: Console, dir: &Path) -> Console {
         .with_gamepad(Pad::at(dir.join("gamepad"), Axes::default()), JoyFile::at(dir.join("joymap.cfg")))
 }
 
-const OPEN: Local = Local { open: true, heard: None, span: None, once: false, why: None };
+const OPEN: Local = Local { open: true, heard: None, span: None, once: false, other: false, why: None };
 
 /// How many bytes are in the file. One that is not there has none.
 fn size(file: &Path) -> usize {
@@ -1881,6 +1926,64 @@ fn play_on_the_mikro_ends_a_preview() {
     });
 }
 
+/// Without PAD MODE too, and also before anything of it is heard. The Mikro
+/// says that PLAY ends it, as long as that is so.
+#[test]
+fn play_on_the_mikro_ends_a_preview_without_pad_mode() {
+    alone("play_on_the_mikro_ends_a_preview_without_pad_mode", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut room = Room::connected(dir);
+        room.bench.change(SongCommand::Tempo { bpm: 30 });
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        let ends = |room: &Room, what: &str| {
+            let page = room.bench.state().page().text();
+            page.ends_with(&format!("[PLAY stops the {what}]"))
+        };
+        assert!(!ends(&room, "song") && !ends(&room, "sound"));
+        // Nobody reads from the pipe yet. So the output does not open.
+        room.w.get_by_label("Loop bar").click();
+        room.until("the output that opens", |room| room.shows("Opening"));
+        room.step();
+        assert_eq!(room.local(), Local { other: true, ..Local::default() });
+        assert!(ends(&room, "sound"));
+        room.play();
+        let mut tap = Tap::open(dir);
+        room.until("its end", |room| {
+            assert_eq!(tap.drain(1 << 16), 0, "it sounds");
+            room.shows("Preview ended.")
+        });
+
+        // One that plays, and one that stalls.
+        for stalls in [false, true] {
+            room.w.get_by_label("Loop bar").click();
+            room.until("the preview", |room| {
+                tap.drain(1 << 16);
+                room.local().span == Some((0, 96))
+            });
+            assert!(!room.local().other, "it is the song");
+            room.step();
+            assert!(ends(&room, "song"));
+            if stalls {
+                room.until("the stall", |room| room.shows("The output stalled."));
+                room.step();
+                assert_eq!(room.local(), Local { other: true, ..room.local() });
+                assert!(!room.local().open && ends(&room, "sound"));
+            }
+            room.play();
+            room.until("its end", |room| {
+                if !stalls {
+                    tap.drain(1 << 16);
+                }
+                !room.enabled("Stop audio")
+            });
+            room.step();
+            assert!(!ends(&room, "song") && !ends(&room, "sound"));
+            assert_eq!(room.bench.message(), None);
+        }
+    });
+}
+
 #[test]
 fn an_audition_ends_when_the_song_changes() {
     alone("an_audition_ends_when_the_song_changes", pipe_and_null, |dir| {
@@ -1898,8 +2001,8 @@ fn an_audition_ends_when_the_song_changes() {
             tap.drain(4096);
             room.shows("Playing")
         });
-        // No song is heard. So it has no place, and no round.
-        assert_eq!(room.local(), OPEN);
+        // No song is heard. So it has no place, and no round. But it plays.
+        assert_eq!(room.local(), Local { other: true, ..OPEN });
         room.bench.kick(0, 8);
         let mut rest = 0;
         room.until("its end", |room| {
@@ -2149,5 +2252,843 @@ fn the_sink_never_waits_and_loses_nothing() {
         room.sounds.play(0, Step::brush(0).key, 0);
         room.sounds.song(false);
         assert_eq!(room.sounds.at(Instant::now()).span, None);
+    });
+}
+
+/// Two S/PDIF outputs, a line output with another name, and the desktop with
+/// its screens. Each writes to a file of its own.
+fn all_outputs(dir: &Path) -> String {
+    let desktop = format!(
+        "@args [ NODE PERIOD_BYTES BUFFER_BYTES ] @args.NODE {{ type string default \"none\" }} \
+        @args.PERIOD_BYTES {{ type integer default 0 }} @args.BUFFER_BYTES {{ type integer default 0 }} \
+        type file slave.pcm \"null\" format \"raw\" file {{ @func concat strings [ \"{}/\" $NODE \".raw\" ] }}",
+        dir.display()
+    );
+    let more = [
+        ("spdif", into(&dir.join("spdif.raw"))),
+        ("other", into(&dir.join("other.raw"))),
+        ("pipewire", desktop),
+    ];
+    let more =
+        more.map(|(name, pcm)| format!("pcm.{name} {{ {pcm} hint {{ show on description \"{name}\" }} }}\n"));
+    two_files(dir) + &more.concat()
+}
+
+/// The same with one S/PDIF output.
+fn one_of_each(dir: &Path) -> String {
+    all_outputs(dir).replace("pcm.spdif", "pcm.another")
+}
+
+/// The desktop has these screens from now on. A scan of them lasts so long, and
+/// the file `scans` is there meanwhile. The file `count` has a line for each.
+fn screens(dir: &Path, names: &[&str], seconds: f32) {
+    let nodes = names.iter().map(|name| {
+        serde_json::json!({ "type": "PipeWire:Interface:Node", "info": { "state": "idle", "props": {
+            "media.class": "Audio/Sink",
+            "node.name": format!("out.hdmi-{name}"),
+            "node.nick": format!("Screen {name}"),
+        } } })
+    });
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // A scan that runs just now goes on with the files that it has.
+    let place = |name: &str, text: String| {
+        let new = bin.join("new");
+        fs::write(&new, text).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(new, bin.join(name)).unwrap();
+    };
+    place("graph.json", serde_json::Value::from_iter(nodes).to_string());
+    let [graph, scans, count] = ["graph.json", "scans", "count"].map(|name| bin.join(name));
+    let (graph, scans, count) = (graph.display(), scans.display(), count.display());
+    // Two can run at once: one for the window, and one before a screen opens.
+    let text = format!(
+        "#!/bin/sh\n: > '{scans}'; echo >> '{count}'; sleep {seconds}; cat '{graph}'; rm -f '{scans}'\n"
+    );
+    place("pw-dump", text);
+}
+
+/// What is kept of the output. Null: nothing was written yet.
+fn output(dir: &Path) -> serde_json::Value {
+    let Ok(text) = fs::read(dir.join("settings.json")) else { return serde_json::Value::Null };
+    serde_json::from_slice::<serde_json::Value>(&text).unwrap()["output"].take()
+}
+
+/// These choices, and none beside them.
+fn chosen(parts: serde_json::Value) -> serde_json::Value {
+    let mut all = serde_json::json!({
+        "route": null, "spdif": null, "line": null, "rate": null, "display": null, "hdmi_rate": null
+    });
+    all.as_object_mut().unwrap().extend(parts.as_object().unwrap().clone());
+    all
+}
+
+fn screen(name: &str) -> serde_json::Value {
+    let pcm = format!("pipewire:NODE=out.hdmi-{name},PERIOD_BYTES=16384,BUFFER_BYTES=81920");
+    serde_json::json!({ "label": format!("Screen {name}"), "pcm": pcm })
+}
+
+/// In both windows the pads sound through the output that was chosen in the
+/// window before. Nobody touches anything for that.
+#[test]
+fn the_output_that_was_chosen_is_used_after_a_restart() {
+    alone("the_output_that_was_chosen_is_used_after_a_restart", all_outputs, |dir| {
+        screens(dir, &["a", "b"], 0.0);
+        let (pcm, hdmi) = ("PCM name", "HDMI output");
+        let ways: [(&[&str], _, _, _, _); 6] = [
+            (
+                &["RCA line"],
+                "analog",
+                (pcm, "default"),
+                "44100 Hz",
+                serde_json::json!({ "route": "line", "line": "default" }),
+            ),
+            (
+                &["RCA line", "Sample rate", "48000 Hz", "ALSA output", "other"],
+                "other",
+                (pcm, "other"),
+                "48000 Hz",
+                serde_json::json!({ "route": "line", "line": "other", "rate": 48000 }),
+            ),
+            (
+                &["S/PDIF", "ALSA output", "spdif", "Sample rate", "32000 Hz"],
+                "spdif",
+                (pcm, "spdif"),
+                "32000 Hz",
+                serde_json::json!({ "route": "spdif", "spdif": "spdif", "rate": 32000 }),
+            ),
+            // Each way has a name of its own, in the file as in the window.
+            (
+                &["S/PDIF", "ALSA output", "iec958", "RCA line"],
+                "analog",
+                (pcm, "default"),
+                "44100 Hz",
+                serde_json::json!({ "route": "line", "spdif": "iec958", "line": "default" }),
+            ),
+            (
+                &["HDMI", hdmi, "Screen b"],
+                "out.hdmi-b",
+                (hdmi, "Screen b"),
+                "48000 Hz",
+                serde_json::json!({ "route": "hdmi", "display": screen("b") }),
+            ),
+            (
+                &["HDMI", hdmi, "Screen a", "Sample rate", "44100 Hz"],
+                "out.hdmi-a",
+                (hdmi, "Screen a"),
+                "44100 Hz",
+                serde_json::json!({ "route": "hdmi", "display": screen("a"), "hdmi_rate": 44100 }),
+            ),
+        ];
+        for offline in [false, true] {
+            for (clicks, file, (field, name), rate, parts) in &ways {
+                let what = format!("{clicks:?}, offline {offline}");
+                let mut room = Room::started(dir, offline, false);
+                press(&mut room.w, Key::Num8);
+                for click in *clicks {
+                    room.until("end of the scan", |room| !room.shows("Scanning"));
+                    if *click == "HDMI" {
+                        room.way(click);
+                    } else {
+                        room.click(click);
+                    }
+                }
+                let parts = chosen(parts.clone());
+                room.until(&what, |_| output(dir) == parts);
+                drop(room);
+
+                let file = dir.join(format!("{file}.raw"));
+                // The other window goes on with it too.
+                for offline in [offline, !offline] {
+                    _ = fs::remove_file(&file);
+                    let mut room = Room::started(dir, offline, true);
+                    room.until(&what, |room| room.local().open && file.exists());
+                    let from = size(&file);
+                    assert!(room.strike());
+                    room.until("the strike", |_| loud(&file, from));
+                    press(&mut room.w, Key::Num8);
+                    let has = (room.value(field), room.value("Sample rate"));
+                    assert_eq!(has, ((*name).into(), (*rate).into()), "{what}");
+                    assert_eq!(output(dir), parts, "{what}: nothing was chosen");
+                }
+                fs::remove_file(dir.join("settings.json")).unwrap();
+            }
+        }
+
+        // Without an S/PDIF output the window takes HDMI, unless it has a choice.
+        sleep(Duration::from_millis(1100));
+        let config = all_outputs(dir).replace("pcm.iec958", "pcm.one").replace("pcm.spdif", "pcm.two");
+        fs::write(dir.join("alsa.conf"), config).unwrap();
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.until("HDMI", |room| room.local().why.as_deref() == Some("Select a display under Stereo out"));
+        drop(room);
+        fs::write(dir.join("settings.json"), r#"{"output": {"route": "line"}}"#).unwrap();
+        let analog = dir.join("analog.raw");
+        fs::remove_file(&analog).unwrap();
+        let mut room = Room::started(dir, false, true);
+        room.until("the line output", |room| room.local().open && analog.exists());
+    });
+}
+
+/// It uses the only S/PDIF output, or the only screen. That is no choice of
+/// the user.
+#[test]
+fn what_the_window_chose_by_itself_is_not_kept() {
+    alone("what_the_window_chose_by_itself_is_not_kept", one_of_each, |dir| {
+        screens(dir, &["a"], 0.0);
+        for (offline, file, click, rate, kept) in [
+            (
+                false,
+                "digital.raw",
+                "S/PDIF",
+                "rate",
+                serde_json::json!({ "route": "spdif", "spdif": "iec958" }),
+            ),
+            (
+                true,
+                "out.hdmi-a.raw",
+                "HDMI",
+                "hdmi_rate",
+                serde_json::json!({ "route": "hdmi", "display": screen("a") }),
+            ),
+        ] {
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output", |room| room.local().open && dir.join(file).exists());
+            press(&mut room.w, Key::Num8);
+            room.click("Scan");
+            if !offline {
+                // Somebody is in the field, and changes nothing.
+                room.w.get_by_label("PCM name").focus();
+                room.w.run_steps(2);
+                press(&mut room.w, Key::Enter);
+            }
+            room.draw(200);
+            assert!(!dir.join("settings.json").exists(), "{file}: {}", output(dir));
+            // The rate is a choice for itself.
+            room.click("Sample rate");
+            room.click("48000 Hz");
+            room.until("the rate", |_| output(dir) == chosen(serde_json::json!({ rate: 48000 })));
+            // With a click it is the output of the user, as it is shown there.
+            room.click(click);
+            let mut all = chosen(kept);
+            all[rate] = 48000.into();
+            room.until("the choice", |_| output(dir) == all);
+            drop(room);
+            fs::remove_file(dir.join("settings.json")).unwrap();
+        }
+
+        // Who empties the field leaves the name to the window. What it finds
+        // then is not the user's, also when somebody is in the field again.
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.name("");
+        press(&mut room.w, Key::Backspace);
+        press(&mut room.w, Key::Enter);
+        let none = chosen(serde_json::json!({ "route": "spdif" }));
+        room.until("no name", |_| output(dir) == none);
+        room.click("Scan");
+        assert_eq!(room.value("PCM name"), "iec958");
+        room.w.get_by_label("PCM name").focus();
+        room.w.run_steps(2);
+        press(&mut room.w, Key::Enter);
+        room.draw(200);
+        assert_eq!(output(dir), none);
+        drop(room);
+        fs::remove_file(dir.join("settings.json")).unwrap();
+
+        // The click looks for the screens, and what it finds belongs to it.
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.click("HDMI");
+        let all = chosen(serde_json::json!({ "route": "hdmi", "display": screen("a") }));
+        room.until("the screen", |_| output(dir) == all);
+        drop(room);
+
+        // With no screen it is HDMI alone. One that comes later is used, and it
+        // is not written down: the window found it.
+        let only = chosen(serde_json::json!({ "route": "hdmi" }));
+        for twice in [false, true] {
+            fs::remove_file(dir.join("settings.json")).unwrap();
+            screens(dir, &[], 0.0);
+            let mut room = Room::started(dir, false, false);
+            press(&mut room.w, Key::Num8);
+            room.click("HDMI");
+            room.until("HDMI", |_| output(dir) == only);
+            room.until("a window at rest", |room| repaint(room) > Duration::from_secs(60));
+            if twice {
+                room.click("HDMI");
+            }
+            screens(dir, &["a"], 0.0);
+            room.click("Scan");
+            room.until("the screen", |room| room.value("HDMI output") == "Screen a");
+            room.draw(100);
+            assert_eq!(output(dir), only, "twice {twice}");
+            drop(room);
+            let mut room = Room::started(dir, false, false);
+            press(&mut room.w, Key::Num8);
+            room.until("the screen", |room| room.value("HDMI output") == "Screen a");
+            assert_eq!(output(dir), only);
+        }
+    });
+}
+
+#[test]
+fn half_of_a_name_is_not_kept() {
+    alone("half_of_a_name_is_not_kept", three_names, |dir| {
+        let line = |name: &str| chosen(serde_json::json!({ "route": "line", "line": name }));
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.click("RCA line");
+        room.until("the line output", |_| output(dir) == line("default"));
+        // ALSA lists none of these names. Only a whole one is missed, and
+        // `default` never.
+        let missed = |room: &Room| room.shows("ALSA does not list");
+        assert!(!missed(&room));
+        room.name("defaultx");
+        room.draw(200);
+        assert!(!missed(&room));
+        assert_eq!(output(dir), line("default"));
+        // The window ends, and the half of the name with it.
+        drop(room);
+        assert_eq!(output(dir), line("default"));
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.name(" defaultxy ");
+        press(&mut room.w, Key::Enter);
+        room.until("the whole name", |_| output(dir) == line("defaultxy"));
+        // Escape and a click beside the field leave the name as it is shown.
+        room.name("one");
+        press(&mut room.w, Key::Escape);
+        room.until("the name before Escape", |_| output(dir) == line("one"));
+        assert_eq!(room.value("PCM name"), "one");
+        room.name("two");
+        room.click("Kick row 1");
+        room.until("the name before a click", |_| output(dir) == line("two"));
+        // Who goes to another page meanwhile did not end it.
+        room.name("three");
+        room.click("MIXER page (1)");
+        room.draw(200);
+        assert_eq!(output(dir), line("two"));
+        press(&mut room.w, Key::Num8);
+        room.name(" defaultxy ");
+        press(&mut room.w, Key::Enter);
+        room.until("the whole name", |_| output(dir) == line("defaultxy"));
+        assert!(room.shows("ALSA does not list defaultxy now. It is used as soon as it opens."));
+        // An empty field names nothing. Then the program has its own again.
+        room.name(" ");
+        press(&mut room.w, Key::Enter);
+        room.until("no name", |_| output(dir) == chosen(serde_json::json!({ "route": "line" })));
+        assert!(!missed(&room));
+        drop(room);
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        assert_eq!(room.value("PCM name"), "default");
+        drop(room);
+
+        // None of these can be chosen in the window, so it does not use them.
+        let odd = r#"{"output": {"line": " ", "spdif": "", "rate": 12345, "hdmi_rate": 1}}"#;
+        for (offline, rate) in [(false, "44100 Hz"), (true, "48000 Hz")] {
+            fs::write(dir.join("settings.json"), odd).unwrap();
+            let mut room = Room::started(dir, offline, false);
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value("Sample rate"), rate);
+            room.click("S/PDIF");
+            assert_eq!(
+                (room.value("PCM name"), room.value("Sample rate")),
+                ("iec958".into(), "44100 Hz".into())
+            );
+            room.click("RCA line");
+            assert_eq!(room.value("PCM name"), "default");
+        }
+    });
+}
+
+/// The keyboard with the S/PDIF output was unplugged. The other one that is
+/// there is not used instead of it.
+#[test]
+fn an_output_that_is_gone_is_named_and_used_when_it_is_back() {
+    alone("an_output_that_is_gone_is_named_and_used_when_it_is_back", all_outputs, |dir| {
+        let (gone, other) = (dir.join("spdif.raw"), dir.join("digital.raw"));
+        let config = all_outputs(dir);
+        let kept = r#"{"output": {"route": "spdif", "spdif": "spdif"}}"#;
+        fs::write(dir.join("settings.json"), kept).unwrap();
+        for offline in [false, true] {
+            // ALSA reads the file again when it has another time.
+            sleep(Duration::from_millis(1100));
+            fs::write(dir.join("alsa.conf"), config.replace("pcm.spdif", "pcm.nothing")).unwrap();
+            let mut room = Room::started(dir, offline, true);
+            room.until("the reason", |room| room.local().why.is_some());
+            let why = room.local().why.unwrap();
+            assert!(why.starts_with("spdif is not listed now. "), "{why}");
+            room.play();
+            assert_eq!(room.bench.message(), Some(why.clone()));
+            press(&mut room.w, Key::Num8);
+            let line = "ALSA does not list spdif now. It is used as soon as it opens.";
+            assert!(room.shows(line) && room.shows(&why));
+            room.draw(300);
+            assert!(!room.local().open && !gone.exists() && !other.exists(), "offline {offline}");
+
+            // It is plugged in again.
+            sleep(Duration::from_millis(1100));
+            fs::write(dir.join("alsa.conf"), &config).unwrap();
+            room.until("the output", |room| room.local().open && gone.exists());
+            room.until("end of the complaint", |room| !room.shows(line) && !room.shows(&why));
+            assert!(!other.exists());
+            assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), kept, "nothing was chosen");
+            drop(room);
+            fs::remove_file(&gone).unwrap();
+        }
+
+        // Without PAD MODE nothing opens it. The window sees that it is back.
+        sleep(Duration::from_millis(1100));
+        fs::write(dir.join("alsa.conf"), config.replace("pcm.spdif", "pcm.nothing")).unwrap();
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.until("the complaint", |room| room.shows("ALSA does not list spdif now."));
+        // Between two looks the window rests, and wakes for the next one. When
+        // it looks it does not wait that long.
+        let mut rests = 0;
+        room.until("a rest between two looks", |room| {
+            let rest = (Duration::from_secs(1)..Duration::from_secs(5)).contains(&repaint(room));
+            rests = if rest { rests + 1 } else { 0 };
+            rests == 3
+        });
+        room.until("the next look", |room| repaint(room) <= Duration::from_millis(40));
+        // A look that fails is told, and it is not the last one.
+        sleep(Duration::from_millis(1100));
+        fs::write(dir.join("alsa.conf"), "pcm.default {").unwrap();
+        room.until("the fault", |room| room.shows("snd_device_name_hint"));
+        sleep(Duration::from_millis(1100));
+        fs::write(dir.join("alsa.conf"), &config).unwrap();
+        room.until("end of the complaint", |room| !room.shows("ALSA does not list"));
+        assert!(!gone.exists() && !other.exists());
+
+        // It goes while the program runs. The pads want it then.
+        sleep(Duration::from_millis(1100));
+        fs::write(dir.join("alsa.conf"), config.replace("pcm.spdif", "pcm.nothing")).unwrap();
+        room.bench.touch(Button::PadMode);
+        room.until("the reason", |room| {
+            room.local().why.is_some_and(|why| why.starts_with("spdif is not listed now. "))
+        });
+        assert!(!gone.exists() && !other.exists());
+    });
+}
+
+/// So it is with a screen. The window looks for it from time to time, and
+/// nobody has to wait for that.
+#[test]
+fn a_screen_that_is_gone_is_named_and_used_when_it_is_back() {
+    alone("a_screen_that_is_gone_is_named_and_used_when_it_is_back", all_outputs, |dir| {
+        let (gone, other) = (dir.join("out.hdmi-b.raw"), dir.join("out.hdmi-a.raw"));
+        let kept = serde_json::json!({ "output": { "route": "hdmi", "display": screen("b") } }).to_string();
+        let why = "Screen b is not connected";
+        let line = "Screen b is not connected. It is used as soon as it is back.";
+        let names = |room: &Room| room.local().why.as_deref() == Some(why);
+        for offline in [false, true] {
+            fs::write(dir.join("settings.json"), &kept).unwrap();
+            screens(dir, &["a"], 0.0);
+            let mut room = Room::started(dir, offline, true);
+            room.bench.kick(0, 0);
+            room.until("the reason", names);
+            press(&mut room.w, Key::Num8);
+            assert!(room.shows(line), "offline {offline}");
+            // A look takes a while. The reason stays the same meanwhile, and
+            // the list of the screens can be used.
+            screens(dir, &["a"], 0.5);
+            let looks = |_: &Room| dir.join("bin/scans").exists();
+            let end = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < end {
+                room.step();
+                assert!(names(&room) && room.shows(line));
+                assert!(room.enabled("HDMI output") && room.enabled("Scan"));
+                assert_eq!(room.value("HDMI output"), "Choose HDMI display");
+            }
+            room.until("the end of a look", |room| !looks(room));
+            room.until("the next look", looks);
+            room.click("Play mix");
+            room.until("the answer", |room| {
+                room.w.query_all_by_label("Screen b is not connected.").next().is_some()
+            });
+            // Who clicks Scan meanwhile waits for it, and sees that.
+            room.until("the end of a look", |room| !looks(room));
+            room.until("the next look", looks);
+            room.click("Scan");
+            assert_eq!(room.local().why.as_deref(), Some("Scanning for HDMI…"));
+            assert!(!room.enabled("HDMI output") && !room.enabled("Scan"));
+            room.until("the reason", names);
+            assert!(!room.local().open && !other.exists());
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the screen", |room| room.local().open && gone.exists());
+            assert!(!room.shows(why) && !other.exists());
+            assert_eq!(fs::read_to_string(dir.join("settings.json")).unwrap(), kept, "nothing was chosen");
+
+            // Who clicks HDMI now means the screen that is shown as missing.
+            screens(dir, &["a"], 0.0);
+            room.click("Scan");
+            room.until("the reason", names);
+            let only = r#"{"output": {"route": "line", "line": "default"}}"#;
+            fs::write(dir.join("settings.json"), only).unwrap();
+            room.way("HDMI");
+            let all = serde_json::json!({ "route": "hdmi", "line": "default", "display": screen("b") });
+            room.until("the choice", |_| output(dir) == chosen(all.clone()));
+            assert!(names(&room) && !other.exists());
+            // The sample rate of HDMI is a choice for itself.
+            fs::write(dir.join("settings.json"), only).unwrap();
+            room.click("Sample rate");
+            room.click("44100 Hz");
+            let all = serde_json::json!({ "route": "line", "line": "default", "hdmi_rate": 44100 });
+            room.until("the rate", |_| output(dir) == chosen(all.clone()));
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the screen", |room| room.local().open);
+
+            // It goes away while the program runs, and comes back. For the
+            // pads the window looks for it on each page.
+            screens(dir, &["a"], 0.0);
+            room.click("Scan");
+            room.until("the reason", names);
+            assert!(room.shows(line) && !room.shows("Choose an output"));
+            press(&mut room.w, Key::Num1);
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the screen", |room| room.local().open);
+            assert!(!other.exists());
+            press(&mut room.w, Key::Num8);
+
+            // Another one is chosen instead of it, also while the window looks.
+            screens(dir, &["a"], 0.5);
+            room.click("Scan");
+            room.until("the reason", names);
+            room.until("the next look", looks);
+            room.click("HDMI output");
+            room.click("Screen a");
+            assert!(!room.shows(why));
+            room.until("the other screen", |room| room.local().open && other.exists());
+            room.until("the choice", |_| output(dir)["display"] == screen("a"));
+            drop(room);
+            fs::remove_file(&gone).unwrap();
+            fs::remove_file(&other).unwrap();
+        }
+
+        // Without PAD MODE, and on another page, nobody looks for a screen.
+        fs::write(dir.join("settings.json"), &kept).unwrap();
+        screens(dir, &["a"], 0.0);
+        let mut room = Room::started(dir, true, false);
+        room.until("the reason", names);
+        press(&mut room.w, Key::Num1);
+        room.until("a window at rest", |room| repaint(room) > Duration::from_secs(60));
+        // A scan that fails is told, and the next one can find the screen.
+        press(&mut room.w, Key::Num8);
+        fs::write(dir.join("bin/graph.json"), "nothing").unwrap();
+        room.until("the fault", |room| room.shows("PipeWire scan failed."));
+        assert!(!room.shows(why) && !names(&room), "nobody knows that");
+        screens(dir, &["b"], 0.0);
+        room.until("the screen", |room| room.value("HDMI output") == "Screen b");
+        assert!(!room.shows("PipeWire scan failed."));
+        room.draw(100);
+        assert!(!gone.exists() && !other.exists(), "nothing opened it");
+        // It is there, and does not open. ALSA has no list of the screens.
+        fs::create_dir(&gone).unwrap();
+        room.bench.touch(Button::PadMode);
+        room.until("the reason", |room| room.local().why.is_some());
+        let why = room.local().why.unwrap();
+        assert!(!why.contains("listed") && !why.contains("connected"), "{why}");
+    });
+}
+
+/// Nobody clicks Scan. The window sees by itself that the screen went, when
+/// something was to sound there.
+#[test]
+fn a_screen_that_goes_while_the_program_runs_is_named() {
+    alone("a_screen_that_goes_while_the_program_runs_is_named", all_outputs, |dir| {
+        let (gone, other) = (dir.join("out.hdmi-b.raw"), dir.join("out.hdmi-a.raw"));
+        let file = dir.join("settings.json");
+        let kept = serde_json::json!({ "output": { "route": "hdmi", "display": screen("b") } }).to_string();
+        let why = "Screen b is not connected";
+        let line = "Screen b is not connected. It is used as soon as it is back.";
+        // Nobody asked for a scan, so nobody waits for one.
+        let scans_for_user = |room: &Room| room.value("HDMI output") == "Scanning…";
+        // It is chosen already. So nobody is told to do that again.
+        let named = |room: &Room| {
+            assert!(!room.shows("Choose an output") && !room.shows("choose the output"));
+            assert!(!scans_for_user(room));
+            room.shows(line)
+        };
+        let there = |room: &Room| room.value("HDMI output") == "Screen b";
+        let scans = || size(&dir.join("bin/count"));
+        // The window looks every five seconds, and for this it does not wait.
+        let soon = Duration::from_secs(2);
+        for offline in [false, true] {
+            fs::write(&file, &kept).unwrap();
+            screens(dir, &["a"], 0.0);
+            let mut room = Room::started(dir, offline, false);
+            room.bench.kick(0, 0);
+            press(&mut room.w, Key::Num8);
+            room.until("its name", |room| room.shows(line));
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the screen", there);
+
+            // It looked just now. A preview wants the screen, and it is not
+            // there any more.
+            screens(dir, &["a"], 0.0);
+            room.click("Play mix");
+            let took = room.wakes("its name", named);
+            assert!(took < soon, "{took:?}, offline {offline}");
+            assert!(room.w.query_all_by_label("Screen b is not connected.").next().is_some());
+            assert_eq!(room.value("HDMI output"), "Choose HDMI display");
+            // It is back, and the window did not look yet. Play finds it all
+            // the same, and then the window does not name it any more.
+            screens(dir, &["a", "b"], 0.3);
+            room.click("Play mix");
+            room.until("the song", |room| {
+                assert!(!scans_for_user(room));
+                room.shows("Preview ended.") && loud(&gone, 0)
+            });
+            room.until("the screen", there);
+            assert!(!room.shows(why));
+            // Now it is known to be there. So it is looked for only once, before it opens.
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the end of the scans", |_| !dir.join("bin/scans").exists());
+            let before = scans();
+            fs::remove_file(&gone).unwrap();
+            room.click("Play mix");
+            room.until("the song", |room| room.shows("Preview ended.") && loud(&gone, 0));
+            room.draw(200);
+            assert_eq!(scans(), before + 1);
+            // It is there, and fails. The window looks once and rests again.
+            fs::remove_file(&gone).unwrap();
+            fs::create_dir(&gone).unwrap();
+            room.click("Play mix");
+            room.until("a window at rest", |room| {
+                !room.shows("Preview ended.") && repaint(room) > Duration::from_secs(60)
+            });
+            assert_eq!(scans(), before + 3);
+            assert!(there(&room) && !room.shows(why));
+            fs::remove_dir(&gone).unwrap();
+            if offline {
+                // The top of this window plays on each page.
+                screens(dir, &["a"], 0.0);
+                room.click("Play mix");
+                room.until("its name", named);
+                press(&mut room.w, Key::Num1);
+                screens(dir, &["a", "b"], 0.0);
+                room.click("Play");
+                room.until("the song", |_| gone.exists() && loud(&gone, 0));
+                // It was seen to be back, so nothing is complained about.
+                room.until("its end", |room| room.shows("Stopped"));
+                press(&mut room.w, Key::Num8);
+                fs::remove_file(&gone).unwrap();
+            }
+
+            // The pads want it. The Mikro names it at once.
+            screens(dir, &["a"], 0.0);
+            room.click("Scan");
+            room.until("its name", |room| room.shows(line));
+            screens(dir, &["a", "b"], 0.0);
+            room.until("the screen", there);
+            screens(dir, &["a"], 0.0);
+            room.bench.touch(Button::PadMode);
+            let took = room.wakes("its name", |room| {
+                let says = room.local().why;
+                assert!(says.as_ref().is_none_or(|says| says.starts_with(why)), "{says:?}");
+                named(room)
+            });
+            assert!(took < soon, "{took:?}, offline {offline}");
+            assert_eq!(room.local().why.as_deref(), Some(why));
+            assert_eq!(room.value("HDMI output"), "Choose HDMI display");
+            assert!(!room.local().open && !gone.exists() && !other.exists());
+            screens(dir, &["a", "b"], 0.0);
+            // What a look found is seen at once.
+            let took = room.wakes("the screen", |room| room.local().open && gone.exists());
+            assert!(took < Duration::from_secs(5) + soon, "{took:?}, offline {offline}");
+            assert!(!room.shows(why) && there(&room) && !other.exists());
+            assert_eq!(fs::read_to_string(&file).unwrap(), kept, "nothing was chosen");
+            drop(room);
+            fs::remove_file(&gone).unwrap();
+        }
+
+        // It goes while the output is open. That one takes nothing any more.
+        Tap::make(dir);
+        std::os::unix::fs::symlink(dir.join("pipe"), &gone).unwrap();
+        let mut tap = Tap::open(dir);
+        let mut room = Room::started(dir, false, true);
+        press(&mut room.w, Key::Num8);
+        room.until("the output", |room| {
+            tap.drain(1 << 16);
+            room.local().open
+        });
+        let stalls = |room: &Room| room.local().why.as_deref() == Some("The output stalled.");
+        room.until("the stall", stalls);
+        // The screen is still there, so nothing else is said. The window looks
+        // from time to time, and not all the time.
+        room.draw(200);
+        let (before, end) = (scans(), Instant::now() + Duration::from_secs(1));
+        room.wakes("a second", |_| Instant::now() >= end);
+        assert!(scans() <= before + 1);
+        assert!(stalls(&room) && there(&room) && !room.shows(why));
+        screens(dir, &["a"], 0.0);
+        room.until("its name", |room| named(room) && room.local().why.as_deref() == Some(why));
+        screens(dir, &["a", "b"], 0.0);
+        room.until("the output", |room| {
+            tap.drain(1 << 16);
+            room.local().open
+        });
+        assert!(!other.exists());
+    });
+}
+
+/// The same for a name of ALSA, when no pads want it.
+#[test]
+fn a_name_that_goes_while_the_program_runs_is_named() {
+    alone("a_name_that_goes_while_the_program_runs_is_named", all_outputs, |dir| {
+        let config = all_outputs(dir);
+        let line = "ALSA does not list spdif now. It is used as soon as it opens.";
+        fs::write(dir.join("settings.json"), r#"{"output": {"route": "spdif", "spdif": "spdif"}}"#).unwrap();
+        for offline in [false, true] {
+            let mut room = Room::started(dir, offline, false);
+            room.bench.kick(0, 0);
+            press(&mut room.w, Key::Num8);
+            room.draw(60);
+            assert!(!room.shows("ALSA does not list"));
+            // ALSA reads the file again when it has another time.
+            sleep(Duration::from_millis(1100));
+            fs::write(dir.join("alsa.conf"), config.replace("pcm.spdif", "pcm.nothing")).unwrap();
+            room.click("Play mix");
+            room.until("its name", |room| room.shows(line));
+            sleep(Duration::from_millis(1100));
+            fs::write(dir.join("alsa.conf"), &config).unwrap();
+            room.until("end of the complaint", |room| !room.shows(line));
+            room.click("Play mix");
+            room.until("the song", |room| room.shows("Preview ended.") && loud(&dir.join("spdif.raw"), 0));
+            assert!(!dir.join("digital.raw").exists());
+            drop(room);
+            fs::remove_file(dir.join("spdif.raw")).unwrap();
+        }
+    });
+}
+
+/// Two windows have the same file, and so has an older program that does not
+/// know of the output. What was clicked last is what counts after a restart,
+/// also when this window had the same choice before.
+#[test]
+fn the_last_click_is_kept_whoever_wrote_the_file_before() {
+    alone("the_last_click_is_kept_whoever_wrote_the_file_before", two_files, |dir| {
+        let file = dir.join("settings.json");
+        let mut rooms = [false, true].map(|offline| Room::started(dir, offline, false));
+        for turn in 0..2 {
+            let (first, second) = rooms.split_at_mut(1);
+            let (first, second) = (&mut first[0], &mut second[0]);
+            let (first, second) = if turn == 0 { (first, second) } else { (second, first) };
+            press(&mut first.w, Key::Num8);
+            press(&mut second.w, Key::Num8);
+            _ = fs::remove_file(&file);
+            first.way("RCA line");
+            first.until("the line output", |_| output(dir)["route"] == "line");
+            second.way("S/PDIF");
+            second.until("S/PDIF", |_| output(dir)["route"] == "spdif");
+            // The first window shows RCA line all the time. It is clicked again.
+            first.way("RCA line");
+            first.until("the line output again", |_| output(dir)["route"] == "line");
+            assert_eq!(output(dir)["line"], "default");
+            assert_eq!(output(dir)["spdif"], "iec958", "the choice of the other window");
+            // A rate is no choice of the way out.
+            second.click("Sample rate");
+            second.click("48000 Hz");
+            second.until("the rate", |_| output(dir)["rate"] == 48000);
+            assert_eq!(output(dir)["route"], "line");
+            // It is the same one in the other window.
+            first.click("Sample rate");
+            first.click("32000 Hz");
+            first.until("the other rate", |_| output(dir)["rate"] == 32000);
+            second.click("Sample rate");
+            second.click("48000 Hz");
+            second.until("the rate again", |_| output(dir)["rate"] == 48000);
+
+            // An older program leaves the output out when it writes. The next
+            // click brings back what was chosen in this window.
+            for (clicks, rate) in [(&["RCA line"][..], 32000), (&["Sample rate", "44100 Hz"], 44100)] {
+                fs::write(&file, r#"{"keyboard": "Keys"}"#).unwrap();
+                for click in clicks {
+                    if *click == "RCA line" { first.way(click) } else { first.click(click) }
+                }
+                let mut parts = serde_json::json!({ "route": "line", "line": "default", "rate": rate });
+                if turn == 1 {
+                    // That window chose S/PDIF too, some time ago.
+                    parts["spdif"] = "iec958".into();
+                }
+                first.until("all of it", |_| output(dir) == chosen(parts.clone()));
+                let text = fs::read_to_string(&file).unwrap();
+                assert!(text.contains(r#""keyboard": "Keys""#), "{text}");
+            }
+        }
+    });
+}
+
+/// S/PDIF is the digital input of a recorder. The kept output is open for the
+/// pads there, and nothing else begins by itself.
+#[test]
+fn a_kept_spdif_output_begins_no_cue_and_no_recording() {
+    alone("a_kept_spdif_output_begins_no_cue_and_no_recording", two_files, |dir| {
+        let digital = dir.join("digital.raw");
+        let kept = r#"{"output": {"route": "spdif", "spdif": "iec958", "rate": 48000}}"#;
+        fs::write(dir.join("settings.json"), kept).unwrap();
+        // Without PAD MODE it stays closed, on each page.
+        let mut room = Room::started(dir, false, false);
+        for page in [Key::Num8, Key::Num6, Key::Num1] {
+            press(&mut room.w, page);
+            room.draw(100);
+        }
+        assert!(!digital.exists());
+        assert_eq!(room.local(), Local::default());
+        drop(room);
+
+        let mut room = Room::started(dir, false, true);
+        let song = Song::from_midi(JUNGLE).unwrap().song;
+        room.bench.change(SongCommand::Open { name: None, song, moves: false, confirmed: true });
+        room.until("the output", |room| room.local() == OPEN && digital.exists());
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            room.step();
+            assert_eq!(room.local(), OPEN, "the song plays, or a cue has the output");
+            assert_eq!(room.bench.0.lock().unwrap().pass, Pass::Free);
+        }
+        let state = room.bench.state();
+        assert_eq!((state.record, state.print.is_some()), (Record::Off, false));
+        assert!(!loud(&digital, 0), "the recorder got something");
+        press(&mut room.w, Key::Num8);
+        assert!(room.shows("Open for the pads") && !room.shows("Release output"));
+        assert_eq!(room.value("Sample rate"), "48000 Hz", "it is the kept one");
+    });
+}
+
+#[test]
+fn the_window_says_when_the_output_is_not_kept() {
+    alone("the_window_says_when_the_output_is_not_kept", two_files, |dir| {
+        let file = dir.join("settings.json");
+        fs::write(&file, "{ not json").unwrap();
+        let why = format!("The choice is not kept: The settings in {} cannot be read: ", file.display());
+        for offline in [false, true] {
+            let mut room = Room::started(dir, offline, false);
+            press(&mut room.w, Key::Num8);
+            assert!(room.shows(&why), "offline {offline}");
+            room.click("RCA line");
+            room.draw(100);
+            assert!(room.shows(&why) && room.value("PCM name") == "default");
+            assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json", "left for the user to mend");
+        }
+
+        // The file breaks while the program runs. The window is drawn again
+        // for that, when the write is over.
+        fs::remove_file(&file).unwrap();
+        let ctx = egui::Context::default();
+        let (told, hears) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| _ = told.send(()));
+        let mut room = Room::started_with(&ctx, dir, false, false);
+        press(&mut room.w, Key::Num8);
+        assert!(!room.shows("The choice is not kept"));
+        fs::write(&file, "{ not json").unwrap();
+        room.click("RCA line");
+        hears.recv_timeout(Duration::from_secs(5)).expect("nobody draws the window");
+        room.step();
+        assert!(room.shows(&why));
     });
 }

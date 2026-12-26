@@ -21,7 +21,9 @@ use std::{
     time::Instant,
 };
 use vs_engine::{Command, Control, Engine, Link, Motion, Playback, Refusal, State};
-use vs_link::{Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, RouteFiles, SendError, SongFiles, Sounds};
+use vs_link::{
+    Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, OutputKeeper, RouteFiles, SendError, SongFiles, Sounds,
+};
 use vs_proto::{Action, Input, Mmc, Param};
 
 /// How long an error stays in front of the recorder's own messages.
@@ -265,6 +267,14 @@ impl Console {
     pub fn with_gamepad(mut self, pad: Pad, map: JoyFile) -> Self {
         self.gamepad = Gamepad::new(pad, Ok(map));
         self
+    }
+
+    /// The Tracker uses the sound output that the user chose the last time, and
+    /// each new choice of it is kept there too.
+    pub fn keep_output(&mut self, ctx: &egui::Context, kept: Kept) {
+        let ctx = ctx.clone();
+        // The window says it when that fails.
+        self.tracker.keep_output(OutputKeeper::start(kept, move || ctx.request_repaint()));
     }
 
     /// Lets the gamepad wake the window, which is drawn only when something happens.

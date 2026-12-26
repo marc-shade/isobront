@@ -186,6 +186,25 @@ fn the_choice_of_ports_is_kept() {
     assert_eq!(before, "{ not json");
 }
 
+/// The window keeps its sound output in the same file. The link writes the
+/// ports there, and leaves that as it is.
+#[test]
+fn a_port_that_is_chosen_changes_nothing_of_the_sound_output() {
+    let bench = Bench::new();
+    let output =
+        r#"{"route":"line","spdif":null,"line":"default","rate":48000,"display":null,"hdmi_rate":null}"#;
+    fs::create_dir_all(bench.0.join("config")).unwrap();
+    fs::write(bench.settings(), format!(r#"{{"output": {output}}}"#)).unwrap();
+    let link = bench.start();
+    let mixer = bench.pipe("mixer");
+    link.send(Command::Surface { port: Some(mixer.clone()) }).unwrap();
+    let saved = || fs::read_to_string(bench.settings()).unwrap_or_default();
+    until(&link, "settings", |_| saved().contains(&mixer));
+    let output: serde_json::Value = serde_json::from_str(output).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&saved()).unwrap();
+    assert_eq!(kept["output"], output);
+}
+
 #[test]
 fn a_port_that_is_missing_is_used_once_it_is_there() {
     let bench = Bench::new();

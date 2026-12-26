@@ -1,19 +1,17 @@
 //! Output selections belong to the window. Changing one never changes the
 //! desktop's default sink, the other PCMs or the recorder's sample rate.
+//! What the user chose is kept for the next start of the program.
 use crate::theme;
 use egui::{ComboBox, RichText, TextEdit, Ui};
 use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+use vs_link::{NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute as Route};
 use vs_tracker::{Bus, Device, HdmiOutput, Playback, RATES, Render, Result, devices, hdmi_outputs};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Route {
-    Optical,
-    Line,
-    Hdmi,
-}
+/// The window looks for an output that is gone every so many seconds.
+const LOOK: f64 = 5.0;
 
 /// An open output is the chosen one as long as this is the same.
 #[derive(Clone, PartialEq, Eq)]
@@ -30,34 +28,62 @@ impl Choice {
 }
 
 pub(super) struct Outputs {
+    /// What the user chose. All else the window found by itself, and that is
+    /// not kept.
+    chosen: OutputChoice,
+    keeper: Option<OutputKeeper>,
     /// Someone types the name of a PCM. Half of it can be another one.
     pub(super) typing: bool,
+    /// The name was changed since somebody is in its field.
+    typed: bool,
     route: Route,
     optical: String,
     line: String,
     names: Vec<String>,
+    /// The window looks for the names again, as one of them is gone.
+    list: Option<JoinHandle<Result<Vec<String>>>>,
     rate: u32,
     hdmi_rate: u32,
     screens: Vec<HdmiOutput>,
     display: Option<HdmiOutput>,
     scan: Option<JoinHandle<Result<Vec<HdmiOutput>>>>,
+    /// Nobody waits for that scan: the window only looks for the display that
+    /// is gone.
+    quiet: bool,
+    /// The user chose HDMI, so what that scan finds belongs to his choice.
+    clicked: bool,
     problem: Option<String>,
+    /// The display that the user chose is not there.
+    gone: Option<String>,
+    /// The output failed or stalls. So it can be gone since the last look.
+    doubt: bool,
+    /// When the window looks again.
+    again: f64,
 }
 
 impl Default for Outputs {
     fn default() -> Self {
         Self {
+            chosen: OutputChoice::default(),
+            keeper: None,
             typing: false,
+            typed: false,
             route: Route::Optical,
             optical: String::new(),
             line: "default".into(),
             names: Vec::new(),
+            list: None,
             rate: RATES[0],
             hdmi_rate: 48000,
             screens: Vec::new(),
             display: None,
             scan: None,
+            quiet: false,
+            clicked: false,
             problem: None,
+            gone: None,
+            doubt: false,
+            again: 0.0,
         }
     }
 }
@@ -67,11 +93,71 @@ impl Outputs {
         self.scan_pcms()?;
         // When there is no optical PCM, let a connected window monitor
         // the same named display as the offline editor. Never cue HDMI.
-        if offline || (self.optical.is_empty() && self.names.iter().any(|s| s == "pipewire")) {
+        if self.chosen.route.is_none()
+            && (offline || (self.optical.is_empty() && self.names.iter().any(|s| s == "pipewire")))
+        {
             self.route = Route::Hdmi;
-            self.scan_displays();
+        }
+        if self.hdmi() {
+            self.scan_displays(false);
         }
         Ok(())
+    }
+
+    /// What the user chose the last time counts more than what the window
+    /// finds. What he chooses from now on is kept there too.
+    pub(super) fn keep_at(&mut self, keeper: OutputKeeper) {
+        self.chosen = keeper.chosen().clone();
+        self.keeper = Some(keeper);
+        let OutputChoice { route, spdif, line, rate, hdmi_rate, .. } = &self.chosen;
+        self.route = route.unwrap_or(self.route);
+        for (name, kept) in [(&mut self.optical, spdif), (&mut self.line, line)] {
+            if let Some(kept) = kept.as_ref().filter(|kept| !kept.trim().is_empty()) {
+                name.clone_from(kept);
+            }
+        }
+        for (rate, kept) in [(&mut self.rate, rate), (&mut self.hdmi_rate, hdmi_rate)] {
+            if let Some(kept) = kept.filter(|kept| RATES.contains(kept)) {
+                *rate = kept;
+            }
+        }
+    }
+
+    /// The user chose the output that is shown now.
+    fn choose(&mut self) {
+        let name = |name: &str| Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+        self.chosen.route = Some(self.route);
+        match self.route {
+            Route::Optical => self.chosen.spdif = name(&self.optical),
+            Route::Line => self.chosen.line = name(&self.line),
+            Route::Hdmi => {
+                if let Some(HdmiOutput { label, pcm }) = self.display.clone() {
+                    self.chosen.display = Some(OutputDisplay { label, pcm });
+                }
+            }
+        }
+        self.keep(OutputPart::Route);
+    }
+
+    fn keep(&mut self, part: OutputPart) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep(self.chosen.clone(), part);
+        }
+    }
+
+    /// The display that the user chose.
+    fn kept_display(&self) -> Option<HdmiOutput> {
+        self.chosen.display.clone().map(|OutputDisplay { label, pcm }| HdmiOutput { label, pcm })
+    }
+
+    /// Something was to sound there, and does not. The window looks whether
+    /// the output is still there: at once if it failed, and in its time if it
+    /// only stalls.
+    pub(super) fn doubt(&mut self, failed: bool) {
+        self.doubt = true;
+        if failed {
+            self.again = 0.0;
+        }
     }
 
     pub(super) fn hdmi(&self) -> bool {
@@ -100,8 +186,10 @@ impl Outputs {
 
     pub(super) fn prompt(&self) -> Option<&str> {
         match self.route {
-            Route::Hdmi if self.scan.is_some() => Some("Scanning for HDMI…"),
-            Route::Hdmi if self.display.is_none() => Some("Select a display under Stereo out"),
+            Route::Hdmi if self.scans() => Some("Scanning for HDMI…"),
+            Route::Hdmi if self.display.is_none() => {
+                Some(self.gone.as_deref().unwrap_or("Select a display under Stereo out"))
+            }
             Route::Optical if self.optical.trim().is_empty() => Some("Choose an S/PDIF device"),
             Route::Optical if !Device::is_digital_name(self.optical.trim()) => {
                 Some("Choose an IEC958, S/PDIF or hw: output")
@@ -124,11 +212,17 @@ impl Outputs {
         Ok(())
     }
 
-    fn scan_displays(&mut self) {
+    /// Somebody waits for a scan.
+    fn scans(&self) -> bool {
+        self.scan.is_some() && !self.quiet
+    }
+
+    fn scan_displays(&mut self, quiet: bool) {
         if self.scan.is_some() {
+            self.quiet &= quiet;
             return;
         }
-        self.problem = None;
+        self.quiet = quiet;
         match thread::Builder::new().name("hdmi-scan".into()).spawn(hdmi_outputs) {
             Ok(scan) => self.scan = Some(scan),
             Err(error) => self.problem = Some(error.to_string()),
@@ -142,22 +236,97 @@ impl Outputs {
             return;
         }
         let result = self.scan.take().unwrap().join().unwrap_or_else(|_| Err("HDMI scan failed.".into()));
+        (self.problem, self.gone) = (None, None);
         self.screens.clear();
         match result {
             Ok(screens) => self.screens = screens,
             Err(why) => self.problem = Some(why),
         }
-        if let Some(previous) = &self.display {
-            if !self.screens.contains(previous) {
-                self.problem
-                    .get_or_insert_with(|| format!("{} disconnected. Choose an output.", previous.label));
-                self.display = None;
+        let clicked = std::mem::take(&mut self.clicked);
+        match (self.display.take(), self.kept_display()) {
+            (Some(display), _) if self.screens.contains(&display) => self.display = Some(display),
+            (_, Some(display)) if self.screens.contains(&display) => self.display = Some(display),
+            // No other one takes its place.
+            (_, Some(display)) if self.problem.is_none() => {
+                self.gone = Some(format!("{} is not connected", display.label));
             }
-        } else if let [only] = self.screens.as_slice()
-            && only.managed()
-        {
-            self.display = Some(only.clone());
+            (Some(display), None) => {
+                self.problem
+                    .get_or_insert_with(|| format!("{} disconnected. Choose an output.", display.label));
+            }
+            (None, None) => {
+                if let [only] = self.screens.as_slice()
+                    && only.managed()
+                {
+                    self.display = Some(only.clone());
+                    if clicked {
+                        self.choose();
+                    }
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// Looks whether the chosen output is still there when it failed, and from
+    /// time to time whether it is there again. That can take a while, and
+    /// nobody waits for it.
+    pub(super) fn look(&mut self, ui: &Ui) -> Result<()> {
+        if let Some(list) = self.list.take_if(|list| list.is_finished()) {
+            match list.join().unwrap_or_else(|_| Err("ALSA scan failed.".into())) {
+                Ok(names) => self.names = names,
+                Err(why) if self.unlisted().is_some() => return Err(why),
+                // The last list counts. The window says why the output
+                // failed, and that says more than why there is no new list.
+                Err(_) => {}
+            }
+        }
+        let hdmi = self.hdmi();
+        let gone = if hdmi {
+            (self.doubt || self.display.is_none()) && self.chosen.display.is_some()
+        } else {
+            self.doubt || self.unlisted().is_some()
+        };
+        if !gone {
+            return Ok(());
+        }
+        let now = ui.input(|i| i.time);
+        if now >= self.again {
+            self.again = now + LOOK;
+            self.doubt = false;
+            if hdmi {
+                self.scan_displays(true);
+            } else if self.list.is_none() {
+                let list = thread::Builder::new().name("alsa-list".into()).spawn(devices);
+                self.list = Some(list.map_err(|e| e.to_string())?);
+            }
+        }
+        let next = if self.list.is_some() || self.scan.is_some() { 0.04 } else { self.again - now };
+        ui.ctx().request_repaint_after(Duration::from_secs_f64(next));
+        Ok(())
+    }
+
+    /// The name of the chosen PCM, if ALSA does not list it now. There are
+    /// some that open all the same, and `default` is always one of them.
+    fn unlisted(&self) -> Option<&str> {
+        let name = self.pcm();
+        let known = self.hdmi() || self.typing || matches!(name, "" | "default");
+        (!known && !self.names.iter().any(|listed| listed == name)).then_some(name)
+    }
+
+    /// Why the chosen output failed, with its name if it is gone. `again`: it
+    /// failed before, and that was looked up then.
+    pub(super) fn explain(&mut self, why: String, again: bool) -> String {
+        self.doubt(true);
+        // Without a new list the last one counts. Why the output failed says
+        // more than why there is none.
+        if !again
+            && !self.hdmi()
+            && let Ok(names) = devices()
+        {
+            self.names = names;
+        }
+        self.unlisted().map(|name| format!("{name} is not listed now. {why}")).unwrap_or(why)
     }
 
     /// The PCM of the chosen output. None is there until one was chosen.
@@ -173,11 +342,14 @@ impl Outputs {
         Choice { route: self.route, pcm: self.pcm().into(), rate: self.rate() }
     }
 
+    /// One that was gone can be back since the last look. It is looked for
+    /// once more before it opens.
     fn screen(&self) -> Result<HdmiOutput> {
-        if self.scan.is_some() {
+        if self.scans() {
             return Err("Wait for the HDMI scan to finish.".into());
         }
-        Ok(self.display.clone().ok_or("Choose an HDMI display under Stereo out.")?)
+        let display = self.display.clone().or_else(|| self.kept_display());
+        display.ok_or_else(|| "Choose an HDMI display under Stereo out.".into())
     }
 
     fn device(&self) -> Result<Device> {
@@ -188,12 +360,16 @@ impl Outputs {
         Ok(Device { name, digital: self.digital() })
     }
 
-    pub(super) fn play(&self, render: Render, bus: Bus, cue: bool) -> Result<Playback> {
+    pub(super) fn play(&mut self, render: Render, bus: Bus, cue: bool) -> Result<Playback> {
         if self.hdmi() {
             if cue {
                 return Err("HDMI is for listening. Choose S/PDIF or RCA line to record.".into());
             }
-            return Playback::preview_hdmi(self.screen()?, render, bus);
+            let screen = self.screen()?;
+            if self.display.is_none() {
+                self.scan_displays(true);
+            }
+            return Playback::preview_hdmi(screen, render, bus);
         }
         let device = self.device()?;
         let pcm = &device.name;
@@ -213,6 +389,7 @@ impl Outputs {
     }
 
     pub(super) fn ui(&mut self, ui: &mut Ui) -> Result<()> {
+        let (mut chose, mut rated) = (false, false);
         ui.horizontal(|ui| {
             ui.label(RichText::new("STEREO OUT").color(theme::LCD).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -222,22 +399,42 @@ impl Outputs {
                     .selected_text(format!("{rate} Hz"))
                     .show_ui(ui, |ui| {
                         for value in RATES {
-                            ui.selectable_value(rate, value, format!("{value} Hz"));
+                            rated |= ui.selectable_value(rate, value, format!("{value} Hz")).clicked();
                         }
                     });
                 ui.ctx().accesskit_node_builder(rates.response.id, |node| node.set_label("Sample rate"));
             });
         });
+        if rated {
+            let rate = Some(self.rate());
+            if self.hdmi() {
+                self.chosen.hdmi_rate = rate;
+                self.keep(OutputPart::HdmiRate);
+            } else {
+                self.chosen.rate = rate;
+                self.keep(OutputPart::Rate);
+            }
+        }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.route, Route::Optical, "S/PDIF");
-            ui.selectable_value(&mut self.route, Route::Line, "RCA line");
-            if ui.selectable_value(&mut self.route, Route::Hdmi, "HDMI").changed() {
-                self.scan_displays();
+            chose |= ui.selectable_value(&mut self.route, Route::Optical, "S/PDIF").clicked();
+            chose |= ui.selectable_value(&mut self.route, Route::Line, "RCA line").clicked();
+            let hdmi = ui.selectable_value(&mut self.route, Route::Hdmi, "HDMI");
+            if hdmi.changed() {
+                self.scan_displays(false);
+            }
+            if hdmi.clicked() {
+                chose = true;
+                self.clicked = self.scan.is_some();
             }
         });
+        if let Some(why) = self.keeper.as_ref().and_then(OutputKeeper::trouble) {
+            ui.colored_label(theme::MUTE, format!("{NOT_KEPT}: {why}"));
+        }
         if self.hdmi() {
-            self.displays(ui);
-            return Ok(());
+            if self.displays(ui) || chose {
+                self.choose();
+            }
+            return self.look(ui);
         }
         ui.horizontal(|ui| {
             if ui.button("Scan").on_hover_text("Refresh ALSA playback devices").clicked() {
@@ -255,7 +452,7 @@ impl Outputs {
                             && !name.starts_with("hdmi:")
                             && (!digital || Device::is_digital_name(name))
                         {
-                            ui.selectable_value(pcm, name.clone(), name);
+                            chose |= ui.selectable_value(pcm, name.clone(), name).clicked();
                         }
                     }
                 });
@@ -272,18 +469,31 @@ impl Outputs {
         }));
         ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("PCM name"));
         self.typing = field.has_focus();
+        self.typed |= field.changed();
+        // Only a whole name is a choice.
+        chose |= field.lost_focus() && std::mem::take(&mut self.typed);
         if pcm.trim().is_empty() {
             ui.colored_label(theme::MUTE, "Choose an output before playing.");
         }
-        Ok(())
+        if chose {
+            self.choose();
+        }
+        let looked = self.look(ui);
+        if let Some(name) = self.unlisted() {
+            let line = format!("ALSA does not list {name} now. It is used as soon as it opens.");
+            ui.colored_label(theme::MUTE, line);
+        }
+        looked
     }
 
-    fn displays(&mut self, ui: &mut Ui) {
+    /// True if the user chose one.
+    fn displays(&mut self, ui: &mut Ui) -> bool {
+        let mut chose = false;
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.scan.is_none(), egui::Button::new("Scan")).clicked() {
-                self.scan_displays();
+            if ui.add_enabled(!self.scans(), egui::Button::new("Scan")).clicked() {
+                self.scan_displays(false);
             }
-            let title = if self.scan.is_some() {
+            let title = if self.scans() {
                 "Scanning…"
             } else if let Some(display) = &self.display {
                 &display.label
@@ -292,7 +502,7 @@ impl Outputs {
             };
             let title = title.to_owned();
             let choice = ui
-                .add_enabled_ui(self.scan.is_none() && !self.screens.is_empty(), |ui| {
+                .add_enabled_ui(!self.scans() && !self.screens.is_empty(), |ui| {
                     ComboBox::from_id_salt("hdmi")
                         .width((ui.available_width() - 4.0).max(96.0))
                         .truncate()
@@ -305,7 +515,8 @@ impl Outputs {
                                     .clicked()
                                 {
                                     self.display = Some(screen.clone());
-                                    self.problem = None;
+                                    (self.problem, self.gone) = (None, None);
+                                    chose = true;
                                 }
                             }
                         })
@@ -316,6 +527,8 @@ impl Outputs {
         });
         if let Some(why) = &self.problem {
             ui.colored_label(theme::MUTE, why);
+        } else if let Some(gone) = &self.gone {
+            ui.colored_label(theme::MUTE, format!("{gone}. It is used as soon as it is back."));
         } else if self.scan.is_none() && self.screens.is_empty() {
             ui.colored_label(theme::MUTE, "No HDMI output. Connect a display and click Scan.");
         } else if self.screens.iter().any(|d| !d.managed()) {
@@ -324,5 +537,6 @@ impl Outputs {
                 "Direct ALSA bypasses desktop volume. Lower the display volume first.",
             );
         }
+        chose
     }
 }

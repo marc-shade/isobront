@@ -18,7 +18,7 @@ use std::{
 use vs_engine::{
     Clip, Command, Opened, Playback, PrintTarget, Session, Song, SongCommand, State, TEMPI, key_name,
 };
-use vs_link::{Desk, SongFiles, Sounds};
+use vs_link::{Desk, OutputKeeper, SongFiles, Sounds};
 use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
 
 fn lane_ink(lane: usize) -> Color32 {
@@ -260,6 +260,10 @@ impl Tracker {
                 self.deck.tell(Err(why));
             }
         }
+    }
+
+    pub(super) fn keep_output(&mut self, keeper: OutputKeeper) {
+        self.deck.outputs.keep_at(keeper);
     }
 
     /// What the pads of the Maschine Mikro and its PLAY reach. It stays the

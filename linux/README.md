@@ -36,7 +36,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
 | Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first two buttons are Fire (A and B on a pad that has those). The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either |
 | Akai MIDImix | a USB mixer whose faders move the recorder's. Choose its port once on the SESSION page. The eight columns are tracks 1 to 8, or 9 to 16 after BANK RIGHT: fader level, knobs from the top FX1 send level, FX2 send level and pan, MUTE and REC ARM as the window's M and ARM. These two do nothing to a track's status while the recorder records. The lamps show what the recorder has. A fader or knob moves nothing until it passes the recorder's value, which is read again first if it was not heard in the last quarter of a second; until then a pink outline on the mixer page shows where it stands and which way to go. A pink line marks the eight tracks it works now. SEND ALL tells the window where all controls stand. It does not record. MASTER and SOLO do nothing |
-| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes. RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once; a yes in the window gets the same check. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
+| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes; with PAD MODE, and after it while the Tracker's song plays, it is for that song (see "The Tracker's sound on this computer"). RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once; a yes in the window gets the same check. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
@@ -122,6 +122,43 @@ says so.
 Note timing, measured on this computer through pipes at 137 BPM: 95 of 100
 notes start within 0.7 ms of one another, and the first note of a run came
 2.2 ms late.
+
+## The Tracker's sound on this computer
+
+With PAD MODE on, the pads of the Maschine Mikro play the Tracker's sounds, and
+PLAY starts and stops the Tracker's song on this computer. SELECT, MUTE or SOLO
+ends PAD MODE, and a song that plays goes on, so that you can choose and mute
+tracks while you hear it. The next PLAY then only stops the song, and the
+recorder gets nothing. The PLAY after that runs the recorder again. The display
+of the Mikro says "PLAY stops the song" as long as PLAY is for this computer, or
+"PLAY stops the sound" for a single sound that the window plays. A recorder that
+plays, winds or records comes first: PLAY stops the recorder, and the song here
+goes on. In the offline window it is the same without a recorder.
+
+The output that you choose under STEREO OUT on the TRACKER page is kept in
+`~/.config/vs-studio/settings.json` and used again after a restart, with the
+recorder and offline: S/PDIF, RCA line or HDMI, the PCM name of the first two,
+the display, and the sample rate. If PAD MODE was on, the output opens by itself
+at the start, and the pads sound at once. Without PAD MODE nothing opens before
+you play something.
+
+A click on an output, a name, a display or a sample rate is a choice, also when
+it was selected already. With two windows the last click counts. A name that you
+typed is a choice when you leave its field with Enter, with Escape or with a
+click beside it, but not when you go to another page meanwhile. An output that
+VS Studio found by itself, such as the only S/PDIF output or the only display,
+is used and not kept.
+
+When the kept output is not there, the window names it and takes no other one.
+VS Studio notices that at the start, at a click on Scan, and when the output
+does not open, fails or stalls. While PAD MODE is on or the TRACKER page is
+open, it then looks for it again every few seconds, and uses it when it is back.
+A kept S/PDIF output opens only for the pads. A cue or a recording never begins
+by itself. An older VS Studio works with the same file, but the output is no
+longer in it after that one wrote it. If a window is still open then, its next
+click under STEREO OUT writes down again what was chosen there.
+
+## Songs as files
 
 Songs are MIDI files in `~/.local/share/vs-studio/songs`, 24 ticks a quarter
 note, as the Atari version writes and reads them. Saving keeps the file from
@@ -333,10 +370,9 @@ Known limits:
   display and the lamps. MUTE, SOLO, the knob, arming and a recording were
   tried only with a model of the Mikro. It was not used with a real VS-1680.
 - Of the Maschines, only the first Maschine Mikro is known. Its reports were
-  measured on one of them, because no description was found. Its drum pads,
-  steps, locators and effects are not there yet: BROWSE, SAMPLING, GROUP, NOTE
-  REPEAT, GRID, ERASE, SCENE, PATTERN, PAD MODE, NAV, VIEW and DUPLICATE do
-  nothing.
+  measured on one of them, because no description was found. Its steps,
+  locators and effects are not there yet: BROWSE, SAMPLING, GROUP, NOTE REPEAT,
+  GRID, ERASE, SCENE, PATTERN, NAV, VIEW and DUPLICATE do nothing.
 - The knob of the Mikro asks for a value that was not heard for a quarter of a
   second before it moves it. For a quarter of a second after a step it goes on
   from the value that it set and asks nothing, so that a turn is not held up by
@@ -408,8 +444,19 @@ Known limits:
 - A Mikro that sends nothing for a second, or a part of a report, is closed and
   looked for again every second. The SESSION page names one that ends within
   three seconds after it was opened.
-- A Mikro is used by the window that has the recorder's connection. The offline
-  window and `vsctl` without a window leave it alone.
+- A Mikro is used by the window that has the recorder's connection, or by the
+  offline window. `vsctl` without a window leaves it alone.
+- With PAD MODE off, PLAY goes by what the program last heard of its own
+  output. When the song here ends by itself at the moment of a press, that
+  press starts nothing, and the next one is for the recorder. When PLAY is
+  pressed twice within some hundredths of a second, the first press ends the
+  song and the second one runs the recorder.
+- An S/PDIF or line output that was pulled out is used again when ALSA opens it
+  under the same name. A display has to come back with the same name and on the
+  same connection. This was tried with files and a model of the desktop in the
+  place of outputs, not with a plug that was pulled. What the desktop does with
+  an output that is open while its display is unplugged is not known: VS Studio
+  names that display only when the output then fails or stalls.
 - One direction of the gamepad counts at a time. Up or down that comes while
   left or right is held, or the other way round, counts for nothing until it
   is let go, because a real d-pad gave "up" by itself while "left" was

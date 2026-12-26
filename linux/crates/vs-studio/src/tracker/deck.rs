@@ -314,6 +314,12 @@ impl Deck {
         let away = state.mikro.on && !state.mikro.open;
         self.away = away.then(|| self.away.unwrap_or(now));
         let stays = wanted || self.away.is_some_and(|since| now < since + AWAY);
+        if self.stream.as_ref().is_some_and(|s| s.player.progress().stalled()) {
+            self.outputs.doubt(false);
+        }
+        if wanted && let Err(why) = self.outputs.look(ui) {
+            self.tell(Err(why));
+        }
         if self.pads.broke() {
             self.give_up(MISTAKE, now);
         }
@@ -382,7 +388,10 @@ impl Deck {
     }
 
     /// The Mikro shows the reason until it is over. The window tells it once.
-    fn fail(&mut self, choice: Choice, why: String, now: f64) {
+    fn fail(&mut self, choice: Choice, mut why: String, now: f64) {
+        if choice == self.outputs.choice() {
+            why = self.outputs.explain(why, self.failed.as_ref().is_some_and(|f| f.choice == choice));
+        }
         if !self.failed.as_ref().is_some_and(|f| f.choice == choice && f.why == why) {
             self.tell(Err(why.clone()));
         }
@@ -494,6 +503,9 @@ impl Deck {
             let result = stream.player.finish();
             if running.is_some() {
                 commands.push(stop());
+            }
+            if result.is_err() {
+                self.outputs.doubt(true);
             }
             self.tell(result.map(|_| {
                 if stream.cue {

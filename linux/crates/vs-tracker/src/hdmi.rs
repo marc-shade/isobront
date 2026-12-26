@@ -19,7 +19,7 @@ impl HdmiOutput {
         // A screen may have been unplugged, or replaced on the same connector,
         // since the last scan. Check on the playback thread before opening ALSA.
         if !hdmi_outputs()?.contains(self) {
-            return Err("HDMI display changed. Scan and choose the output again.".into());
+            return Err(format!("{} is not connected.", self.label));
         }
         Ok(Device { name: self.pcm.clone(), digital: false })
     }

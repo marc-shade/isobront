@@ -545,9 +545,16 @@ impl Live {
         self.up()
     }
 
-    /// Ends a preview. False if none is up, and for a stream that stays open.
+    /// A preview that nobody has ended yet, also one that still opens or that
+    /// stalls. A stream that stays open is none.
+    pub fn preview(&self) -> bool {
+        let over = matches!(lock(&self.progress).stage, Stage::Finished | Stage::Failed);
+        !self.live && !over && !self.stop.load(Ordering::Acquire)
+    }
+
+    /// Ends a preview. False if none is there, and for a stream that stays open.
     pub fn end(&self) -> bool {
-        let ends = !self.live && self.up();
+        let ends = self.preview();
         if ends {
             self.stop.store(true, Ordering::Release);
         }
@@ -992,6 +999,29 @@ mod tests {
             [live.play(3, 61, 90), live.song(true), live.play(3, 61, 0), live.song(false)],
             [false; 4]
         );
+    }
+
+    /// It can still open, or its device takes nothing for a moment. Then it
+    /// would sound later. So it can be ended there too, once.
+    #[test]
+    fn a_preview_can_be_ended_as_long_as_it_can_sound() {
+        let now = Some(Instant::now());
+        let late = Instant::now().checked_sub(Duration::from_millis(300));
+        assert!(late.is_some());
+        let stages = [(Stage::Opening, None), (Stage::Playing, now), (Stage::Playing, late)];
+        for (stage, written) in stages {
+            let (live, _cues, stop) = handle(stage, written, false);
+            assert!(live.preview(), "{stage:?}");
+            assert!(live.end() && stop.load(Ordering::Acquire), "{stage:?}");
+            assert!(!live.preview() && !live.end(), "{stage:?}");
+            // One that stays open for the pads is not ended so.
+            let (live, _cues, stop) = handle(stage, written, true);
+            assert!(!live.preview() && !live.end() && !stop.load(Ordering::Acquire), "{stage:?}");
+        }
+        for stage in [Stage::Finished, Stage::Failed] {
+            let (live, _cues, stop) = handle(stage, now, false);
+            assert!(!live.preview() && !live.end() && !stop.load(Ordering::Acquire), "{stage:?}");
+        }
     }
 
     #[test]

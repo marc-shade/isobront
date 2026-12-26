@@ -108,6 +108,14 @@ impl App {
         Self { console, desk, target, next, mikro: None }
     }
 
+    /// The sound output is as it was chosen the last time, and is kept at
+    /// `kept` for each desk.
+    fn keep(&mut self, ctx: &egui::Context, kept: Option<&Kept>) {
+        if let Some(kept) = kept {
+            self.console.keep_output(ctx, kept.clone());
+        }
+    }
+
     /// For the offline desk now, which keeps its choices at `kept`, and for
     /// each link that comes later.
     fn use_mikro(&mut self, mut mikro: Box<dyn FnMut() -> MikroAt>, kept: Option<Kept>) {
@@ -256,6 +264,7 @@ fn main() -> eframe::Result {
             theme::install(&cc.egui_ctx);
             let mut app = App::new(&cc.egui_ctx, target, args.offline, args.tracker);
             let kept = settings_file().map(|settings| Kept { settings, runtime_dir: None });
+            app.keep(&cc.egui_ctx, kept.as_ref());
             app.use_mikro(Box::new(|| MikroAt::Usb), kept);
             Ok(Box::new(app))
         }),
