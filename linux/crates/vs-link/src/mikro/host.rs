@@ -278,7 +278,12 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Desk, Options, SendError, Target, Wire, mikro::LOOK, mikro_picture, worker::STALE};
+    use crate::{
+        Desk, Options, SendError, Target, Wire,
+        mikro::{LOOK, PERIOD},
+        mikro_picture,
+        worker::STALE,
+    };
     use std::{fs, io, path::Path, sync::mpsc::RecvTimeoutError};
     use vs_engine::{Command, Control, Local, Note, Refusal, SongCommand, Turns, velocity};
     use vs_proto::Strip;
@@ -340,6 +345,35 @@ mod tests {
         }
     }
 
+    /// A model whose pads send all the time, as those of the real one. What
+    /// comes while nobody reads it waits in the kernel.
+    struct Streaming {
+        model: Model,
+        /// When the last read found nothing that waited, if it did.
+        empty: Option<Instant>,
+    }
+
+    impl Wire for Streaming {
+        fn read(&mut self, report: &mut [u8], limit: Duration) -> io::Result<usize> {
+            let kept = self.model.read(report, Duration::ZERO)?;
+            self.empty = (kept == 0).then(Instant::now);
+            if kept > 0 { Ok(kept) } else { self.model.read(report, limit) }
+        }
+        fn write(&mut self, report: &[u8]) -> io::Result<()> {
+            self.model.write(report)
+        }
+        fn light(&mut self, on: bool) -> io::Result<()> {
+            thread::sleep(self.model.slow);
+            self.model.light(on)
+        }
+        fn waited(&self) -> bool {
+            self.empty.is_some()
+        }
+        fn found_empty(&self) -> Option<Instant> {
+            self.empty
+        }
+    }
+
     /// The hands on it, and what it shows. It is plugged in again after each
     /// time that it was pulled out.
     #[derive(Clone, Default)]
@@ -355,6 +389,26 @@ mod tests {
                 let (sender, reports) = mpsc::channel();
                 *lock(&hands.cable) = Some(sender);
                 Some(Box::new(Model { reports, shown: hands.shown.clone(), slow }))
+            }))
+        }
+
+        /// One that sends a report of its pads every 1.33 ms. Nobody strikes them.
+        fn streaming(&self, slow: Duration) -> MikroAt {
+            let hands = self.clone();
+            MikroAt::Model(Box::new(move || {
+                let (sender, reports) = mpsc::channel();
+                let pads = sender.clone();
+                thread::spawn(move || {
+                    let words = (0..32u16).flat_map(|i| ((i % 16) << 12).to_le_bytes());
+                    let report: Vec<u8> = std::iter::once(0x20).chain(words).collect();
+                    // Until the model is closed.
+                    while pads.send(report.clone()).is_ok() {
+                        thread::sleep(PERIOD);
+                    }
+                });
+                *lock(&hands.cable) = Some(sender);
+                let model = Model { reports, shown: hands.shown.clone(), slow };
+                Some(Box::new(Streaming { model, empty: None }))
             }))
         }
 
@@ -1075,6 +1129,40 @@ mod tests {
         let kept = Settings::load(&dir.join("settings.json")).unwrap().mikro;
         assert_eq!(kept, MikroChoice { on: true, mode: MikroMode::Pads });
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The pads of the real one send a report every 1.33 ms. While its thread
+    /// draws or opens it, they wait in front of a last press. That counts all
+    /// the same, just before the hand-over and between that and the end.
+    #[test]
+    fn a_press_behind_the_reports_of_the_pads_counts_after_the_connection() {
+        let _alone = crate::alone();
+        let dir = std::env::temp_dir().join(format!("vs-host-streams-{}", std::process::id()));
+        for (opens, handed_over) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (link, engine, hands) = (link(&dir), offline(), Hands::default());
+            let host = keeps(&engine, &dir, hands.streaming(Duration::from_millis(10)));
+            if opens {
+                until("opening", || lock(&hands.cable).is_some());
+            } else {
+                until("first part of its picture", || !lock(&hands.shown).dots.is_empty());
+            }
+            // Some reports wait by then.
+            thread::sleep(LOOK);
+            if !handed_over {
+                hands.hold(PAD_MODE);
+            }
+            link.import_editor(&mut lock(&engine.0), Some(&host)).unwrap();
+            if handed_over {
+                hands.hold(PAD_MODE);
+            }
+            host.leave(&link);
+            until("press", || link.state().mikro.mode == MikroMode::Pads);
+            // It ends when all is written.
+            drop(link);
+            let kept = Settings::load(&dir.join("settings.json")).unwrap().mikro;
+            assert_eq!(kept, MikroChoice { on: true, mode: MikroMode::Pads });
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// What the pads do by a press at the link's own Mikro is newer than a
