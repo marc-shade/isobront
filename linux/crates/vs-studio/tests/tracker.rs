@@ -716,7 +716,7 @@ fn own(window: Console, dir: &Path) -> Console {
         .with_gamepad(Pad::at(dir.join("gamepad"), Axes::default()), JoyFile::at(dir.join("joymap.cfg")))
 }
 
-const OPEN: Local = Local { open: true, heard: None, span: None, why: None };
+const OPEN: Local = Local { open: true, heard: None, span: None, once: false, why: None };
 
 /// How many bytes are in the file. One that is not there has none.
 fn size(file: &Path) -> usize {
@@ -1526,6 +1526,287 @@ fn a_stalled_output_is_given_up() {
     });
 }
 
+/// How many threads of this program have an output.
+fn writers() -> usize {
+    let name = |task: std::io::Result<fs::DirEntry>| fs::read_to_string(task.unwrap().path().join("comm"));
+    // One can end meanwhile.
+    fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| name(task).ok())
+        .filter(|n| n == "tracker-output\n")
+        .count()
+}
+
+/// How often this program has the file open.
+fn opened(file: &Path) -> usize {
+    let files = fs::read_dir("/proc/self/fd").unwrap();
+    files.filter(|fd| fs::read_link(fd.as_ref().unwrap().path()).is_ok_and(|to| to == file)).count()
+}
+
+/// Ends what is heard in this way. Gives what was to be read from the pipe
+/// until the output was closed, after it had ended for the window.
+fn ends(room: &mut Room, tap: &mut Tap, pipe: &Path, way: &str) -> usize {
+    match way {
+        "Escape" => press(&mut room.w, Key::Escape),
+        "PAD MODE" => room.bench.touch(Button::Mute),
+        "Use it" => room.bench.use_mikro(false),
+        button => room.click(button),
+    }
+    let asked = Instant::now();
+    let stalled = "The output stalled.";
+    room.until("the end", |room| !room.enabled("Stop audio") && room.shows(stalled));
+    assert!(asked.elapsed() < Duration::from_millis(1800), "{way}: {:?}", asked.elapsed());
+    // The next frame leaves the output alone. One that takes data before that
+    // rests, and stays open for the pads.
+    room.draw(30);
+    assert!(["Play mix", "HDMI", "Export WAV + MIDI"].iter().all(|name| room.enabled(name)), "{way}");
+    assert!(!room.shows("Playing") && !room.local().open, "{way}");
+    // Its thread waits in the device. When that goes on, the thread ends.
+    assert_eq!((writers(), opened(pipe)), (1, 2), "{way}");
+    let mut rest = 0;
+    room.until("the end of its thread", |_| {
+        rest += tap.drain(1 << 16);
+        writers() == 0
+    });
+    while let more @ 1.. = tap.drain(1 << 16) {
+        rest += more;
+    }
+    assert_eq!(opened(pipe), 1, "{way}: the PCM is still open");
+    rest
+}
+
+/// The output took a little until now. The pipe is full, and nobody knows it yet.
+fn fills(room: &mut Room, tap: &mut Tap) {
+    let end = Instant::now() + Duration::from_millis(900);
+    room.until("a full pipe", |_| {
+        tap.drain(1024);
+        Instant::now() > end
+    });
+    sleep(Duration::from_millis(40));
+    assert!(room.shows("Playing") && !room.shows("The output stalled."));
+}
+
+/// What a pipe holds, and the block that waits for room in it with what the
+/// PCM keeps back.
+const HELD: usize = (1 << 16) + 2 * 8 * 1280;
+
+#[test]
+fn a_song_on_a_stalled_output_can_be_ended() {
+    alone("a_song_on_a_stalled_output_can_be_ended", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let pipe = dir.join("pipe");
+        for (way, stalls) in [
+            ("Stop audio", true),
+            ("Stop audio", false),
+            ("Stop", true),
+            ("Escape", true),
+            ("PAD MODE", true),
+            ("PAD MODE", false),
+            ("Use it", true),
+        ] {
+            let mut tap = Tap::open(dir);
+            let mut room = if way == "Stop" { Room::offline(dir) } else { Room::connected(dir) };
+            room.bench.kick(0, 0);
+            room.click("RCA line");
+            room.w.input_mut().time = Some(100.0);
+            room.bench.touch(Button::PadMode);
+            room.until("the output", |room| {
+                tap.drain(1 << 16);
+                room.local() == OPEN
+            });
+            for again in [true, false] {
+                room.play();
+                room.until("the song", |room| {
+                    tap.drain(1 << 16);
+                    room.local().heard.is_some() && room.shows("Playing")
+                });
+                assert!(!room.shows("The output stalled."));
+                if again {
+                    // As long as the device goes on, the song rests.
+                    room.click("Stop audio");
+                    room.until("the rest", |room| {
+                        tap.drain(1 << 16);
+                        room.local() == OPEN
+                    });
+                }
+            }
+            if stalls {
+                // The window says so, on each page, and the song waits.
+                room.until("the stall", |room| room.shows("The output stalled.") && !room.shows("Playing"));
+                assert!(room.enabled("Stop audio") && !room.enabled("Play mix"), "{way}");
+                if way != "Stop" {
+                    press(&mut room.w, Key::Num1);
+                    assert!(room.shows("The output stalled.") && !room.shows("Playing"));
+                    press(&mut room.w, Key::Num8);
+                }
+            } else {
+                fills(&mut room, &mut tap);
+            }
+            let rest = ends(&mut room, &mut tap, &pipe, way);
+            assert!(rest <= HELD, "{rest} bytes of the old song");
+            // It opens again for the pads as after a failure, and rests.
+            room.w.input_mut().time = Some(102.0);
+            let end = Instant::now() + Duration::from_millis(300);
+            let pads = !matches!(way, "PAD MODE" | "Use it");
+            room.until("the time", |room| {
+                tap.drain(1 << 16);
+                assert_eq!(room.local().span, None);
+                Instant::now() > end && room.local().open == pads
+            });
+            assert_eq!(writers(), usize::from(pads));
+            drop(room);
+            let end = Instant::now() + Duration::from_secs(12);
+            while writers() > 0 {
+                tap.drain(1 << 16);
+                assert!(Instant::now() < end, "the output outlives its window");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_preview_on_a_stalled_output_can_be_ended() {
+    alone("a_preview_on_a_stalled_output_can_be_ended", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let (pipe, mut tap) = (dir.join("pipe"), Tap::open(dir));
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        // The second time it is told again. A cue is released in the same way.
+        for (start, shown, way, stalls) in [
+            ("Play mix", "Playing", "Stop audio", true),
+            ("Loop bar", "Playing", "Escape", true),
+            ("Play mix", "Playing", "Stop audio", false),
+            ("Cue mix", "Carrier open", "Release output", true),
+        ] {
+            if start == "Cue mix" {
+                room.click("Stereo mix");
+            }
+            room.click(start);
+            room.until(shown, |room| {
+                tap.drain(1 << 15);
+                room.shows(shown)
+            });
+            assert!(!room.shows("The output stalled."), "{start}");
+            if stalls {
+                room.until("the stall", |room| room.shows("The output stalled.") && !room.shows(shown));
+                assert!(!room.enabled("Play mix"), "{start}");
+            } else {
+                fills(&mut room, &mut tap);
+            }
+            let rest = ends(&mut room, &mut tap, &pipe, way);
+            assert!(rest <= HELD, "{rest} bytes after {start}");
+            assert!(!room.shows("Release output"));
+        }
+        // One that ends while the window is not drawn did not stall.
+        room.click("Play mix");
+        room.until("the song", |room| {
+            tap.drain(1 << 15);
+            room.shows("Playing")
+        });
+        room.click("Stop audio");
+        let end = Instant::now() + Duration::from_millis(1100);
+        while Instant::now() < end {
+            tap.drain(1 << 16);
+            sleep(Duration::from_millis(5));
+        }
+        room.until("the end", |room| !room.enabled("Stop audio"));
+        assert!(room.shows("Preview ended.") && !room.shows("The output stalled."));
+    });
+}
+
+#[test]
+fn an_output_that_does_not_open_can_be_left() {
+    alone("an_output_that_does_not_open_can_be_left", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let pipe = dir.join("pipe");
+        for way in ["pads", "preview", "waits"] {
+            let mut room = Room::connected(dir);
+            room.bench.kick(0, 0);
+            room.click("RCA line");
+            room.w.input_mut().time = Some(100.0);
+            if way != "preview" {
+                room.bench.touch(Button::PadMode);
+                room.draw(60);
+                // No song is there to end. So it goes on to open.
+                press(&mut room.w, Key::Escape);
+                room.draw(1100);
+                assert!(room.shows("Opening") && !room.shows("The output did not open."));
+            }
+            if way == "waits" {
+                // The start is for another output. It waits as long as somebody wants it.
+                room.click("S/PDIF");
+                room.click("Play mix");
+                room.draw(1500);
+            } else {
+                room.click("Play mix");
+                room.draw(60);
+            }
+            assert!(
+                room.enabled("Stop audio") && !room.enabled("Play mix") && room.shows("Opening"),
+                "{way}"
+            );
+            assert!(!room.shows("The output did not open."), "{way}");
+            room.click("Stop audio");
+            let asked = Instant::now();
+            room.until("the reason", |room| {
+                // For the pads the output has to end too. The song is over at once.
+                assert!(way == "preview" || !room.enabled("Stop audio") && room.enabled("Play mix"));
+                // The other output opens for the pads, and then nothing is wrong any more.
+                room.shows("The output did not open.") || way == "waits" && room.local() == OPEN
+            });
+            assert!(asked.elapsed() < Duration::from_millis(1800), "{way}: {:?}", asked.elapsed());
+            assert!(!room.enabled("Stop audio") && room.enabled("Play mix") && room.enabled("HDMI"), "{way}");
+            // Another output plays, and the old one does not when it opens after all.
+            room.click("S/PDIF");
+            room.click("Play mix");
+            room.until("the song", |room| room.local().span == Some((0, 384)));
+            assert_eq!((writers(), opened(&pipe)), (2, 0), "{way}");
+            let (mut tap, mut rest) = (Tap::open(dir), 0);
+            room.until("the end of the old one", |room| {
+                rest += tap.drain(1 << 16);
+                assert_eq!(room.local().span, Some((0, 384)), "{way}");
+                writers() == 1
+            });
+            assert_eq!((rest + tap.drain(1 << 16), opened(&pipe)), (0, 1), "{way}");
+            drop(room);
+            let end = Instant::now() + Duration::from_secs(12);
+            while writers() > 0 {
+                assert!(Instant::now() < end, "the output outlives its window");
+                sleep(Duration::from_millis(5));
+            }
+        }
+    });
+}
+
+/// A strike just before the end of a song belongs to the next round, if there is one.
+#[test]
+fn the_sink_says_whether_what_plays_is_heard_once() {
+    alone("the_sink_says_whether_what_plays_is_heard_once", file_and_null, |dir| {
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        room.pads();
+        for (start, once) in
+            [("Play mix", true), ("Loop bar", false), ("Solo lane", false), ("Hear pair", true)]
+        {
+            room.click(start);
+            room.until(start, |room| room.local().heard.is_some());
+            assert_eq!(room.local().once, once, "{start}");
+            room.click("Stop audio");
+            room.until("the output for the pads", |room| room.local() == OPEN);
+        }
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        assert!(!room.local().once);
+        // The desk of the Mikro has it with the rest.
+        room.click("Stop audio");
+        room.until("the rest", |room| room.local() == OPEN);
+        room.click("Play mix");
+        room.until("the mix", |room| room.bench.state().mikro.local.once);
+    });
+}
+
 #[test]
 fn play_on_the_mikro_ends_a_preview() {
     alone("play_on_the_mikro_ends_a_preview", pipe_and_null, |dir| {
@@ -1617,6 +1898,8 @@ fn an_audition_ends_when_the_song_changes() {
             tap.drain(4096);
             room.shows("Playing")
         });
+        // No song is heard. So it has no place, and no round.
+        assert_eq!(room.local(), OPEN);
         room.bench.kick(0, 8);
         let mut rest = 0;
         room.until("its end", |room| {

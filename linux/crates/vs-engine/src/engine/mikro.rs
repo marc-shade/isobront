@@ -209,6 +209,8 @@ pub struct Local {
     pub heard: Option<u32>,
     /// The first tick and the end of the round that plays.
     pub span: Option<(u32, u32)>,
+    /// No other round follows that one.
+    pub once: bool,
     /// Why no output is open.
     pub why: Option<String>,
 }

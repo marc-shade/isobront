@@ -45,6 +45,7 @@ impl Sounds for Open {
             open: true,
             heard: song.and_then(|live| live.heard(time)),
             span: song.and_then(Live::span),
+            once: song.is_some_and(Live::once),
             why: None,
         }
     }
@@ -125,6 +126,7 @@ mod tests {
         thread::sleep,
         time::Duration,
     };
+    use vs_engine::{MikroMode, State};
     use vs_link::{Desk, Link, MikroAt, Options, Target, Wire};
 
     /// Buttons of the Mikro, as bits of its first report.
@@ -294,16 +296,23 @@ mod tests {
             }
         }
 
-        /// Waits without drawing the window.
-        fn hears(&self, why: &str) -> bool {
-            let end = Instant::now() + Duration::from_secs(5);
-            while self.local().why.as_deref() != Some(why) {
-                if Instant::now() > end {
-                    return false;
+        /// Touches the Mikro until this is so, and does not draw the window.
+        /// The thread of the Mikro forgets a touch when it could not look for
+        /// 60 ms, as when this computer is busy. Then it is touched again.
+        fn touch(&self, button: u32, pressure: u16, check: impl Fn(&State) -> bool) -> bool {
+            (0..5).any(|_| {
+                self.hands.press(button, pressure);
+                let end = Instant::now() + Duration::from_secs(1);
+                let mut came = false;
+                while !came && Instant::now() < end {
+                    sleep(Duration::from_millis(5));
+                    came = check(&self.w.state().1.state());
                 }
-                sleep(Duration::from_millis(5));
-            }
-            true
+                self.hands.press(0, 0);
+                // It has to see that it was let go.
+                sleep(Duration::from_millis(50));
+                came
+            })
         }
     }
 
@@ -334,21 +343,22 @@ mod tests {
                 let mut room = Room::new(tracker, desk, hands, offline);
                 room.w.get_by_label("RCA line").click();
                 room.until("Mikro", |room| room.w.state().1.state().mikro.open);
-                room.hands.press(PAD_MODE, 0);
+                assert!(room.touch(PAD_MODE, 0, |state| state.mikro.mode == MikroMode::Pads));
                 room.until("output", |room| room.local().open);
-                room.hands.press(0, 0);
                 for question in [Question::At, Question::Play, Question::Song] {
                     let pads = room.w.state().0.deck.pads.clone();
                     pads.output().open = Some(Box::new(Faulty(question)));
-                    match question {
-                        Question::At => {}
-                        Question::Play => room.hands.press(0, 1500),
-                        Question::Song => room.hands.press(PLAY, 0),
-                    }
+                    // Nobody has to touch it for the first one.
+                    let (button, pressure) = match question {
+                        Question::At => (0, 0),
+                        Question::Play => (0, 1500),
+                        Question::Song => (PLAY, 0),
+                    };
                     // Its threads go on, and they know why nothing sounds.
-                    assert!(room.hears(MISTAKE), "{offline} {question:?}: {:?}", room.local());
+                    let told =
+                        room.touch(button, pressure, |s| s.mikro.local.why.as_deref() == Some(MISTAKE));
+                    assert!(told, "{offline} {question:?}: {:?}", room.local());
                     assert!(room.w.query_by_label(MISTAKE).is_none());
-                    room.hands.press(0, 0);
                     // The window tells it, and opens the output again.
                     room.step();
                     room.step();

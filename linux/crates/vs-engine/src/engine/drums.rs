@@ -189,8 +189,10 @@ impl Engine {
         }
         let near = tick.saturating_add(SIXTEENTH / 2);
         let (first, end) = self.state.mikro.local.span.unwrap_or((0, song.end()));
-        // Just before the round ends it is meant for the one that begins.
-        (cell(if tick < end && cell(near) >= end { first } else { near }), 0)
+        // Just before the round ends it is meant for the one that begins. If
+        // none follows, the last sixteenth is the nearest one.
+        let next = if self.state.mikro.local.once { tick } else { first };
+        (cell(if tick < end && cell(near) >= end { next } else { near }), 0)
     }
 
     /// Puts a strike into the song at the place where it was heard.

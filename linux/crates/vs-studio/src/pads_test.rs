@@ -15,6 +15,7 @@ use std::{
     collections::VecDeque,
     env, fs, io,
     io::{BufRead, BufReader},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::{self, Child, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -29,10 +30,12 @@ use vs_tracker::{Bus, JUNGLE, Kit, Render, Step, edit};
 /// Buttons of the Mikro, as bits of its first report.
 const REC: u32 = 1 << 2;
 const PLAY: u32 = 1 << 3;
+const GRID: u32 = 1 << 4;
 const PAD_MODE: u32 = 1 << 29;
 /// Pads that play these lanes. Both count from 0.
 const KICK: usize = 0;
 const SNARE: usize = 1;
+const HATS: usize = 2;
 const SUB: usize = 4;
 /// How hard a pad is struck.
 const HARD: u16 = 1500;
@@ -282,6 +285,11 @@ impl Room {
         self.w.state().desk.state()
     }
 
+    /// What the output says of this moment. The state has it by the beat.
+    fn heard(&self, at: Instant) -> Option<u32> {
+        self.w.state().console.sounds().at(at).heard
+    }
+
     /// What the program knows of the output that the pads play on.
     fn local(&self) -> Local {
         self.state().mikro.local.clone()
@@ -444,7 +452,8 @@ fn play_runs_the_song_and_ends_it() {
 fn rec_puts_a_strike_where_it_was_heard() {
     both("rec_puts_a_strike_where_it_was_heard", |room| {
         // A tick is 1/24 s, a sixteenth 1/4 s and the bar 4 s. The Kick on the
-        // first step says where the song begins in the file.
+        // first step says where the song begins in the file. All places are
+        // measured there, and are not what the program says of itself.
         const TICK: usize = RATE / 24 * 8;
         room.song(SongCommand::Tempo { bpm: 60 });
         room.song(SongCommand::Bars { bars: 1 });
@@ -456,23 +465,100 @@ fn rec_puts_a_strike_where_it_was_heard() {
         room.until("Kick", |room| room.loud(from));
         let first = |samples: &[i32]| samples.iter().position(|&x| x != 0).unwrap() * 4;
         let start = from + first(&room.samples(from));
-        // It is struck on the sixth step, or in the next round if that was lost.
-        let mut struck = 0;
-        for round in 0..3 {
-            room.until("sixth step", |room| room.size() >= start + (30 + 96 * round) * TICK);
-            struck = room.size();
-            room.hands.press(SNARE, HARD);
-            let caught = room.within(1, |room| !room.notes(SNARE).is_empty());
-            room.hands.press(SNARE, 0);
-            if caught {
-                break;
+        for (pad, tick) in [(SNARE, 30), (HATS, 62)] {
+            let grid = pad == SNARE;
+            if !grid {
+                room.tap(GRID, "end of GRID", |room| !room.state().mikro.grid);
+            }
+            // It is struck at this tick, or in the next round if that was lost
+            // or took long, as on a busy computer.
+            let place = |at: usize| (at - start) as f64 / TICK as f64 % 96.0;
+            let (mut hand, mut sound) = (0.0, 96.0);
+            for _ in 0..5 {
+                let now = (room.size() - start) / TICK;
+                let next = start + (tick + (now + 96 - tick) / 96 * 96) * TICK;
+                room.until("its place", |room| room.size() >= next);
+                let struck = room.size();
+                room.hands.press(pad, HARD);
+                let caught = room.within(1, |room| !room.notes(pad).is_empty());
+                room.hands.press(pad, 0);
+                if caught {
+                    room.until("the strike", |room| room.loud(struck));
+                    (hand, sound) = (place(struck), place(struck + first(&room.samples(struck))));
+                    if (0.0..2.0).contains(&(sound - hand)) {
+                        break;
+                    }
+                    room.song(SongCommand::Undo);
+                }
+            }
+            let [note] = room.notes(pad)[..] else { panic!("struck at {hand}, heard at {sound}") };
+            // Between the two the hand was seen on the pad, and that is its
+            // place. The tick before is for a file that is ahead of the clock.
+            let put = |tick: u32| if grid { (tick + 3) / 6 * 6 } else { tick };
+            let places = put(hand as u32 - 1)..=put(sound as u32);
+            assert!(places.contains(&note.start), "heard at {sound}, put at {}", note.start);
+            if grid {
+                assert_eq!((note.start % 6, room.notes(KICK).len()), (0, 1));
             }
         }
-        let [note] = room.notes(SNARE)[..] else { panic!("{:?}", room.notes(SNARE)) };
-        // Where it is in the file, and not what the program says of itself.
-        let heard = (struck + first(&room.samples(struck)) - start) as f64 / TICK as f64 % 96.0;
-        assert!((f64::from(note.start) - heard).abs() < 5.0, "heard at {heard}, put at {}", note.start);
-        assert_eq!((note.start % 6, room.notes(KICK).len()), (0, 1));
+        // It is told late how hard a pad was struck. So the output is asked
+        // for the time of the strike. A second is 24 ticks.
+        let now = Instant::now();
+        let [then, now] = [now - Duration::from_secs(1), now].map(|at| room.heard(at).unwrap());
+        let ticks = (now + 96 - then) % 96;
+        assert!((22..=26).contains(&ticks), "{ticks} ticks in a second");
+    });
+}
+
+/// The last three ticks are nearer to the end than to the last step. A song
+/// that goes round begins there again. "Play mix" is heard once.
+#[test]
+fn a_strike_at_the_end_of_a_song_that_is_heard_once_goes_to_its_last_step() {
+    both("a_strike_at_the_end_of_a_song_that_is_heard_once_goes_to_its_last_step", |room| {
+        room.song(SongCommand::Tempo { bpm: 60 });
+        room.song(SongCommand::Bars { bars: 1 });
+        room.song(edit(&room.state().session.song, 0, 0, KICK, Some(Step::brush(KICK))).unwrap());
+        room.pads();
+        room.tap(REC, "REC", |room| room.state().mikro.capture);
+        for (pad, once, grid) in [(SNARE, true, true), (HATS, false, true), (SUB, true, false)] {
+            if !grid {
+                room.tap(GRID, "end of GRID", |room| !room.state().mikro.grid);
+            }
+            for _ in 0..3 {
+                if once {
+                    room.click("Play mix");
+                } else {
+                    room.tap(PLAY, "song", |room| room.local().span.is_some());
+                }
+                // Three ticks are an eighth of a second. The pad is struck on the
+                // second one, and no window is drawn before that.
+                room.until("the last beat", |room| room.heard(Instant::now()) >= Some(80));
+                let end = Instant::now() + Duration::from_secs(5);
+                while room.heard(Instant::now()).is_some_and(|tick| tick < 94) && Instant::now() < end {
+                    sleep(Duration::from_millis(1));
+                }
+                room.hands.press(pad, HARD);
+                room.within(1, |room| !room.notes(pad).is_empty());
+                room.hands.press(pad, 0);
+                if once {
+                    room.until("end of the mix", |room| room.local().span.is_none());
+                } else {
+                    room.tap(PLAY, "end of the song", |room| room.local().span.is_none());
+                }
+                room.wait(60);
+                // It comes too late when this computer is busy.
+                if !room.notes(pad).is_empty() {
+                    break;
+                }
+            }
+            let [note] = room.notes(pad)[..] else { panic!("{:?}", room.notes(pad)) };
+            let places = match (once, grid) {
+                (true, true) => 90..91,
+                (false, _) => 0..1,
+                (true, false) => 93..96,
+            };
+            assert!(places.contains(&note.start), "once {once}, GRID {grid}: {}", note.start);
+        }
     });
 }
 
@@ -547,13 +633,17 @@ fn the_song_goes_on_at_connect() {
         room.keep_output();
         room.recorder = Some(Recorder::start(&room.dir));
         // PLAY comes after the click, and before the window has the recorder.
+        // The file that keeps other programs out is a pipe here. So the link
+        // waits in opening it until somebody reads from it.
+        let lock = room.dir.join("run/lock");
+        assert!(process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
         room.w.get_by_label("Connect VS-1680").click();
-        while room.w.state().next.is_none() {
-            room.step();
-        }
+        room.until("connection that begins", |room| room.w.state().next.is_some());
         room.drawn = false;
         let from = room.size();
         room.tap(PLAY, "song", |room| room.local().heard.is_some());
+        assert!(matches!(room.w.state().desk, Connection::Offline(_)));
+        let _reads = fs::File::options().read(true).custom_flags(0o4000).open(lock).unwrap();
         room.drawn = true;
         room.ready();
         room.until("song in the window with the recorder", |room| room.local().heard.is_some());

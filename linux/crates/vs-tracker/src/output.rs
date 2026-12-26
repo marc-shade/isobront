@@ -570,6 +570,11 @@ impl Live {
         Some((mark.round.begin, mark.round.end))
     }
 
+    /// What plays ends with its round.
+    pub fn once(&self) -> bool {
+        lock(&self.progress).mark.is_some_and(|mark| !mark.looping)
+    }
+
     /// How long a frame waits in the device.
     pub fn delay(&self) -> Option<Duration> {
         lock(&self.progress).delay

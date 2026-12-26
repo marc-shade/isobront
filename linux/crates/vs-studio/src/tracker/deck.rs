@@ -7,7 +7,10 @@ use super::{
 };
 use crate::theme;
 use egui::{Button, RichText, Ui};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use vs_engine::{
     Command, PRINT_LEAD, PrintPlan, PrintTarget, Session, SongCommand, State, TICKS_PER_BAR, TICKS_PER_BEAT,
 };
@@ -20,10 +23,13 @@ const AGAIN: f64 = 2.0;
 /// The output stays open so many seconds for a Mikro that went away. When a
 /// connection takes it over, going dark can take it two seconds.
 const AWAY: f64 = 3.0;
+/// An output that was asked to end has this long for it.
+const ENDS: Duration = Duration::from_secs(1);
 const BUSY: &str = "Stop the current pass first.";
 // The display of the Mikro has room for 21 letters.
 const CUED: &str = "A cue has the output.";
-const STALLED: &str = "The output stalled.";
+pub(crate) const STALLED: &str = "The output stalled.";
+const UNOPENED: &str = "The output did not open.";
 
 /// What is to be played, as it was at the click.
 struct Start {
@@ -54,6 +60,11 @@ struct Stream {
     whole: bool,
     /// The song played, and its last place is not told yet.
     sang: bool,
+    /// The song was told to rest, and is not seen to rest yet.
+    halts: bool,
+    /// When it was seen that the stream has to end, and whether it stalled
+    /// already then.
+    asked: Option<(Instant, bool)>,
     epoch: u64,
     revision: u64,
     bar: Option<u16>,
@@ -96,7 +107,7 @@ impl Stream {
         let frames = start.render.frames();
         self.player.load(start.render, play)?;
         (self.epoch, self.revision, self.bar) = (start.epoch, start.revision, start.bar);
-        (self.whole, self.sang, self.frames) = (start.whole, false, frames);
+        (self.whole, self.sang, self.halts, self.frames) = (start.whole, false, false, frames);
         Ok(())
     }
 }
@@ -259,10 +270,14 @@ impl Deck {
     /// It also takes back a start that waits.
     pub(super) fn stop_preview(&mut self) {
         self.next = None;
-        let Some(stream) = self.stream.as_ref().filter(|s| !s.cue) else { return };
+        let Some(stream) = self.stream.as_mut().filter(|s| !s.cue) else { return };
         match stream.player.handle() {
             // The song rests, and the output stays open for the pads.
-            Some(output) if stream.live => _ = output.song(false),
+            Some(output) if stream.live && (output.open() || stream.idle()) => {
+                stream.halts = output.song(false);
+            }
+            // One that opens or stalls hears nothing before its device goes
+            // on. So it has to end.
             _ => stream.player.stop(),
         }
     }
@@ -301,6 +316,11 @@ impl Deck {
         let stays = wanted || self.away.is_some_and(|since| now < since + AWAY);
         if self.pads.broke() {
             self.give_up(MISTAKE, now);
+        }
+        if let Some(why) = self.stuck() {
+            self.give_up(why, now);
+            // Somebody wanted this end. So it is told each time.
+            self.tell(Err(why.into()));
         }
         match self.stream.as_ref().map(|s| s.live) {
             Some(true) => self.follow_pads(state, kit, stays, now, commands),
@@ -369,8 +389,25 @@ impl Deck {
         self.failed = Some(Failed { choice, until: now + AGAIN, why });
     }
 
-    /// Leaves the stream alone. It ends by itself, if it can. Joining it would
-    /// block the window while its writer is blocked.
+    /// Why the stream is not waited for any longer: it was asked to end, and
+    /// its device does not let it.
+    fn stuck(&mut self) -> Option<&'static str> {
+        let waits = self.next.is_some();
+        let stream = self.stream.as_mut().filter(|s| s.player.stop_requested())?;
+        let p = stream.player.progress();
+        let (asked, stalled) = *stream.asked.get_or_insert_with(|| (Instant::now(), p.stalled()));
+        let late = asked.elapsed() >= ENDS;
+        match p.stage {
+            Stage::Failed | Stage::Finished => None,
+            // What is to begin after it waits until somebody takes it back.
+            Stage::Opening => (late && !waits).then_some(UNOPENED),
+            _ => (late || stalled).then_some(STALLED),
+        }
+    }
+
+    /// Leaves the stream alone. It ends by itself as soon as its device lets
+    /// it, and plays nothing more. Joining it would block the window while its
+    /// writer is blocked.
     fn give_up(&mut self, why: &str, now: f64) {
         self.next = None;
         if let Some(stream) = self.stream.take() {
@@ -399,11 +436,9 @@ impl Deck {
             self.message.clear();
         }
         if stream.player.stop_requested() {
-            if p.stalled() {
-                self.give_up(STALLED, now);
-            }
             return;
         }
+        stream.halts &= plays;
         if plays {
             stream.sang = true;
         } else if std::mem::take(&mut stream.sang)
@@ -417,7 +452,10 @@ impl Deck {
         }
         // Half of a name can be the name of another output.
         let other = stream.choice != self.outputs.choice() && !self.outputs.typing;
-        if state.record.is_on() || !plays && (!stays || other) {
+        let unwanted = !stays || other;
+        // A song goes on without the pads. On an output that stalls it cannot,
+        // and neither can it be told there to rest.
+        if state.record.is_on() || !plays && unwanted || p.stalled() && (unwanted || stream.halts) {
             stream.player.stop();
         } else if !stream.keeps_up(&state.session, kit) || !plays && !stream.whole {
             let song = whole_song(state, kit, p.rate);
@@ -579,6 +617,8 @@ impl Deck {
             live,
             whole,
             sang: false,
+            halts: false,
+            asked: None,
             epoch,
             bar,
             cue,
@@ -620,6 +660,7 @@ impl Deck {
             if let Some(s) = &self.stream {
                 let p = s.player.progress();
                 let desc = match p.stage {
+                    _ if p.stalled() => STALLED,
                     Stage::Holding if s.live => "Open for the pads",
                     Stage::Ready if s.number.is_some() => "Waiting for MIDI Start",
                     Stage::Ready => "Carrier open",
@@ -842,6 +883,7 @@ impl Deck {
         };
         ui.label(desc);
         let stage = match p.stage {
+            _ if p.stalled() => STALLED,
             Stage::Opening => "Opening",
             Stage::Ready if s.number.is_some() => "Waiting for MIDI Start",
             Stage::Ready => "Cued",

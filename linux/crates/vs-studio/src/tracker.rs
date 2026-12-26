@@ -6,6 +6,7 @@ mod pads;
 pub(crate) mod transfer;
 
 use self::deck::Deck;
+pub(crate) use self::deck::STALLED;
 use crate::{adjust::presses, theme};
 use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
 use std::{
