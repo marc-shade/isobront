@@ -6,6 +6,7 @@ mod kit;
 mod measure;
 mod output;
 mod render;
+pub mod report;
 pub mod sounds;
 
 pub use vs_engine::pattern::{Cell, LANES, Pattern, ROOTS, Step, edit};

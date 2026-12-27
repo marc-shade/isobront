@@ -136,6 +136,11 @@ pub(crate) fn db(x: f64) -> Option<f64> {
     (x >= 1.0e-5).then(|| (200.0 * libm::log10(x)).round() / 10.0 + 0.0)
 }
 
+/// Seconds are told with two decimals.
+pub(crate) fn hundredths(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

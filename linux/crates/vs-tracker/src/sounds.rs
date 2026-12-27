@@ -2,7 +2,7 @@
 //! hear them. All is measured on what the sampler plays of a sound alone.
 use crate::{
     Kit, LANES, ROOTS, Render, Result, Step,
-    measure::{Bands, Lines, RATE, db, percent, spectrum},
+    measure::{Bands, Lines, RATE, db, hundredths, percent, spectrum},
     tick_frame,
 };
 use serde::Serialize;
@@ -175,10 +175,6 @@ fn tempo(frames: &[f64], seconds: f64) -> Tempo {
         hits: hits.len(),
         on_slices,
     }
-}
-
-fn hundredths(x: f64) -> f64 {
-    (x * 100.0).round() / 100.0
 }
 
 /// A key with all that sounds in its octaves.
