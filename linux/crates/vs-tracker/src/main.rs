@@ -35,6 +35,8 @@ struct Output {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Tell all that is needed to write a song as text.
+    Guide,
     /// Write a song as text. SONG is jungle, triphop, a MIDI file or a song text.
     Text { song: String },
     /// Say whether a song text is valid, or what is wrong in which line.
@@ -84,6 +86,7 @@ impl Output {
 fn run(args: Args) -> Result<(), Stop> {
     let kit = args.kit.as_deref();
     match args.action {
+        Action::Guide => tools::say(include_str!("guide.md"))?,
         Action::Text { song } => tools::text(&song)?,
         Action::Check { file } => tools::check(&file, kit)?,
         Action::Build { file, out, yes } => tools::build(&file, &out, yes, kit)?,

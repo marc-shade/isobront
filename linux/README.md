@@ -342,7 +342,7 @@ For the complete mixer against the virtual recorder, use two pipes.
 | `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
 | `vs-link` | MIDI port, the Mikro's USB device, control socket, the thread that runs the engine |
 | `vsctl`, `vs-studio` | command line and window |
-| `vs-tracker` | tracker steps, sample playback, ALSA output, WAV export and recording (`capture`) |
+| `vs-tracker` | tracker steps, songs as text (`text`), sample playback, ALSA output, WAV export and recording (`capture`) |
 
 `../conformance/build.py` runs the Atari sources and writes down what they send;
 `cargo test` compares this port with that. Run both after changing either port.

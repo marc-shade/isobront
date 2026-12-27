@@ -30,6 +30,7 @@ In a connected session the bar at the top is the Tracker's while its page is ope
 
 - **Atari to Linux**. Open `VSTUDIO.PRG` in ST Medium with its resource file alongside it. Use **8**, **T** or **Arrange → Tracker**. **J** and **H** load the two scores after confirmation. Press **4** for Session, choose an unused slot and save. Drop the resulting `SONG1.MID` through `SONG9.MID` onto the Linux Tracker. Stop audio first. A MIDI drop loads the notes with mixer moves off.
 - **Linux to Atari**. An export contains a `SONG1.MID`. Place a copy under an unused `SONGn.MID` name on the working disk and load the matching number in Session. Check for existing songs and backups first. Never overwrite the only copy of a song. The two scores on the distributed disk have their own names, `JUNGLE.MID` and `TRIPHOP.MID`.
+- **A song as text**. A song can also be one text file that a person or an agent writes. `vs-tracker guide` tells the whole form, with an example. `vs-tracker text SONG` prints a song in it, and `vs-tracker build FILE OUT.MID` makes the MIDI file. Both built-in songs come back byte for byte. A text holds the notes of the eight lanes and the tempo. A complex cell, or a note on channels 9 through 16, stops `text` with its place. Mixer moves are left out, and `text` says how many events those are.
 - **Remote GEM control**. The separate `VSCTRL.ST` build expects the control bridge on drive C. With the existing authorized connection, `sidecart/control.py` accepts `page tracker`, `key j` or `key h` and the corresponding prompt name `load-jungle` or `load-triphop`. Check the reported prompt before answering. Both the standard and control builds use the same song format. No cartridge firmware update is part of this build.
 
 The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks per quarter note, up to 128 bars and 4,096 channel events. One bar is one editable pattern with 16 rows. Rolls are separate MIDI strikes and releases. Each lane plays one voice at a time. For chords and irregular figures, use the note editor. Tracker protects complex cells. Notes on channels 9 through 16 remain in the song but block recording or export until moved into the eight lanes.
@@ -56,7 +57,7 @@ The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks
 
 Select a lane and drop a WAV on Tracker. Or drop a folder containing any of `01.wav` through `08.wav`. Missing slots in a folder use the built-in sounds. **Factory** restores all eight. The sampler accepts mono or stereo PCM at 8, 16, 24 or 32 bits, or 32-bit float. Use 8 to 192 kHz, 32 to 8,000,000 frames per file. Stereo sources are averaged to mono for separate recorder tracks. Silent or invalid files are rejected.
 
-On Linux the **Kit** list above the sounds names every kit folder in `~/Music/Tracker-Kits` and in the folders one level below it, for example `My Set / 01-Dark`. A kit folder is a folder with any of `01.wav` through `08.wav`. The list is read each time it opens. The kit that you choose there, or drop as a folder, is kept in `~/.config/vs-studio/settings.json` and loaded again at the next start, with the recorder and offline. **Factory**, and the line **Factory kit** of the list, choose the built-in sounds, and that is kept too. A single WAV on a lane is not kept, and the list then names the kit with "(changed)". If the folder cannot be loaded at the next start, the built-in sounds play. The window says so once on the page that is open, and below the list until you choose a kit. The setting stays, so the kit is back when its folder is. An absolute `VS_STUDIO_KITS_DIR` names another folder for the list. `vs-tracker` takes its kit only from `--kit`.
+On Linux the **Kit** list above the sounds names every kit folder in `~/Music/Tracker-Kits` and in the folders one level below it, for example `My Set / 01-Dark`. A kit folder is a folder with any of `01.wav` through `08.wav`. The list is read each time it opens. The kit that you choose there, or drop as a folder, is kept in `~/.config/vs-studio/settings.json` and loaded again at the next start, with the recorder and offline. **Factory**, and the line **Factory kit** of the list, choose the built-in sounds, and that is kept too. A single WAV on a lane is not kept, and the list then names the kit with "(changed)". If the folder cannot be loaded at the next start, the built-in sounds play. The window says so once on the page that is open, and below the list until you choose a kit. The setting stays, so the kit is back when its folder is. An absolute `VS_STUDIO_KITS_DIR` names another folder for the list. `vs-tracker` takes a kit of this list by its name, from `--kit` or from the line `kit` of a song text.
 
 Trim a break to its exact endpoints before loading `04.wav`. Use at least 512 frames. Keys 60 through 75 pick the 16 equal slices in order. Keys 76 through 91 reverse the corresponding slices. Slices play at their original rate. The gate controls how long each can ring. The preview mix pans and soft-limits the parts. In Individual mode each side carries only its own lane.
 
@@ -144,6 +145,22 @@ bin/vs-tracker play jungle --device "$OPTICAL_PCM" --spdif --pair 2 --rate 44100
 bin/vs-tracker listen "$ATARI_INPUT" --device "$OPTICAL_PCM" --spdif --rate 44100
 ```
 
+Songs as text need no playback device:
+
+```sh
+bin/vs-tracker guide
+bin/vs-tracker text jungle > jungle.txt
+bin/vs-tracker check jungle.txt
+bin/vs-tracker build jungle.txt SONG3.MID
+bin/vs-tracker save jungle.txt --name "Night bus" --kit "My Set / 01-Dark"
+```
+
+`check` says `Valid.` with the size of the song, or tells each fault with its line and with what is allowed there. `save` puts the song into the library that the list **Song**, ARRANGE and `vsctl song` use. It notes the kit, and mixer moves are off. The name is the line `title` of the text, or `--name`. `build` and `save` replace nothing without `--yes`. The song that `save` replaces stays as `NAME.bak`.
+
+`export` and `play` take a song text too, and then the kit that it names. `--kit` wins over the text. It takes a name of the **Kit** list or a folder. A kit that is not there or cannot be loaded stops `export`, `play` and `save`. `check` and `build` need no sound, so they note it and go on.
+
+The exit code is 0 for done, 1 for not done, 2 for a command line that is not understood and 3 for a song text with faults. With 3 nothing was written and no output was opened.
+
 Export requires a new folder. `play` and `listen` use the preview mix unless `--pair 1` through `--pair 4` selects an isolated stereo pair. Stop the sampler with **Ctrl+C**. The digital option requests a two-channel PCM at the song rate, disables ALSA rate conversion and requires an `iec958`, `spdif` or explicit `hw:` device. Verify that a hardware name actually selects the optical connector. A desktop mixer can hold that device open. Resolve that conflict before recording. A playback error never switches the device automatically. Check the negotiated format displayed by Tracker. A 16-bit output cannot preserve a 24-bit export's full resolution.
 
 ## Build and reproduce
@@ -182,4 +199,4 @@ To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the a
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file.
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. No command lists the kits or the saved songs. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.`

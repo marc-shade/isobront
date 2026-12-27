@@ -7,9 +7,9 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
-use vs_engine::{Event, Song};
+use vs_engine::{Event, Song, key_name};
 use vs_link::{KitNote, SongFiles};
-use vs_tracker::{JUNGLE, text};
+use vs_tracker::{Bus, JUNGLE, Kit, LANES, Player, ROOTS, text};
 
 struct Desk {
     dir: PathBuf,
@@ -415,4 +415,69 @@ fn a_kit_that_cannot_be_noted_is_told_after_the_song_is_saved() {
     let told = format!("vs-tracker: Saved {path}. The kit of \"Night\" is not noted: ");
     assert!(err.starts_with(&told), "{err}");
     assert_eq!(desk.library().load("Night").unwrap().0.song.bars(), 4);
+}
+
+/// How long a lane sounds on when its gate is over, in milliseconds.
+fn fade(lane: usize) -> u32 {
+    let mut player = Player::new(Kit::default(), 48000).unwrap();
+    player.midi(0x90 | lane as u8, ROOTS[lane], 127);
+    (0..480).for_each(|_| _ = player.parts());
+    player.midi(0x80 | lane as u8, ROOTS[lane], 0);
+    let frames = (0..48000).filter(|_| player.parts()[lane] != 0.0).count();
+    (frames as f64 / 48.0).round() as u32
+}
+
+/// Where the mix has a lane.
+fn place(lane: usize) -> &'static str {
+    let mut parts = [0.0; 8];
+    parts[lane] = 0.1;
+    let [left, right] = Bus::Mix.stereo(parts);
+    match right / left {
+        0.9..1.1 => "middle",
+        more if more > 1.0 => "right",
+        _ => "left",
+    }
+}
+
+#[test]
+fn the_guide_is_true_and_short() {
+    let desk = Desk::new("guide");
+    let (code, guide, err) = desk.run(&["guide"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(guide.len() <= 16_000 && !guide.contains('\u{2014}'), "{} bytes", guide.len());
+
+    // Its only block is a song that shows all that a text can say.
+    let [_, example, _] = guide.split("```\n").collect::<Vec<_>>()[..] else { panic!("not one block") };
+    let read = text::read(example.as_bytes()).unwrap();
+    assert!(read.song.bars() >= 8 && read.notes.is_empty() && read.title.is_some());
+    let (patterns, order) = example.split_once("\norder\n").unwrap();
+    let rows = patterns.lines().filter(|line| line.starts_with(['0', '1']));
+    let cells: Vec<_> = rows.flat_map(|line| line.split_whitespace().skip(1)).collect();
+    for sign in ["/", "~", "+", "*", "S", "R"] {
+        assert!(cells.iter().any(|cell| cell.contains(sign)), "{sign}");
+    }
+    assert!(patterns.contains(" lanes ") && patterns.contains("\n#"));
+    assert!(order.contains('+') && order.lines().any(|line| line.ends_with(" .")));
+
+    // Every command but those that need a sound device or a MIDI port.
+    let help = desk.run(&["--help"]).1;
+    let below = help.lines().skip_while(|line| *line != "Commands:").skip(1);
+    let commands: Vec<_> = below.map_while(|line| line.strip_prefix("  ")?.split(' ').next()).collect();
+    assert!(commands.contains(&"check"), "{help}");
+    for command in commands {
+        let told = guide.contains(&format!("`vs-tracker {command}"));
+        assert_eq!(told, !["ports", "play", "listen", "help"].contains(&command), "{command}");
+    }
+    for (lane, name) in LANES.iter().enumerate() {
+        let key = if lane == 3 { "S01".to_owned() } else { key_name(ROOTS[lane]) };
+        let row = format!("\n| {name} | {key} | {} ms | {} |\n", fade(lane), place(lane));
+        assert!(guide.contains(&row), "{row}");
+    }
+    for fact in ["30 to 250", "128 bars", "4096 events", "1 to 127", "1 to 95", "0 to 5", "1 to 3"] {
+        assert!(guide.contains(fact), "{fact}");
+    }
+    // The fault that it shows is one that the program tells.
+    desk.write("song.txt", song(&[".", ".", ".", "H4"]));
+    let fault = desk.run(&["check", "song.txt"]).1;
+    assert!(guide.contains(&format!("\n    {fault}")), "{fault}");
 }

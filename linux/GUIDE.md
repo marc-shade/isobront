@@ -356,6 +356,7 @@ program.
 |---|---|---|
 | Songs | `~/.local/share/vs-studio/songs` | MIDI files of the Atari's sequencer |
 | The kit of a saved song | `NAME.kit` beside `NAME.mid` | none |
+| Songs as text | where you keep them. `vs-tracker save FILE` puts one into the songs above | none |
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
@@ -369,6 +370,10 @@ such copy.
 `vsctl` does most things without the window, and uses the window's connection
 when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 `vsctl mix save rough`, `vsctl recorder`. The full list is in `README.md`.
+
+`vs-tracker` checks, saves, exports and plays Tracker songs that are written as
+text files, by you or by an agent. `vs-tracker guide` tells how such a song is
+written. The commands are in [the Tracker's guide](../tracker/README.md#command-line-on-linux).
 
 ## Gaps / not covered
 
