@@ -11,7 +11,7 @@ fn apply(engine: &mut Engine, change: SongCommand) {
 
 #[test]
 fn native_songs_are_editable_in_every_bar() {
-    for (bytes, bpm, bars) in [(JUNGLE, 172, 32), (TRIP_HOP, 84, 16)] {
+    for (bytes, bpm, bars) in [(JUNGLE, 172, 96), (TRIP_HOP, 84, 96)] {
         let opened = Song::from_midi(bytes).unwrap();
         let song = opened.song;
         assert!(opened.own && opened.changes.is_empty());
