@@ -269,17 +269,16 @@ fn notes_are_told_only_when_the_whole_sound_has_them() {
     let hiss = noise(4 * RATE as usize);
     let at = |t: f64| hiss[(t * f64::from(RATE)) as usize];
     let ring = |t: f64| 0.9 * at(t) * (-30.0 * t).exp() + 0.009 * (TAU * 220.0 * t).sin();
-    assert_eq!(verdict(made(RATE, 1.5, ring)), "no clear note");
     let phrase = |t: f64| {
         let key = [57.0, 60.0, 64.0, 68.0][(t / 0.75) as usize];
         0.9 * (TAU * hz(key) * t).sin() * (-3.0 * (t % 0.75)).exp()
     };
-    assert_eq!(verdict(made(RATE, 3.0, phrase)), "no clear note");
     let chords = |t: f64| {
         let up = if t < 2.0 { 0.0 } else { 1.0 };
         [60.0, 64.0, 67.0].iter().map(|key| 0.3 * (TAU * hz(key + up) * t).sin()).sum()
     };
-    assert_eq!(verdict(made(RATE, 4.0, chords)), "no clear note");
+    let sounds = [made(RATE, 1.5, ring), made(RATE, 3.0, phrase), made(RATE, 4.0, chords)];
+    assert_eq!(sounds.map(verdict), ["no clear note"; 3]);
     // A bass that begins with a fall from 180 Hz, and a short stab, are what their later part is.
     let bass = |t: f64| {
         let turns = 43.65 * t + 136.0 * 0.025 * (1.0 - (-t / 0.025).exp());
