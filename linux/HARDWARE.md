@@ -312,6 +312,22 @@ start of VS Studio said "The Maschine Mikro stopped working" with a protocol
 error until the port was reset. With the larger room the same test request
 fails as a test should and the Mikro goes on answering.
 
+## 2026-12-27, a keyboard with MIDI sockets and a Roland D-20
+
+An Alesis PhotonX25 on USB (13B2:000A), a Roland D-20 on its two MIDI sockets.
+The recorder was on another cable. Notes and requests were sent with `amidi`,
+and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
+
+| Check | Result |
+|---|---|
+| Ports of the PhotonX25 | two inputs, one output: the first input is its keys, the second its MIDI IN socket, the output its MIDI OUT socket |
+| Its sockets at first | half speed: the D-20's clock byte F8 arrived as FE, its FE as FF, and the D-20 answered nothing |
+| After a reset of its USB port | right, four times of four. Not known: whether it is wrong after every start or plugging in |
+| Notes on channel 1 | heard on the D-20, which was in its Performance mode |
+| Requests for its memory (unit 17) | answered. In the Performance mode it sends the patch in use, and it did not give its MIDI channels |
+| Bars 17 to 28 of a Tracker song, bass and keys on channel 1 | 56 notes, 339 bytes left the computer |
+| The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
+
 ## Gaps / not covered
 
 Of the Mikro: MUTE, SOLO, the knob, arming a track and a recording were not
