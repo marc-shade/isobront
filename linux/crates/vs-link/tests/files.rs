@@ -203,19 +203,43 @@ fn a_song_keeps_the_kit_it_was_saved_with() {
     assert_eq!(files.kit("Night"), Ok(None));
     files.note_kit("Night", Some(&bright)).unwrap();
     assert_eq!(files.kit("Night"), Ok(Some(bright.clone())));
+    // The form of the file is fixed: a note of another version is understood.
+    let written = || fs::read_to_string(dir.join("Night.kit")).unwrap();
+    const WHAT: &str = "The kit that the song beside this file was saved with.\n";
+    assert_eq!(written(), format!("folder /kits/Bright One\n{WHAT}"));
     // A program that knows no kit saves the song: the note stays.
     files.save("Night", &song(3, &[]), false).unwrap();
-    assert_eq!(files.kit("Night"), Ok(Some(bright)));
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())));
     // The note is no song.
     assert_eq!(files.names().unwrap(), ["Night"]);
     assert_eq!(left_in(&dir), ["Night.bak", "Night.kit", "Night.mid", "Night.moves"]);
     // The built-in kit is a note too, and no folder is taken for it.
     files.note_kit("Night", Some(&KitNote::BuiltIn)).unwrap();
     assert_eq!(files.kit("Night"), Ok(Some(KitNote::BuiltIn)));
-    for folder in ["built-in", "/kits/ends with a space ", " "] {
+    assert_eq!(written(), format!("built-in\n{WHAT}"));
+    // Only the first line counts, so a later version can say more.
+    fs::write(dir.join("Night.kit"), "folder /kits/Bright One\nand more\n").unwrap();
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())));
+    fs::write(dir.join("Night.kit"), "built-in").unwrap();
+    assert_eq!(files.kit("Night"), Ok(Some(KitNote::BuiltIn)));
+    // A folder as deep as a path can be is read back whole.
+    let deep = format!("/kits/{}", "x".repeat(4000));
+    for folder in ["built-in", "/kits/ends with a space ", " ", deep.as_str()] {
         let odd = KitNote::Folder(folder.into());
         files.note_kit("Night", Some(&odd)).unwrap();
         assert_eq!(files.kit("Night"), Ok(Some(odd)), "{folder:?}");
+    }
+    // The file from before that a save keeps is the song's. A note keeps none.
+    assert_eq!(fs::read(dir.join("Night.bak")).unwrap(), song(2, &[]).to_midi());
+    // A name with a dot in it has a note of its own.
+    files.save("Night.v2", &song(2, &[]), false).unwrap();
+    files.note_kit("Night.v2", Some(&KitNote::BuiltIn)).unwrap();
+    files.note_kit("Night", Some(&bright)).unwrap();
+    assert_eq!(files.kit("Night.v2"), Ok(Some(KitNote::BuiltIn)));
+    assert_eq!(files.kit("Night"), Ok(Some(bright)));
+    files.note_kit("Night.v2", None).unwrap();
+    for file in ["Night.v2.mid", "Night.v2.moves"] {
+        fs::remove_file(dir.join(file)).unwrap();
     }
     // Taken away, also twice, and nothing else is left of it.
     files.note_kit("Night", None).unwrap();
@@ -254,6 +278,9 @@ fn the_kit_note_goes_with_a_song_to_a_new_name() {
     files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
     assert!(files.carry_kit(Some("Bare"), "B").is_err());
     assert_eq!(files.kit("B"), Ok(Some(KitNote::BuiltIn)));
+    // Onto itself nothing is read, so such a note stays as it is.
+    files.carry_kit(Some("Bare"), "Bare").unwrap();
+    assert_eq!(fs::read_to_string(dir.join("Bare.kit")).unwrap(), "what is this\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -351,6 +378,45 @@ fn a_kit_note_that_cannot_be_written_or_read_says_so() {
     fs::create_dir(dir.join("Night.kit")).unwrap();
     let why = files.note_kit("Night", Some(&KitNote::BuiltIn)).unwrap_err();
     assert!(why.starts_with("The kit of \"Night\" is not noted: ") && why.contains("Night.kit"), "{why}");
+    // A note that cannot be read, or cannot even be looked at, is not "none":
+    // a song would lose its kit without a word.
+    assert!(files.kit("Night").unwrap_err().contains("Night.kit"));
+    let place = dir.join("no folder");
+    fs::write(&place, "x").unwrap();
+    assert!(vs_link::SongFiles::at(place).kit("Night").unwrap_err().contains("Night.kit"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The steps of a save belong together, so a note waits for whoever writes
+/// in the folder: another program, or another window.
+#[test]
+fn a_kit_note_waits_for_the_writer_in_the_folder() {
+    type Change = fn(&vs_link::SongFiles) -> Result<(), String>;
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-kit-waits", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    for name in ["A", "B"] {
+        files.save(name, &song(2, &[]), false).unwrap();
+    }
+    files.note_kit("A", Some(&KitNote::BuiltIn)).unwrap();
+    let changes: [Change; 4] = [
+        |files| files.note_kit("B", Some(&KitNote::BuiltIn)),
+        |files| files.note_kit_or_none("B", &KitNote::BuiltIn),
+        |files| files.carry_kit(Some("A"), "B"),
+        |files| files.carry_kit_or_none(Some("A"), "B"),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        files.note_kit("B", None).unwrap();
+        let writer = fs::File::open(&dir).unwrap();
+        writer.lock().unwrap();
+        std::thread::scope(|scope| {
+            let noted = scope.spawn(|| change(&vs_link::SongFiles::at(dir.clone())));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!noted.is_finished() && !dir.join("B.kit").exists(), "{n}: the note did not wait");
+            writer.unlock().unwrap();
+            noted.join().unwrap().unwrap();
+        });
+        assert_eq!(files.kit("B"), Ok(Some(KitNote::BuiltIn)), "{n}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

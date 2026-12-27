@@ -85,6 +85,14 @@ says what to check, and it connects by itself when the recorder is back.
   A song without a note leaves the kit as it is. If the noted folder is gone or
   holds no kit, the built-in sounds play. The window says so and names the
   reason below the **Kit** list.
+
+  The built-in sounds that play then are not the kit of that song. So a
+  **Save** leaves its note as it is, and under a new name the song takes the
+  note with it. The Tracker page says `Saved NAME. The song keeps the note of
+  its kit, which was not loaded.` ARRANGE shows `The song NAME keeps the note
+  of its kit, which was not loaded.` When you choose a kit, with the **Kit**
+  list, a dropped kit folder or **Factory**, that kit is the kit of the song
+  from the next **Save** on.
 - Use **Tracker with VS-1680** or press **8** in the connected window.
   To take the offline editor online, stop preview and click **Connect VS-1680**.
   On the Tracker page the bar at the top is the Tracker's: **Play**, **Stop**,

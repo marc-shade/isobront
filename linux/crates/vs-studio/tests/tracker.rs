@@ -1781,7 +1781,6 @@ fn a_kept_kit_and_a_kept_screen_are_both_there_after_the_start() {
     });
 }
 
-/// The reader of the pipe. Until it is there, the output does not open.
 /// The songs of a window of these tests.
 fn library(dir: &Path) -> SongFiles {
     SongFiles::at(dir.join("songs"))
@@ -1976,6 +1975,29 @@ fn a_song_opened_before_the_tracker_was_used_has_its_kit_when_the_tracker_is() {
             assert_eq!(room.value(KIT), FACTORY_KIT);
         },
     );
+}
+
+#[test]
+fn a_song_that_was_open_before_the_window_drew_brings_its_kit() {
+    alone("a_song_that_was_open_before_the_window_drew_brings_its_kit", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright)));
+        // As when `vsctl song open` is quicker than the first picture of the window. It is the
+        // first song of the engine, so its number is the smallest that a song can have.
+        let bench = Bench::new(true);
+        let (opened, moves) = library(dir).load("Night").unwrap();
+        bench.change(SongCommand::Open {
+            name: Some("Night".into()),
+            song: opened.song,
+            moves,
+            confirmed: true,
+        });
+        assert_eq!(bench.state().session.since, 1);
+        let mut room = Room::new(bench, own(Console::default(), dir));
+        press(&mut room.w, Key::Num8);
+        assert_eq!(room.value(KIT), "Bright");
+    });
 }
 
 /// The field for the name of the song on the Tracker page. "Save" is beside it.
@@ -2182,6 +2204,38 @@ fn a_kit_whose_folder_cannot_be_noted_is_said_at_save() {
     });
 }
 
+/// What the Atari cannot open is said at every Save, with whatever else
+/// there is to say.
+#[test]
+fn save_on_the_tracker_page_says_what_the_atari_cannot_open() {
+    alone("save_on_the_tracker_page_says_what_the_atari_cannot_open", file_and_null, |dir| {
+        let odd = dir.join(OsStr::from_bytes(b"elsewhere/No\xfftext"));
+        kit_at(&odd, 90);
+        // More events than the Atari takes, on the channel of the keyboard.
+        let events: Vec<[u32; 4]> = (0..4100).map(|tick| [tick, 0x90, 60, 100]).collect();
+        let song = serde_json::json!({ "bars": 64, "bpm": 120, "events": events });
+        let song: vs_engine::Song = serde_json::from_value(song).unwrap();
+        library(dir).save("Big", &song, true).unwrap();
+        let atari = "The Atari opens songs of up to 4096 events. This one has 4100.";
+        assert_eq!(song.too_big_for_atari().as_deref(), Some(atari));
+        let mut room = Room::connected(dir);
+        room.click(SONG);
+        room.click("Big");
+        room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Big"));
+        room.draw(40);
+        room.click("Save");
+        room.until("what the Atari cannot open", |room| room.shows(&format!("Saved Big. {atari}")));
+        // Also when the note of the kit was not written.
+        drop_on(&mut room, &odd);
+        room.until("the dropped folder", |room| room.shows("Loaded kit No?text."));
+        room.click("Save");
+        room.until("both reasons", |room| {
+            room.shows("Saved Big. The kit of \"Big\" is not noted: ")
+                && room.shows(&format!("is not one line of text. {atari}"))
+        });
+    });
+}
+
 #[test]
 fn save_waits_while_the_song_plays() {
     alone("save_waits_while_the_song_plays", file_and_null, |dir| {
@@ -2338,6 +2392,7 @@ fn a_saved_song_is_opened_from_the_list_with_its_kit() {
                 ("Night".to_owned(), "Night".to_owned(), "Bright".to_owned())
             );
             assert!(room.shows("Opened Night."));
+            assert!(room.w.query_by_label("Opened Night.").is_some(), "and no more than that");
             assert!(room.w.query_by_label("Plain").is_none(), "the list is closed");
             // A built-in song opens as its button opens it: without a name,
             // and with the kit that plays.
@@ -2356,6 +2411,152 @@ fn a_saved_song_is_opened_from_the_list_with_its_kit() {
             assert_eq!((session.song.bars(), session.moves), (3, true));
             assert_eq!((room.value(SONG), room.value(KIT)), ("Plain".to_owned(), "Bright".to_owned()));
         }
+    });
+}
+
+/// What Save says of a song whose kit does not play.
+const KEEPS_NOTE: &str = "keeps the note of its kit, which was not loaded.";
+
+#[test]
+fn a_song_whose_kit_was_not_loaded_keeps_its_note_until_a_kit_is_chosen() {
+    alone("a_song_whose_kit_was_not_loaded_keeps_its_note_until_a_kit_is_chosen", file_and_null, |dir| {
+        let (gone, soft) = (dir.join("kits/Gone"), dir.join("kits/Soft"));
+        kit_at(&soft, 37);
+        let odd = dir.join("songs/Odd.kit");
+        let note = |name: &str| library(dir).kit(name);
+        let its_own = || Ok(Some(KitNote::Folder(gone.clone())));
+        let open = |room: &mut Room, name: &str| {
+            room.click(SONG);
+            room.click(name);
+            room.until("the song", |room| room.bench.state().session.name.as_deref() == Some(name));
+            room.draw(40);
+        };
+        let save = |room: &mut Room, told: &str| {
+            room.click("Save");
+            room.until(told, |room| room.shows(told));
+        };
+        let saved_in_arrange = |room: &mut Room, name: &str| {
+            press(&mut room.w, Key::Num6);
+            room.w.get_by_label("Song").focus();
+            room.w.run_steps(3);
+            room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+            room.w.run_steps(2);
+            room.w.get_by_label("Song").type_text(name);
+            room.w.run_steps(3);
+            room.click("Save");
+            room.until("the song", |room| {
+                let session = room.bench.state().session.clone();
+                session.name.as_deref() == Some(name) && !session.unsaved
+            });
+            room.draw(40);
+        };
+        for offline in [false, true] {
+            _ = fs::remove_dir_all(dir.join("songs"));
+            saved(dir, "Away", 2, Some(KitNote::Folder(gone.clone())));
+            saved(dir, "Plain", 3, None);
+            saved(dir, "Old", 3, None);
+            saved(dir, "Odd", 2, None);
+            fs::write(&odd, "what is this\n").unwrap();
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            open(&mut room, "Away");
+            assert!(room.shows("of the song Away was not loaded, so the built-in sounds play."));
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            // The song is edited and saved. The built-in sounds are not its
+            // kit: the note stays, and the page says so.
+            room.bench.kick(0, 0);
+            room.step();
+            save(&mut room, &format!("Saved Away. The song {KEEPS_NOTE}"));
+            assert_eq!(note("Away"), its_own(), "offline {offline}");
+            // Under another name the song has that note too.
+            type_name(&mut room, "Copy");
+            save(&mut room, &format!("Saved Copy. The song {KEEPS_NOTE}"));
+            assert_eq!(note("Copy"), its_own(), "offline {offline}");
+            // Save in ARRANGE is the same Save.
+            saved_in_arrange(&mut room, "Later");
+            assert!(room.shows(&format!("The song Later {KEEPS_NOTE}")), "offline {offline}");
+            assert_eq!(note("Later"), its_own(), "offline {offline}");
+            // A sound of its own on a lane is not kept, as with every kit.
+            press(&mut room.w, Key::Num8);
+            drop_on(&mut room, &soft.join("01.wav"));
+            room.until("the dropped file", |room| room.shows("Loaded 01.wav on Kick."));
+            save(&mut room, &format!("Saved Later. The song {KEEPS_NOTE} {NOT_KEPT}"));
+            assert_eq!(note("Later"), its_own(), "offline {offline}");
+            // A note that cannot be read stays as it is. It cannot go to
+            // another name, and the page says so.
+            open(&mut room, "Odd");
+            save(&mut room, &format!("Saved Odd. The song {KEEPS_NOTE}"));
+            assert!(!room.shows(NOT_KEPT));
+            assert_eq!(fs::read_to_string(&odd).unwrap(), "what is this\n");
+            type_name(&mut room, "Bare");
+            save(&mut room, "Saved Bare. The kit of \"Bare\" is not noted: ");
+            assert_eq!(note("Bare"), Ok(None));
+            // The song that comes next has no note. What plays is its kit
+            // when it is saved: the note of the song before is not meant.
+            open(&mut room, "Away");
+            open(&mut room, "Plain");
+            room.bench.kick(0, 8);
+            room.step();
+            room.click("Save");
+            room.until("the note", |_| note("Plain") == Ok(Some(KitNote::BuiltIn)));
+            assert!(!room.shows(KEEPS_NOTE));
+            // In ARRANGE too.
+            open(&mut room, "Away");
+            open(&mut room, "Old");
+            saved_in_arrange(&mut room, "Third");
+            assert_eq!(note("Third"), Ok(Some(KitNote::BuiltIn)), "offline {offline}");
+            assert!(!room.shows(KEEPS_NOTE));
+            press(&mut room.w, Key::Num8);
+            // The kit that the user chooses is the kit of the song from then on.
+            open(&mut room, "Away");
+            assert_eq!(note("Away"), its_own(), "offline {offline}");
+            room.click("Factory");
+            room.until("the kit", |room| !room.shows("was not loaded"));
+            room.click("Save");
+            room.until("the note", |_| note("Away") == Ok(Some(KitNote::BuiltIn)));
+            assert!(!room.shows(KEEPS_NOTE));
+        }
+
+        // In a window that did not use the Tracker yet, the note that waits
+        // is of a song before. It does not hold the Save of the song that
+        // is open then.
+        _ = fs::remove_dir_all(dir.join("songs"));
+        saved(dir, "Away", 2, Some(KitNote::Folder(gone.clone())));
+        saved(dir, "Plain", 3, None);
+        let mut room = Room::started(dir, false, false);
+        opened_from_outside(&mut room, dir, "Away");
+        opened_from_outside(&mut room, dir, "Plain");
+        press(&mut room.w, Key::Num8);
+        room.until("the notice", |room| room.shows("of the song Away was not loaded"));
+        assert_eq!(room.value(NAME), "Plain");
+        room.click("Save");
+        room.until("the note", |_| note("Plain") == Ok(Some(KitNote::BuiltIn)));
+        assert!(!room.shows(KEEPS_NOTE));
+        assert_eq!(note("Away"), its_own());
+    });
+}
+
+/// A MIDI file of another program: 480 ticks in a beat, and a note that
+/// ends between two of the steps that a song has here.
+fn foreign_midi() -> Vec<u8> {
+    let track: &[u8] = &[0, 0x90, 60, 100, 30, 0x80, 60, 0, 0, 0xFF, 0x2F, 0];
+    let mut file = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk".to_vec();
+    file.extend((track.len() as u32).to_be_bytes());
+    file.extend(track);
+    file
+}
+
+#[test]
+fn a_song_of_the_list_says_what_was_changed_when_it_was_read() {
+    alone("a_song_of_the_list_says_what_was_changed_when_it_was_read", file_and_null, |dir| {
+        fs::create_dir_all(dir.join("songs")).unwrap();
+        fs::write(dir.join("songs/Moved.mid"), foreign_midi()).unwrap();
+        let changes = library(dir).load("Moved").unwrap().0.changes.join(" ");
+        assert!(changes.contains("moved to the nearest of 24 steps in a beat."), "{changes}");
+        let mut room = Room::offline(dir);
+        room.click(SONG);
+        room.click("Moved");
+        room.until("the message", |room| room.shows(&format!("Opened Moved. {changes}")));
+        assert_eq!(room.bench.state().session.name.as_deref(), Some("Moved"));
     });
 }
 
@@ -2489,6 +2690,7 @@ fn a_song_or_a_folder_of_songs_that_cannot_be_read_says_so() {
     });
 }
 
+/// The reader of the pipe. Until it is there, the output does not open.
 struct Tap(fs::File);
 
 impl Tap {

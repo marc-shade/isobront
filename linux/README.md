@@ -225,7 +225,8 @@ a song or its note cannot be read or written.
 
 A song without a note leaves the kit as it is. A noted folder that is gone or
 holds no kit gives the built-in sounds: the window says so and names the reason
-below the **Kit** list.
+below the **Kit** list. Those sounds are not the kit of that song, so a Save
+leaves its note as it is, and says so, until you choose a kit.
 
 ## Command line
 

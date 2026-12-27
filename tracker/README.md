@@ -77,6 +77,8 @@ A saved song notes its kit:
 
 A song without a note leaves the kit as it is. If the noted folder is gone or holds no kit, the built-in sounds play. The window says so and names the reason below the **Kit** list.
 
+The built-in sounds that play then are not the kit of that song. So a **Save** leaves its note as it is, and under a new name the song takes the note with it. The Tracker page says `Saved NAME. The song keeps the note of its kit, which was not loaded.` ARRANGE shows `The song NAME keeps the note of its kit, which was not loaded.` When you choose a kit, with the **Kit** list, a dropped kit folder or **Factory**, that kit is the kit of the song from the next **Save** on.
+
 **Save** stores the MIDI song and notes its kit, not the samples. **Export WAV + MIDI** also preserves the loaded custom sounds as mono float WAVs in `kit/`. Reopen the MIDI and drop that kit folder to restore them. MIDI alone carries no samples. With the factory kit, use **Factory** to reproduce the built-in sounds.
 
 Linux stores songs and exports under `~/.local/share/vs-studio/songs` and `~/.local/share/vs-studio/prints` by default. An absolute `VS_STUDIO_DATA_DIR` replaces the base folder. Otherwise `XDG_DATA_HOME` is respected. Each export has a stereo `Mix.wav`, eight mono WAVs, four stereo `Pair-*.wav` files, `SONG1.MID` and a `session.json` manifest written last. A missing manifest means the export did not finish. The 24-bit WAVs share the same start and duration including a 750 ms release tail. The two-second recording lead is added only during a synchronized pass.

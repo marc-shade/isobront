@@ -311,8 +311,9 @@ impl Tracker {
     }
 
     /// A kit that cannot be loaded leaves the built-in sounds, because the
-    /// kit of the song before is not the one of this song.
-    fn song_kit(&mut self, (song, note): Noted) {
+    /// kit of the song before is not the one of this song. They are not its
+    /// kit either: a save leaves its note as it is until a kit is chosen.
+    fn song_kit(&mut self, (since, song, note): Noted) {
         let (which, loaded) = match note {
             Ok(KitNote::BuiltIn) => (String::new(), Ok((Kit::default(), None))),
             Ok(KitNote::Folder(folder)) => {
@@ -328,6 +329,7 @@ impl Tracker {
                     "The kit{which} of the song {song} was not loaded, so the built-in sounds play. {why}"
                 );
                 self.kits.not_loaded(told);
+                self.songs.kit_not_loaded(since);
             }
         }
     }
@@ -369,6 +371,7 @@ impl Tracker {
     fn play_kit(&mut self, kit: Kit, folder: Option<&Path>) {
         self.kit = Some(kit);
         self.kits.plays(folder);
+        self.songs.kit_plays();
         self.deck.kit_changed();
     }
 

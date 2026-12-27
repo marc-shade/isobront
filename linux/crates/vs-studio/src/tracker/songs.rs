@@ -14,9 +14,12 @@ const BUILT_IN: [(&str, &[u8]); 2] =
 /// What Save says when a lane has a sound of its own.
 const NOT_KEPT: &str = "The single sound on a lane is not kept.";
 
-/// What is noted for a song that came: its name, and the kit or why the
-/// note cannot be read.
-pub(super) type Noted = (String, Result<KitNote, String>);
+/// What Save says of a song whose kit does not play.
+const KEEPS_NOTE: &str = "keeps the note of its kit, which was not loaded.";
+
+/// What is noted for a song that came: the number of the song
+/// ([`Session::since`]), its name, and the kit or why the note cannot be read.
+pub(super) type Noted = (u64, String, Result<KitNote, String>);
 
 /// A song that is to be opened. One that the user saved has its name, and
 /// what the library says about mixer moves.
@@ -54,6 +57,10 @@ pub(super) struct Songs {
     files: Result<SongFiles, String>,
     /// The number of the song that this window saw last: [`Session::since`].
     seen: u64,
+    /// The number of a song whose kit was not loaded. The built-in sounds
+    /// that play in its place are not its kit, so a save leaves its note as
+    /// it is until a kit is chosen.
+    unloaded: Option<u64>,
     list: List,
     naming: Naming,
 }
@@ -91,7 +98,7 @@ impl Default for Songs {
 
 impl Songs {
     pub fn at(files: Result<SongFiles, String>) -> Self {
-        Self { files, seen: 0, list: List::default(), naming: Naming::default() }
+        Self { files, seen: 0, unloaded: None, list: List::default(), naming: Naming::default() }
     }
 
     /// Another song came since the last call, and a kit is noted for it. A
@@ -102,7 +109,17 @@ impl Songs {
         }
         let name = session.name.as_ref()?;
         let note = self.files.as_ref().ok()?.kit(name).transpose()?;
-        Some((name.clone(), note))
+        Some((session.since, name.clone(), note))
+    }
+
+    /// The kit that is noted for the song of this number does not play.
+    pub fn kit_not_loaded(&mut self, since: u64) {
+        self.unloaded = Some(since);
+    }
+
+    /// A kit plays that the user chose, or that a song brought.
+    pub fn kit_plays(&mut self) {
+        self.unloaded = None;
     }
 
     /// The list of the songs, the field for the name, and Save. Without a
@@ -117,14 +134,16 @@ impl Songs {
             }
         };
         let chose = ui.add_enabled_ui(may, |ui| self.list.show(ui, files, session)).inner;
-        let saved = self.naming.show(ui, files, session, kit, may);
+        let keeps = self.unloaded == Some(session.since);
+        let saved = self.naming.show(ui, files, session, (kit, keeps), may);
         chose.or(saved)
     }
 
     /// Another page saved the song under `name`. In a window that uses the
     /// Tracker the note is the kit that plays, and what no note keeps is
     /// said. Another window has no kit of its own: the song keeps the note
-    /// that it came with, also under a new name. `before`: the name it had.
+    /// that it came with, also under a new name. So does a song whose kit
+    /// was not loaded, and that is said. `before`: the name it had.
     pub fn saved_elsewhere(
         &self,
         name: &str,
@@ -135,6 +154,10 @@ impl Songs {
         let Some(kit) = kit else {
             return files.carry_kit_or_none(before, name).map(|()| None);
         };
+        if self.unloaded == Some(self.seen) {
+            files.carry_kit_or_none(before, name)?;
+            return Ok(Some(format!("The song {name} {}", keeps_note(kit))));
+        }
         files.note_kit_or_none(name, &kit.note)?;
         Ok(kit.changed.then(|| format!("The song {name} notes {}. {NOT_KEPT}", kit.named)))
     }
@@ -186,13 +209,15 @@ impl List {
 
 impl Naming {
     /// The rules are those of ARRANGE: the file of another song is asked
-    /// about first. `may`: the page can be edited and nothing plays.
+    /// about first. `kit`: the kit that plays, and whether the song keeps
+    /// the note of its own, which was not loaded. `may`: the page can be
+    /// edited and nothing plays.
     fn show(
         &mut self,
         ui: &mut Ui,
         files: &SongFiles,
         session: &Session,
-        kit: &Playing,
+        kit: (&Playing, bool),
         may: bool,
     ) -> Option<Did> {
         if self.named != session.name {
@@ -233,19 +258,32 @@ impl Naming {
 
 const STOP_FIRST: &str = "Stop the song first.";
 
+/// What is said of a song that keeps the note of a kit that does not play.
+fn keeps_note(kit: &Playing) -> String {
+    if kit.changed { format!("{KEEPS_NOTE} {NOT_KEPT}") } else { KEEPS_NOTE.to_owned() }
+}
+
 /// Writes the song with its note. A note that is not written leaves the
-/// song saved, and the page says both.
-fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing) -> Did {
+/// song saved, and the page says both. `keeps`: the kit of the song was not
+/// loaded, so the note is not the kit that plays: the song keeps its own.
+fn write_song(files: &SongFiles, name: String, session: &Session, (kit, keeps): (&Playing, bool)) -> Did {
     if let Err(why) = files.save(&name, &session.song, session.moves) {
         return Did::Failed(why);
     }
-    let atari = session.song.too_big_for_atari().map(|text| format!(" {text}")).unwrap_or_default();
-    let told = match files.note_kit_or_none(&name, &kit.note) {
-        Ok(()) if kit.changed => Ok(format!("Saved {name} with {}. {NOT_KEPT}{atari}", kit.named)),
-        Ok(()) => Ok(format!("Saved {name}.{atari}")),
-        Err(why) => Err(format!("Saved {name}. {why}{atari}")),
+    let noted = if keeps {
+        files.carry_kit_or_none(session.name.as_deref(), &name)
+    } else {
+        files.note_kit_or_none(&name, &kit.note)
     };
-    Did::Saved(SongCommand::Saved { name, revision: session.revision }, told)
+    let told = match noted {
+        Ok(()) if keeps => Ok(format!("Saved {name}. The song {}", keeps_note(kit))),
+        Ok(()) if kit.changed => Ok(format!("Saved {name} with {}. {NOT_KEPT}", kit.named)),
+        Ok(()) => Ok(format!("Saved {name}.")),
+        Err(why) => Err(format!("Saved {name}. {why}")),
+    };
+    let atari = session.song.too_big_for_atari().map(|text| format!(" {text}")).unwrap_or_default();
+    let with = |told: String| told + &atari;
+    Did::Saved(SongCommand::Saved { name, revision: session.revision }, told.map(with).map_err(with))
 }
 
 #[cfg(test)]
@@ -278,6 +316,16 @@ mod tests {
         let window = draw(Ok(SongFiles::at(dir)));
         assert!(window.query_by_label(WHY).is_none());
         assert!(window.query_by_label("Song").is_some() && window.query_by_label("Save").is_some());
+    }
+
+    /// The page has the songs of the user: the library that ARRANGE and
+    /// `vsctl song` have.
+    #[test]
+    fn the_page_has_the_library_of_the_user() {
+        let folder = |files: Result<SongFiles, String>| files.map(|files| files.folder().to_owned());
+        let users = folder(SongFiles::open());
+        assert!(users.is_ok(), "{users:?}");
+        assert_eq!(folder(Songs::default().files), users);
     }
 
     #[test]
