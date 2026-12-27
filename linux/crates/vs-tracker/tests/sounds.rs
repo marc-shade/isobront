@@ -498,6 +498,8 @@ fn each_limit_of_the_hits_is_where_it_is_said() {
     };
     assert_eq!(off(&[0.023, -0.008, 0.027, -0.012]), (false, 4, 2));
     assert_eq!(tempo(bursts(&[burst(1.59, 0.8)], 1.6)), (150.0, false, 1, 0));
+    // A hit is in the middle of its 5 ms, here 92.5 ms. The slice begins after 101 ms.
+    assert_eq!(tempo(bursts(&[burst(0.091, 0.8)], 1.616)).3, 1);
     // Four hits on slices, and three quarters of all.
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0]), (true, 4, 4));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.05]), (false, 4, 3));

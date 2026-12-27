@@ -670,6 +670,12 @@ fn written(pattern: &Pattern) -> String {
     format!("{head}\n{}", columns(&lines))
 }
 
+/// The gate of a cell that names none. The delay does not move the end of the
+/// note, so the same key may follow in the next row.
+fn usual_gate(lane: usize, delay: u8) -> u8 {
+    Step::brush(lane).gate.saturating_sub(delay).max(1)
+}
+
 /// A cell with what differs from a step that one click writes.
 fn cell(cell: Cell, lane: usize) -> String {
     let Cell::Hit(step) = cell else { return ".".to_owned() };
@@ -683,7 +689,7 @@ fn cell(cell: Cell, lane: usize) -> String {
     say('/', step.velocity, brush.velocity);
     // A roll sets its gate and its delay itself.
     if step.hits == 1 {
-        say('~', step.gate, brush.gate);
+        say('~', step.gate, usual_gate(lane, step.delay));
         say('+', step.delay, brush.delay);
     }
     say('*', step.hits, brush.hits);
@@ -777,6 +783,9 @@ fn step(cell: &str, lane: usize) -> Result<Step, String> {
     }
     if step.hits > 1 && (said.contains(&'~') || said.contains(&'+')) {
         return Err("a roll has no gate and no delay of its own.".to_owned());
+    }
+    if !said.contains(&'~') {
+        step.gate = usual_gate(lane, step.delay);
     }
     Ok(step)
 }

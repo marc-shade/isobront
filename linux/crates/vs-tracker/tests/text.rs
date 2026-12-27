@@ -49,7 +49,7 @@ fn a_text_is_the_song_that_it_says() {
     assert_eq!((read.title, read.kit, read.notes), (None, None, vec![]));
     assert_eq!(notes(&read.song, 0), [(0, 5, 60, 104), (96, 5, 60, 104), (288, 5, 60, 104)]);
     assert_eq!(notes(&read.song, 4)[0], (0, 11, 29, 90));
-    assert_eq!(notes(&read.song, 3)[..2], [(14, 5, 91, 104), (90, 5, 60, 104)]);
+    assert_eq!(notes(&read.song, 3)[..2], [(14, 3, 91, 104), (90, 5, 60, 104)]);
     let rolls = [(24, 1, 60, 70), (26, 1, 60, 70), (28, 1, 60, 70), (30, 2, 60, 104), (33, 2, 60, 104)];
     assert_eq!(notes(&read.song, 2)[..5], rolls);
     assert!(read.song.is_bar_empty(2));
@@ -68,6 +68,31 @@ fn a_cell_without_options_is_what_one_click_writes() {
     let row = Pattern::read(&read.song, 0).steps[0];
     for (lane, name) in LANES.iter().enumerate() {
         assert_eq!(row[lane], Cell::Hit(Step::brush(lane)), "{name}");
+    }
+}
+
+#[test]
+fn a_delay_moves_only_the_start_of_a_note_without_a_gate() {
+    // It ends where it ends without the delay, but it has one tick at least. So the same key may
+    // stand in the next row, and also the last row of the song takes a delay of up to 4 ticks.
+    for (delay, gate) in [(0, 5), (1, 4), (2, 3), (3, 2), (4, 1), (5, 1)] {
+        let late = format!("C4+{delay}");
+        let last = format!("C4+{}", delay.min(4));
+        let cells = [(1, 0, late.as_str()), (2, 0, "C4"), (16, 0, last.as_str())];
+        let read = text::read(song(&[pattern("a", 8, &cells)], "1 a").as_bytes()).unwrap();
+        let first = notes(&read.song, 0)[0];
+        assert_eq!(first, (delay, gate, 60, 104), "{late}");
+        // Written again, the gate is not named. Another one is.
+        let written = text::write(&read.song, None, None).unwrap();
+        let cell = if delay == 0 { "C4".to_owned() } else { late };
+        assert!(written.contains(&format!("\n01  {cell}\n")), "{written}");
+    }
+    let named = [(1, 0, "C4~5+2"), (3, 0, "C4~1+4"), (5, 0, "C4~2+5"), (7, 0, "C4~3+2")];
+    let read = text::read(song(&[pattern("a", 8, &named)], "1 a").as_bytes()).unwrap();
+    assert_eq!(notes(&read.song, 0).iter().map(|note| note.1).collect::<Vec<_>>(), [5, 1, 2, 3]);
+    let written = text::write(&read.song, None, None).unwrap();
+    for row in ["01  C4~5+2", "03  C4+4", "05  C4~2+5", "07  C4+2"] {
+        assert!(written.contains(&format!("\n{row}\n")), "{row}: {written}");
     }
 }
 
@@ -172,7 +197,8 @@ fn the_text_takes_the_numbers_that_the_page_takes() {
         for (sign, step) in [
             ('/', Step { velocity: number, ..brush }),
             ('~', Step { gate: number, ..brush }),
-            ('+', Step { delay: number, ..brush }),
+            // Alone it leaves the end of the note where it is, and at least one tick.
+            ('+', Step { delay: number, gate: 5_u8.saturating_sub(number).max(1), ..brush }),
             ('*', Step { hits: number, ..brush }),
         ] {
             let text = song(&[pattern("a", 8, &[(1, 0, &format!("C4{sign}{number}"))])], "1 a\n2 .");
@@ -538,8 +564,10 @@ fn a_gate_that_is_too_long_is_told_with_the_ticks_there_are() {
     let why = r#"Air "F4~95" in bar 2: the gate is 95 ticks, and 89 are left in the song there."#;
     assert_eq!(air(2, "F4~95"), [(5, why.to_owned())]);
     assert_eq!(air(2, "F4~89"), []);
-    let why = r#"Air "F4+1" in bar 2: the gate is 5 ticks, and 4 are left in the song there."#;
-    assert_eq!(air(16, "F4+1"), [(19, why.to_owned())]);
+    let why = r#"Air "F4~5+1" in bar 2: the gate is 5 ticks, and 4 are left in the song there."#;
+    assert_eq!(air(16, "F4~5+1"), [(19, why.to_owned())]);
+    let why = r#"Air "F4+5" in bar 2: the gate is 1 tick, and 0 are left in the song there."#;
+    assert_eq!((air(16, "F4+4"), air(16, "F4+5")), (vec![], vec![(19, why.to_owned())]));
     let why = r#"Air "F4~2+4" in bar 2: the gate is 2 ticks, and 1 is left in the song there."#;
     assert_eq!(air(16, "F4~2+4"), [(19, why.to_owned())]);
     let why = r#"Air "F4~1+5" in bar 2: the gate is 1 tick, and 0 are left in the song there."#;
@@ -664,7 +692,7 @@ impl Dice {
             say('*', step.hits, 1);
         } else {
             say('+', step.delay, brush.delay);
-            say('~', step.gate, brush.gate);
+            say('~', step.gate, 5_u8.saturating_sub(step.delay).max(1));
         }
         cell
     }
@@ -709,7 +737,7 @@ fn by_the_page(bars: u16, places: &[Place]) -> Result<Song, String> {
 #[test]
 fn the_text_and_the_page_take_the_same_songs() {
     let (mut dice, mut taken, mut refused) = (Dice(1), 0, 0);
-    for _ in 0..400 {
+    for _ in 0..500 {
         let (text, bars, places) = dice.song();
         match (text::read(text.as_bytes()), by_the_page(bars, &places)) {
             (Ok(read), Ok(page)) => {
@@ -795,7 +823,7 @@ fn a_song_is_written_in_one_form() {
 #[test]
 fn every_song_that_the_text_takes_comes_back() {
     let (mut dice, mut taken) = (Dice(2), 0);
-    for _ in 0..400 {
+    for _ in 0..500 {
         let (text, ..) = dice.song();
         let Ok(read) = text::read(text.as_bytes()) else { continue };
         let written = text::write(&read.song, None, None).unwrap();

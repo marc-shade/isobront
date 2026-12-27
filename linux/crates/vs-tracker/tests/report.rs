@@ -569,6 +569,49 @@ fn a_lane_without_a_sure_note_is_named_and_not_judged() {
 }
 
 #[test]
+fn a_note_whose_sound_ends_before_its_gate_is_told() {
+    // 3 seconds at 120 BPM are 144 ticks. 12 keys higher the sound has half of them, 24 keys
+    // higher a quarter: 36.
+    let kit = kit(&[(0, flat(0.5)), (5, sine(hz("F2"), 0.5)), (7, sine(hz("F4"), 0.5))]);
+    let short = |notes: Vec<Note>| measure(&song(4, notes), &kit).short;
+    let told = |lane, key: &str, ticks, notes, bars: &[u16]| report::Short {
+        lane,
+        key: key.into(),
+        ticks,
+        notes,
+        bars: bars.into(),
+    };
+    // A row or more before the gate, and in a sound that is long enough never.
+    let one = |key, gate| short(vec![note(REESE, 1, 1, key, gate)]);
+    assert_eq!(one("F2", 95), []);
+    assert_eq!(one("F3", 77), []);
+    assert_eq!(one("F3", 78), [told("Reese", "F3", 72, 1, &[1])]);
+    assert_eq!(one("F4", 41), []);
+    assert_eq!(one("F4", 42), [told("Reese", "F4", 36, 1, &[1])]);
+    // The next note of the lane ends it too. It leaves a gap only when it comes later.
+    let two = |row| short(vec![note(REESE, 1, 1, "F4", 90), note(REESE, 1, row, "F2", 5)]);
+    assert_eq!(two(7), []);
+    assert_eq!(two(8), [told("Reese", "F4", 36, 1, &[1])]);
+    // By lane and by key, each bar once. A drum may ring shorter than its gate.
+    let many = vec![
+        note(AIR, 1, 1, "F6", 60),
+        note(REESE, 3, 1, "F4", 60),
+        note(REESE, 1, 1, "F4", 48),
+        note(REESE, 1, 9, "F4", 42),
+        note(REESE, 2, 1, "F4", 30),
+        note(REESE, 3, 11, "F5", 30),
+        note(REESE, 4, 1, "F4", 60),
+        note(KICK, 1, 1, "C7", 60),
+    ];
+    let right = [
+        told("Reese", "F4", 36, 4, &[1, 3, 4]),
+        told("Reese", "F5", 18, 1, &[3]),
+        told("Air", "F6", 36, 1, &[1]),
+    ];
+    assert_eq!(short(many), right);
+}
+
+#[test]
 fn a_song_that_cannot_be_printed_has_no_report() {
     let folder = std::env::temp_dir().join(format!("vs-tracker-report-{}-none", std::process::id()));
     let kick = note(KICK, 1, 1, "C4", 5);
