@@ -31,6 +31,10 @@ says what to check, and it connects by itself when the recorder is back.
   on every page. Use **Play mix** in Tracker to play from the beginning.
   At its end the song starts again. Click **LOOP SONG** in Tracker to switch
   that off or on, also while the song plays. The choice is kept.
+  The **Kit** list in Tracker names the kit folders in `~/Music/Tracker-Kits`.
+  Choose one, or **Factory kit** for the built-in sounds. The choice is kept
+  and loaded again at the next start. See
+  [Sounds and files](../tracker/README.md#sounds-and-files) for what a kit folder is.
   In Arrange, click a bar on the ruler and choose **Play Song** to start
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
 - Use **Tracker with VS-1680** or press **8** in the connected window.
@@ -296,7 +300,7 @@ program.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, and whether its song starts again at its end | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, its kit, and whether its song starts again at its end | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 
@@ -315,6 +319,9 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
   and with files in the place of outputs.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
+
+- The **Kit** list was tried with small kits made for the tests, a model of
+  the Mikro and files in the place of outputs. Nobody chose a kit there by ear.
 
 - This guide was written from the program's tests and its README. Nobody has
   worked through it step by step at the recorder.

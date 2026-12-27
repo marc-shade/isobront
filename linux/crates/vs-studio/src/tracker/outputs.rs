@@ -139,6 +139,13 @@ impl Outputs {
         self.keep(OutputPart::Route);
     }
 
+    /// The folder of the kit that the user chose. No text: the built-in kit.
+    pub(super) fn keep_kit(&mut self, folder: &str) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep_kit(folder);
+        }
+    }
+
     /// The song goes round from now on, or not.
     pub(super) fn keep_looping(&mut self, on: bool) {
         if let Some(keeper) = &mut self.keeper {

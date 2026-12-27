@@ -565,9 +565,10 @@ impl Worker {
             surface: ports.surface.clone(),
             synths: ports.synths.clone(),
             mikro,
-            // The window writes these two itself.
+            // The window writes these three itself.
             output: old.output.clone(),
             tracker_loop: old.tracker_loop,
+            tracker_kit: old.tracker_kit.clone(),
         });
         if same && engine.state().surface.open != self.surface.is_open() {
             // It ended, or was chosen away and back before anybody looked.

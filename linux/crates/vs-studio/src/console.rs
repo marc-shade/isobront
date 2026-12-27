@@ -471,6 +471,9 @@ impl Console {
         let selected = self.mixer.selected();
         let mut commands = Vec::new();
         self.tracker.follow(ui, &mut state, desk, &mut commands);
+        if let Some(why) = self.tracker.kit_news() {
+            self.complain(ui, why.into());
+        }
         let tracker = self.tracker_has_bar(&state);
         self.pad(ui, &state, tracker, &mut commands);
         if let Some(why) = self.routing.follow(&state) {

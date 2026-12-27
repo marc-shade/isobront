@@ -2,7 +2,7 @@
 use crate::{LANES, Result};
 use std::{
     f64::consts::TAU,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
@@ -107,6 +107,50 @@ impl Kit {
         self.names[lane] = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         Ok(())
     }
+}
+
+/// A folder that can be a kit, with the name that the user sees for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KitFolder {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+impl KitFolder {
+    /// This folder with its name: its folders below `root` when it is there,
+    /// as in the list, and else the name of the folder alone. What is no
+    /// text there is a question mark in the name.
+    pub fn named(root: Option<&Path>, path: &Path) -> Self {
+        let below = root.and_then(|root| path.strip_prefix(root).ok());
+        let parts: Vec<_> = below.map(|below| below.iter().collect()).unwrap_or_default();
+        let parts = if parts.is_empty() { path.file_name().into_iter().collect() } else { parts };
+        let names: Vec<_> = parts.iter().map(|part| part.to_string_lossy()).collect();
+        let label = if names.is_empty() { path.to_string_lossy().into_owned() } else { names.join(" / ") };
+        Self { label: label.replace(char::REPLACEMENT_CHARACTER, "?"), path: path.to_owned() }
+    }
+}
+
+/// The kit folders in `root` and one level below it, by name. A kit folder
+/// holds at least one of `01.wav` to `08.wav`, which is what [`Kit::load`]
+/// asks for. What cannot be read is no kit folder, and neither is a folder
+/// whose path is no text: it could not be kept in the settings.
+pub fn kit_folders(root: &Path) -> Vec<KitFolder> {
+    fn folders(of: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(of) else { return Vec::new() };
+        entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+    }
+    let mut found = Vec::new();
+    for outer in folders(root) {
+        let inner = folders(&outer);
+        for path in std::iter::once(outer).chain(inner) {
+            let lanes = (1..=8).any(|lane| path.join(format!("{lane:02}.wav")).is_file());
+            if lanes && path.to_str().is_some() {
+                found.push(KitFolder::named(Some(root), &path));
+            }
+        }
+    }
+    found.sort_by_key(|kit| (kit.label.to_lowercase(), kit.label.clone()));
+    found
 }
 
 fn read_wave(path: &Path) -> Result<Wave> {

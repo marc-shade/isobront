@@ -285,3 +285,36 @@ fn the_joystick_map_of_the_ataris_disk_is_read_and_replaced() {
     assert_eq!(fs::read(folder.join("JOYMAP.CFG")).unwrap(), locators.encode());
     fs::remove_dir_all(&folder).unwrap();
 }
+
+/// The folder of the kits comes from the environment of the program, so each
+/// case runs in a process of its own.
+#[test]
+fn the_kits_folder_is_in_the_home_unless_the_variable_names_another() {
+    const NAME: &str = "the_kits_folder_is_in_the_home_unless_the_variable_names_another";
+    if let Some(expected) = std::env::var_os("VS_TEST_KITS_CHILD") {
+        let expected = (!expected.is_empty()).then(|| std::path::PathBuf::from(expected));
+        assert_eq!(vs_link::kits_folder(), expected);
+        return;
+    }
+    for (own, home, expected) in [
+        (None, Some("/home/user"), "/home/user/Music/Tracker-Kits"),
+        (Some("/mnt/kits"), Some("/home/user"), "/mnt/kits"),
+        (Some("/mnt/kits"), None, "/mnt/kits"),
+        // A folder that does not begin at the root is none.
+        (Some("kits"), Some("/home/user"), "/home/user/Music/Tracker-Kits"),
+        (Some(""), Some("/home/user"), "/home/user/Music/Tracker-Kits"),
+        (None, Some("user"), ""),
+        (None, None, ""),
+    ] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", NAME]).env("VS_TEST_KITS_CHILD", expected);
+        child.env_remove("VS_STUDIO_KITS_DIR").env_remove("HOME");
+        if let Some(own) = own {
+            child.env("VS_STUDIO_KITS_DIR", own);
+        }
+        if let Some(home) = home {
+            child.env("HOME", home);
+        }
+        assert!(child.status().unwrap().success(), "{own:?} {home:?}");
+    }
+}

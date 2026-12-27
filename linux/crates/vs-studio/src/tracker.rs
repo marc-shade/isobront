@@ -1,16 +1,19 @@
 //! The same bars as Arrange, with eight channels laid out as tracker lanes.
 mod deck;
 mod grid;
+mod kits;
 mod outputs;
 mod pads;
 pub(crate) mod transfer;
 
 use self::deck::Deck;
 pub(crate) use self::deck::STALLED;
+use self::kits::{Choice, Kits};
 use crate::{adjust::presses, theme};
 use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
 use std::{
     fs,
+    path::{Path, PathBuf},
     sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -245,6 +248,7 @@ pub struct Tracker {
     edit: Editor,
     deck: Deck,
     kit: Option<Kit>,
+    kits: Kits,
     export: Option<JoinHandle<Result<String>>>,
     need_discard: Option<(u64, Opened)>,
     pending: Option<Opened>,
@@ -259,12 +263,59 @@ impl Tracker {
             if let Err(why) = self.deck.outputs.init(offline) {
                 self.deck.tell(Err(why));
             }
+            self.kept_kit();
         }
     }
 
     pub(super) fn keep_output(&mut self, keeper: OutputKeeper) {
         self.deck.once = !keeper.looping();
+        self.kits.kept = keeper.kit().filter(|folder| !folder.is_empty()).map(PathBuf::from);
         self.deck.outputs.keep_at(keeper);
+        self.kept_kit();
+    }
+
+    /// The kit that the user chose the last time plays again. A folder that
+    /// is gone leaves the built-in kit, and the settings as they are: it is
+    /// perhaps on a drive that is not there today. The window says so on
+    /// the page that is open, and below the list for as long as it is so.
+    fn kept_kit(&mut self) {
+        if self.kit.is_none() {
+            // It is loaded when the Tracker is set up.
+            return;
+        }
+        let Some(folder) = self.kits.kept.take() else { return };
+        match Kit::load(&folder) {
+            Ok(kit) => self.play_kit(kit, Some(&folder)),
+            Err(why) => {
+                let folder = folder.display();
+                let told = format!("The kit {folder} was not loaded, so the built-in sounds play. {why}");
+                self.kits.not_loaded(told);
+            }
+        }
+    }
+
+    /// That the kit of the last time does not play, once after the start.
+    pub(super) fn kit_news(&mut self) -> Option<&'static str> {
+        self.kits.news()
+    }
+
+    /// This kit plays from now on. `folder`: where it is from, and none for
+    /// the built-in kit.
+    fn play_kit(&mut self, kit: Kit, folder: Option<&Path>) {
+        self.kit = Some(kit);
+        self.kits.plays(folder);
+        self.deck.kit_changed();
+    }
+
+    /// The user chose this kit, so the next start has it too. A folder whose
+    /// path is no text cannot be kept.
+    fn choose_kit(&mut self, kit: Kit, folder: Option<&Path>) -> bool {
+        self.play_kit(kit, folder);
+        let text = folder.map_or(Some(""), Path::to_str);
+        if let Some(text) = text {
+            self.deck.outputs.keep_kit(text);
+        }
+        text.is_some()
     }
 
     /// What the pads of the Maschine Mikro and its PLAY reach. It stays the
@@ -444,15 +495,24 @@ impl Tracker {
             return;
         }
         let lane = self.edit.lane;
-        let kit = self.kit.as_mut().unwrap();
         self.deck.kit_changed();
         let result = if path.is_dir() {
-            Kit::load(path).map(|next| {
-                *kit = next;
-                format!("Loaded {}", path.display())
+            Kit::load(path).map(|kit| {
+                if self.choose_kit(kit, Some(path)) {
+                    return format!("Loaded {}", path.display());
+                }
+                let kit = self.kits.title();
+                format!(
+                    "Loaded kit {kit}. The name of its folder is no text, so the next start does not have it."
+                )
             })
         } else {
-            kit.replace(lane, path).map(|()| format!("Loaded {} on {}", kit.names[lane], LANES[lane]))
+            let kit = self.kit.as_mut().unwrap();
+            kit.replace(lane, path).map(|()| {
+                self.kits.sound_changed();
+                let (name, lane) = (&kit.names[lane], LANES[lane]);
+                format!("Loaded {name} on {lane}. A single sound is not kept for the next start.")
+            })
         };
         self.deck.tell(result);
     }
@@ -554,15 +614,28 @@ impl Tracker {
 
     fn samples(&mut self, ui: &mut Ui, state: &State) {
         let lane = self.edit.lane;
-        let kit = self.kit.as_mut().unwrap();
+        let mut choice = self.kits.list(ui);
         ui.horizontal(|ui| {
             ui.colored_label(theme::DIM, "Drop MID, WAV or kit");
             if ui.small_button("Factory").on_hover_text("Restore all eight factory sounds").clicked() {
-                *kit = Kit::default();
-                self.deck.kit_changed();
-                self.deck.tell(Ok("Factory kit restored.".into()));
+                choice = Some(Choice::Factory);
             }
         });
+        match choice {
+            Some(Choice::Factory) => {
+                self.choose_kit(Kit::default(), None);
+                self.deck.tell(Ok("Factory kit restored.".into()));
+            }
+            Some(Choice::Folder(folder)) => {
+                let loaded = Kit::load(&folder.path).map(|kit| {
+                    self.choose_kit(kit, Some(&folder.path));
+                    format!("Loaded kit {}", folder.label)
+                });
+                self.deck.tell(loaded);
+            }
+            None => {}
+        }
+        let kit = self.kit.as_mut().unwrap();
         let audition = ui
             .horizontal(|ui| {
                 let play = ui.small_button("Audition").clicked();

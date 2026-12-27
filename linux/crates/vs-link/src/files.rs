@@ -100,6 +100,14 @@ pub(crate) fn place(own: &str, desktop: &str, home: &str) -> Option<PathBuf> {
         .or_else(|| var("HOME").map(|p| p.join(home).join("vs-studio")))
 }
 
+/// The folder whose kit folders the Tracker lists: `VS_STUDIO_KITS_DIR`, or
+/// `Music/Tracker-Kits` in HOME. As in [`place`], a folder that does not begin
+/// at the root is none.
+pub fn kits_folder() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    var("VS_STUDIO_KITS_DIR").or_else(|| var("HOME").map(|home| home.join("Music").join("Tracker-Kits")))
+}
+
 /// Where recordings of this computer's inputs go.
 pub fn recordings_folder() -> Result<PathBuf, String> {
     let data = place("VS_STUDIO_DATA_DIR", "XDG_DATA_HOME", ".local/share");

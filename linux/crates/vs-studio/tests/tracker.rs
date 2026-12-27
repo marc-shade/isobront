@@ -6,9 +6,14 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command as Process, Stdio},
     sync::{
@@ -518,6 +523,7 @@ fn alone(name: &str, config: fn(&Path) -> String, run: fn(&Path)) {
         .env("VS_TEST_PADS_CHILD", &dir)
         .env("VS_STUDIO_DATA_DIR", dir.join("private"))
         .env("VS_STUDIO_CONFIG_DIR", dir.join("private"))
+        .env("VS_STUDIO_KITS_DIR", dir.join("kits"))
         .env("XDG_RUNTIME_DIR", &dir)
         // A program that a test puts there is found first.
         .env("PATH", format!("{}:{}", dir.join("bin").display(), env::var("PATH").unwrap()))
@@ -1404,6 +1410,372 @@ fn a_changed_kit_reaches_the_pads_at_rest() {
         room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(wave.clone())));
         room.draw(200);
         assert!(!room.shows("Loaded click.wav on"));
+    });
+}
+
+/// The list of the kit folders, and its line for the built-in kit.
+const KIT: &str = "Kit";
+const FACTORY_KIT: &str = "Factory kit";
+/// What every page says once at the start.
+const NOT_LOADED: &str = "The Tracker's kit was not loaded, so the built-in sounds play. Page 8 says why.";
+
+/// A kit folder whose Kick is a saw of this period, so each one sounds its own.
+fn kit_at(folder: &Path, period: i32) -> Kit {
+    fs::create_dir_all(folder).unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut file = hound::WavWriter::create(folder.join("01.wav"), spec).unwrap();
+    (0..20000).for_each(|i: i32| file.write_sample((i % period * (20000 / period) - 10000) as i16).unwrap());
+    file.finalize().unwrap();
+    Kit::load(folder).unwrap()
+}
+
+/// A strike on pad 1 sounds as with this kit. The output is open for the pads.
+fn strikes_as(room: &mut Room, analog: &Path, kit: &Kit, when: &str) {
+    room.draw(60);
+    assert_eq!(room.local(), OPEN, "{when}");
+    let expected = strike_with(kit);
+    let from = size(analog);
+    assert!(room.strike());
+    room.until("the strike", |_| sound(&samples(analog, from)).len() > expected.len());
+    assert!(sound(&samples(analog, from)).starts_with(&expected), "{when}");
+    // It ends before the next one.
+    room.until("the end of the strike", |_| !loud(analog, size(analog) - 8000));
+}
+
+/// What the settings file has now.
+fn settings(dir: &Path) -> serde_json::Value {
+    let text = fs::read(dir.join("settings.json"));
+    text.map_or(serde_json::Value::Null, |text| serde_json::from_slice(&text).unwrap())
+}
+
+#[test]
+fn a_kit_of_the_list_plays_and_is_there_at_the_next_start() {
+    alone("a_kit_of_the_list_plays_and_is_there_at_the_next_start", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let kits = dir.join("kits");
+        let (bright, soft) = (kits.join("Bright"), kits.join("Bank/Soft"));
+        let (bright_kit, soft_kit) = (kit_at(&bright, 100), kit_at(&soft, 160));
+        // Sounds with other names are no kit.
+        fs::create_dir_all(kits.join("Bank/Extras")).unwrap();
+        fs::write(kits.join("Bank/Extras/clap.wav"), "x").unwrap();
+        let kept = || settings(dir)["tracker_kit"].clone();
+        for offline in [false, true] {
+            _ = fs::remove_file(dir.join("settings.json"));
+            // Nobody chose: the built-in kit plays.
+            let mut room = Room::started(dir, offline, false);
+            press(&mut room.w, Key::Num8);
+            room.click("RCA line");
+            room.pads();
+            assert_eq!(room.value(KIT), FACTORY_KIT, "offline {offline}");
+            strikes_as(&mut room, &analog, &Kit::default(), "nobody chose");
+            // The list names the kit folders of both levels.
+            room.click(KIT);
+            assert!(room.shows("Bright") && room.shows("Bank / Soft") && !room.shows("Extras"));
+            // The line of the kit that plays is marked.
+            assert!(room.lit(FACTORY_KIT) && !room.lit("Bright") && !room.lit("Bank / Soft"));
+            room.click("Bank / Soft");
+            room.until("the kit", |room| room.shows("Loaded kit Bank / Soft"));
+            assert_eq!(room.value(KIT), "Bank / Soft");
+            room.until("the settings", |_| kept() == soft.to_str().unwrap());
+            room.click(KIT);
+            assert!(!room.lit(FACTORY_KIT) && !room.lit("Bright") && room.lit("Bank / Soft"));
+            room.click("Bank / Soft");
+            strikes_as(&mut room, &analog, &soft_kit, "chosen in the list");
+            drop(room);
+
+            // The next start has it, also for a window that never showed
+            // page 8.
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &soft_kit, "kept");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Bank / Soft");
+            assert!(!room.shows("was not loaded"));
+            // "Factory" is a choice too.
+            room.click("Factory");
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            room.until("the settings", |_| kept() == "");
+            strikes_as(&mut room, &analog, &Kit::default(), "Factory");
+            // And so is the line of the list for the built-in kit.
+            room.click(KIT);
+            room.click("Bright");
+            room.until("the settings", |_| kept() == bright.to_str().unwrap());
+            strikes_as(&mut room, &analog, &bright_kit, "the other kit");
+            room.click(KIT);
+            room.click(FACTORY_KIT);
+            assert!(room.shows("Factory kit restored."));
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            room.until("the settings", |_| kept() == "");
+            strikes_as(&mut room, &analog, &Kit::default(), "the built-in kit of the list");
+            // It is no choice of an output, and the output stays as it was.
+            assert_eq!(settings(dir)["output"]["route"], "line");
+            drop(room);
+
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &Kit::default(), "kept as the built-in kit");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+        }
+    });
+}
+
+#[test]
+fn a_dropped_kit_folder_is_kept_and_a_single_sound_is_not() {
+    alone("a_dropped_kit_folder_is_kept_and_a_single_sound_is_not", file_and_null, |dir| {
+        let away = dir.join("elsewhere/Loud Room");
+        let soft = dir.join("kits/Bank/Soft");
+        kit_at(&away, 70);
+        kit_at(&soft, 160);
+        let kept = || settings(dir)["tracker_kit"].clone();
+        let drop_on = |room: &mut Room, path: &Path| {
+            room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(path.to_owned())));
+        };
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        // One sound on a lane of the built-in kit: the list says that the kit
+        // is not as it was loaded, and nothing is kept.
+        let one = "Loaded 01.wav on Kick. A single sound is not kept for the next start.";
+        drop_on(&mut room, &soft.join("01.wav"));
+        room.until("the dropped file", |room| room.shows(one));
+        room.draw(300);
+        assert_eq!((room.value(KIT).as_str(), kept()), ("Factory kit (changed)", serde_json::Value::Null));
+        room.click("Factory");
+        assert_eq!(room.value(KIT), FACTORY_KIT);
+        // A folder from another place has the name of the folder.
+        drop_on(&mut room, &away);
+        room.until("the dropped folder", |room| room.shows(&format!("Loaded {}", away.display())));
+        assert_eq!(room.value(KIT), "Loud Room");
+        room.until("the settings", |_| kept() == away.to_str().unwrap());
+        // One sound on a lane changes the kit that plays, and not what is kept.
+        drop_on(&mut room, &soft.join("01.wav"));
+        room.until("the dropped file", |room| room.shows(one));
+        room.draw(300);
+        assert_eq!(
+            (room.value(KIT).as_str(), kept()),
+            ("Loud Room (changed)", away.to_str().unwrap().into())
+        );
+        // A folder that is no kit changes nothing.
+        drop_on(&mut room, &dir.join("elsewhere"));
+        room.until("the answer", |room| room.shows("No samples found."));
+        room.draw(300);
+        assert_eq!(
+            (room.value(KIT).as_str(), kept()),
+            ("Loud Room (changed)", away.to_str().unwrap().into())
+        );
+        // A folder of the list has its name there.
+        drop_on(&mut room, &soft);
+        room.until("the settings", |_| kept() == soft.to_str().unwrap());
+        assert_eq!(room.value(KIT), "Bank / Soft");
+        // A folder whose name is no text plays, and the window says that the
+        // next start does not have it.
+        let odd = dir.join(OsStr::from_bytes(b"elsewhere/No\xfftext"));
+        kit_at(&odd, 90);
+        drop_on(&mut room, &odd);
+        let told =
+            "Loaded kit No?text. The name of its folder is no text, so the next start does not have it.";
+        room.until("the dropped folder", |room| room.shows(told));
+        room.draw(300);
+        assert_eq!((room.value(KIT).as_str(), kept()), ("No?text", soft.to_str().unwrap().into()));
+        drop(room);
+
+        let room = Room::started(dir, true, false);
+        assert_eq!(room.value(KIT), "Bank / Soft");
+        assert!(!room.shows("was not loaded"));
+    });
+}
+
+#[test]
+fn a_kept_kit_that_cannot_be_loaded_leaves_the_built_in_sounds_and_says_so() {
+    alone("a_kept_kit_that_cannot_be_loaded_leaves_the_built_in_sounds_and_says_so", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let (gone, bad, empty) = (dir.join("kits/Gone"), dir.join("kits/Bad"), dir.join("kits/Empty"));
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("01.wav"), "no sound").unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        let cases = [
+            (&gone, format!("Kit directory missing: {}", gone.display())),
+            (&bad, format!("{}: ", bad.join("01.wav").display())),
+            (&empty, "No samples found.".to_owned()),
+        ];
+        for (n, (folder, why)) in cases.iter().enumerate() {
+            let offline = n == 1;
+            let line =
+                format!("The kit {} was not loaded, so the built-in sounds play. {why}", folder.display());
+            let kept = serde_json::json!({ "output": { "route": "line" }, "tracker_kit": folder });
+            fs::write(dir.join("settings.json"), kept.to_string()).unwrap();
+            let mut room = Room::started(dir, offline, true);
+            // The window says it on the page that is open, which is the one
+            // of the mixer with the recorder. The reason is on page 8 only.
+            room.until("the notice", |room| room.shows(NOT_LOADED));
+            assert_eq!(room.shows(&line), offline);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &Kit::default(), &line);
+            room.until("the end of the notice", |room| !room.shows(NOT_LOADED));
+            // On page 8 it stays below the list.
+            press(&mut room.w, Key::Num8);
+            assert!(room.shows(&line), "{line}");
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            // The folder is perhaps on a drive that is not there today.
+            room.draw(300);
+            assert_eq!(settings(dir), kept, "left as it is");
+            // It goes when a kit is chosen.
+            room.click("Factory");
+            assert!(!room.shows("was not loaded"));
+        }
+        // The built-in kit as a choice says nothing.
+        for kit in [r#""""#, "null", "7"] {
+            fs::write(dir.join("settings.json"), format!(r#"{{"tracker_kit": {kit}}}"#)).unwrap();
+            let mut room = Room::started(dir, false, false);
+            press(&mut room.w, Key::Num8);
+            assert!(!room.shows("was not loaded") && room.value(KIT) == FACTORY_KIT, "{kit}");
+        }
+    });
+}
+
+#[test]
+fn the_kit_list_is_read_when_it_opens_and_waits_while_the_song_plays() {
+    alone("the_kit_list_is_read_when_it_opens_and_waits_while_the_song_plays", file_and_null, |dir| {
+        let kits = dir.join("kits");
+        let nothing = format!("Put kit folders in {}", kits.display());
+        // A window without a place for its settings.
+        let mut room = Room::connected(dir);
+        room.click(KIT);
+        assert!(room.shows(&nothing) && !room.shows("Bright"));
+        room.click(FACTORY_KIT);
+        assert!(!room.shows(&nothing), "the list is closed");
+        // The folder came since.
+        kit_at(&kits.join("Bright"), 100);
+        room.click(KIT);
+        assert!(room.shows("Bright") && !room.shows(&nothing));
+        room.click("Bright");
+        assert!(room.shows("Loaded kit Bright") && room.value(KIT) == "Bright");
+        assert!(!dir.join("settings.json").exists());
+        // The list stays as it was read while it is open. A kit that went
+        // since leaves the one that plays.
+        kit_at(&kits.join("Later"), 50);
+        room.click(KIT);
+        fs::remove_dir_all(kits.join("Later")).unwrap();
+        room.draw(100);
+        room.click("Later");
+        assert!(room.shows(&format!("Kit directory missing: {}", kits.join("Later").display())));
+        assert_eq!(room.value(KIT), "Bright");
+        // And one that cannot be read.
+        kit_at(&kits.join("Later"), 50);
+        fs::write(kits.join("Later/01.wav"), "no sound").unwrap();
+        room.click(KIT);
+        room.click("Later");
+        assert!(room.shows(&format!("{}: ", kits.join("Later/01.wav").display())));
+        assert_eq!(room.value(KIT), "Bright");
+
+        // What a song that plays cannot take over waits until it rests. A
+        // list that is open then closes, and does not open again by itself.
+        two_bars(&mut room);
+        room.pads();
+        assert!(room.enabled(KIT));
+        room.click(KIT);
+        assert!(room.w.query_by_label("Later").is_some());
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.draw(30);
+        assert!(!room.enabled(KIT) && !room.enabled("Factory"));
+        assert!(room.w.query_by_label("Later").is_none(), "the list is open while the song plays");
+        room.play();
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(30);
+        assert!(room.enabled(KIT) && room.enabled("Factory"));
+        assert!(room.w.query_by_label("Later").is_none(), "the list opened by itself");
+        assert_eq!(room.value(KIT), "Bright");
+    });
+}
+
+/// While the song of ARRANGE plays on the recorder's side, the sounds wait
+/// and the output does not. So only the list of the kits is closed.
+#[test]
+fn the_lists_of_the_output_stay_open_while_the_kit_waits() {
+    alone("the_lists_of_the_output_stay_open_while_the_kit_waits", file_and_null, |dir| {
+        kit_at(&dir.join("kits/Bright"), 100);
+        let mut room = Room::connected(dir);
+        room.click("RCA line");
+        room.click(KIT);
+        assert!(room.w.query_by_label("Bright").is_some());
+        room.bench.seen(|s| {
+            online(s);
+            s.session.playback = Playback::Playing;
+        });
+        room.draw(100);
+        assert!(!room.enabled(KIT) && room.enabled("Sample rate"));
+        assert!(room.w.query_by_label("Bright").is_none(), "the list of the kits is open");
+        room.click("Sample rate");
+        room.draw(200);
+        assert!(room.w.query_by_label("48000 Hz").is_some(), "the list of the rates was closed");
+        room.click("48000 Hz");
+        assert_eq!(room.value("Sample rate"), "48000 Hz");
+    });
+}
+
+#[test]
+fn a_kit_is_chosen_also_when_the_settings_cannot_keep_it() {
+    alone("a_kit_is_chosen_also_when_the_settings_cannot_keep_it", file_and_null, |dir| {
+        let file = dir.join("settings.json");
+        kit_at(&dir.join("kits/Bright"), 100);
+        fs::write(&file, "{ not json").unwrap();
+        let why = format!("The choice is not kept: The settings in {} cannot be read: ", file.display());
+        let mut room = Room::started(dir, false, false);
+        press(&mut room.w, Key::Num8);
+        room.click(KIT);
+        room.click("Bright");
+        room.draw(300);
+        assert!(room.shows("Loaded kit Bright") && room.value(KIT) == "Bright");
+        assert!(room.shows(&why));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json", "left for the user to mend");
+    });
+}
+
+/// The window looks for the screens at its start, and takes its own
+/// messages away when it has found the one that was missing. What it says
+/// about the kit stays. And a kit that loads leaves the search as it is.
+#[test]
+fn a_kept_kit_and_a_kept_screen_are_both_there_after_the_start() {
+    alone("a_kept_kit_and_a_kept_screen_are_both_there_after_the_start", all_outputs, |dir| {
+        screens(dir, &["a"], 0.3);
+        let file = dir.join("out.hdmi-a.raw");
+        let (gone, bright) = (dir.join("kits/Gone"), dir.join("kits/Bright"));
+        kit_at(&bright, 100);
+        let line = format!(
+            "The kit {0} was not loaded, so the built-in sounds play. Kit directory missing: {0}",
+            gone.display()
+        );
+        for (offline, there) in [(false, false), (true, false), (false, true), (true, true)] {
+            let what = format!("offline {offline}, there {there}");
+            let folder = if there { &bright } else { &gone };
+            let output = serde_json::json!({ "route": "hdmi", "display": screen("a"), "hdmi_rate": 44100 });
+            let kept = serde_json::json!({ "output": output, "tracker_kit": folder });
+            fs::write(dir.join("settings.json"), kept.to_string()).unwrap();
+            let mut room = Room::started(dir, offline, true);
+            room.until(&what, |room| room.local().open && file.exists());
+            let from = size(&file);
+            assert!(room.strike());
+            room.until("the strike", |_| loud(&file, from));
+            press(&mut room.w, Key::Num8);
+            room.until("end of the scan", |room| !room.shows("Scanning"));
+            room.draw(300);
+            assert_eq!(
+                (room.value("HDMI output"), room.value("Sample rate")),
+                ("Screen a".into(), "44100 Hz".into())
+            );
+            assert_eq!(room.shows(&line), !there, "{what}");
+            assert_eq!(room.value(KIT), if there { "Bright" } else { FACTORY_KIT }, "{what}");
+            // The window looked for its outputs, with the kit and without it.
+            room.click("RCA line");
+            room.click("ALSA output");
+            assert!(room.w.query_by_label("other").is_some(), "{what}");
+        }
     });
 }
 

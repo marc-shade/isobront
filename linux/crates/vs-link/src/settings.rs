@@ -109,6 +109,10 @@ pub(crate) struct Settings {
     /// nobody chose.
     #[serde(deserialize_with = "or_none")]
     pub tracker_loop: Option<bool>,
+    /// The folder of the Tracker's kit. Without any text it is the built-in
+    /// kit, and that one plays too as long as nobody chose.
+    #[serde(deserialize_with = "or_none")]
+    pub tracker_kit: Option<String>,
 }
 
 /// What is no channel is none, so that all else in the file still counts.
@@ -147,6 +151,7 @@ impl Settings {
             mikro: MikroChoice { on, mode },
             output,
             tracker_loop,
+            tracker_kit,
         } = self;
         one(keyboard, &before.keyboard, &now.keyboard);
         one(keyboard_channel, &before.keyboard_channel, &now.keyboard_channel);
@@ -157,6 +162,7 @@ impl Settings {
         one(on, &before.mikro.on, &now.mikro.on);
         one(mode, &before.mikro.mode, &now.mikro.mode);
         one(tracker_loop, &before.tracker_loop, &now.tracker_loop);
+        one(tracker_kit, &before.tracker_kit, &now.tracker_kit);
         // A file without any output is from an older program, or nobody chose
         // one yet. Then all that this window has goes in.
         let none = OutputChoice::default();
@@ -191,8 +197,8 @@ impl Settings {
 pub const NOT_KEPT: &str = "The choice is not kept";
 
 /// Where a window keeps what is chosen in it and not in its link: the sound
-/// output, whether the Tracker's song goes round, and without a link also
-/// whether it uses the Mikro.
+/// output, whether the Tracker's song goes round, the Tracker's kit, and
+/// without a link also whether it uses the Mikro.
 #[derive(Clone, Debug)]
 pub struct Kept {
     /// As from [`settings_file`].
@@ -378,7 +384,7 @@ impl Drop for Keeper {
 }
 
 /// Keeps the sound output that the user chose with the other settings, and
-/// whether the Tracker's song goes round.
+/// whether the Tracker's song goes round, and the Tracker's kit.
 pub struct OutputKeeper {
     keeper: Option<Keeper>,
     /// What was read, with what was chosen here since.
@@ -456,6 +462,21 @@ impl OutputKeeper {
         self.chosen.tracker_loop = Some(on);
         if let Some(keeper) = &self.keeper {
             keeper.keep_from(&self.chosen, |had| had.tracker_loop = None);
+        }
+    }
+
+    /// The folder of the kit that the user chose for the Tracker: none when
+    /// nobody chose, and no text for the built-in kit.
+    pub fn kit(&self) -> Option<&str> {
+        self.chosen.tracker_kit.as_deref()
+    }
+
+    /// The user chose this kit just now. It is written also when it was the
+    /// same here before, as with [`keep`](Self::keep).
+    pub fn keep_kit(&mut self, folder: &str) {
+        self.chosen.tracker_kit = Some(folder.to_owned());
+        if let Some(keeper) = &self.keeper {
+            keeper.keep_from(&self.chosen, |had| had.tracker_kit = None);
         }
     }
 
@@ -703,6 +724,71 @@ mod tests {
             fs::write(folder.file(), format!(r#"{{"surface": "Mixer", "tracker_loop": {text}}}"#)).unwrap();
             let (keeper, _hears) = start();
             assert_eq!((keeper.looping(), keeper.trouble()), (on, None), "{text}");
+            assert_eq!(folder.has().surface.as_deref(), Some("Mixer"));
+            begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+        }
+    }
+
+    /// Nobody chose: no kit is named. A choice is written also when this
+    /// window had the same before, and it changes nothing else there. The
+    /// built-in kit is a choice too.
+    #[test]
+    fn the_kit_of_the_tracker_is_kept_beside_the_other_settings() {
+        let _alone = crate::alone();
+        let folder = Folder::new("kit");
+        let start = || {
+            let (told, hears) = mpsc::channel();
+            let kept = Kept { settings: folder.file(), runtime_dir: Some(folder.0.join("runtime")) };
+            (OutputKeeper::start(kept, move || _ = told.send(())), hears)
+        };
+        let (bright, soft) = ("/kits/Bright One", "/kits/Soft");
+        let (mut keeper, hears) = start();
+        assert!(keeper.kit().is_none() && !folder.file().exists());
+        keeper.keep_kit(bright);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!((keeper.kit(), folder.has().tracker_kit.as_deref()), (Some(bright), Some(bright)));
+
+        // Another window chose another kit since, and an output too.
+        let line = OutputChoice { route: Some(OutputRoute::Line), ..OutputChoice::default() };
+        let mut theirs = Settings { output: line, tracker_kit: Some(soft.into()), ..Settings::default() };
+        theirs.surface = Some("Mixer".into());
+        theirs.tracker_loop = Some(false);
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep_kit(bright);
+        hears.recv_timeout(LIMIT).unwrap();
+        theirs.tracker_kit = Some(bright.into());
+        assert_eq!(folder.has(), theirs);
+        // The built-in kit is written as a folder without a name.
+        keeper.keep_kit("");
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!((keeper.kit(), folder.has().tracker_kit.as_deref()), (Some(""), Some("")));
+        // What else is chosen here leaves the kit as it is there.
+        theirs.tracker_kit = Some(soft.into());
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep_looping(true);
+        hears.recv_timeout(LIMIT).unwrap();
+        keeper.keep(OutputChoice { rate: Some(48000), ..OutputChoice::default() }, OutputPart::Rate);
+        hears.recv_timeout(LIMIT).unwrap();
+        assert_eq!(folder.has().tracker_kit.as_deref(), Some(soft));
+        // And a kit leaves what else another window chose, also what was
+        // chosen here before.
+        theirs.tracker_loop = Some(false);
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep_kit(bright);
+        hears.recv_timeout(LIMIT).unwrap();
+        theirs.tracker_kit = Some(bright.into());
+        assert_eq!(folder.has(), theirs);
+        begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+
+        // The next start reads it. What is no text counts as no choice, and
+        // so does a file of an older program. All else stays.
+        let names = [(r#", "tracker_kit": "/kits/Soft""#, Some(soft)), (r#", "tracker_kit": """#, Some(""))];
+        let none =
+            [r#", "tracker_kit": null"#, r#", "tracker_kit": 7"#, r#", "tracker_kit": ["/kits/Soft"]"#, ""];
+        for (text, kit) in names.into_iter().chain(none.map(|text| (text, None))) {
+            fs::write(folder.file(), format!(r#"{{"surface": "Mixer"{text}}}"#)).unwrap();
+            let (keeper, _hears) = start();
+            assert_eq!((keeper.kit(), keeper.trouble()), (kit, None), "{text}");
             assert_eq!(folder.has().surface.as_deref(), Some("Mixer"));
             begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
         }
