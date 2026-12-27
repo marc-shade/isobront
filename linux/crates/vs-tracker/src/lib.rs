@@ -3,8 +3,11 @@ pub mod capture;
 mod clock;
 mod hdmi;
 mod kit;
+mod measure;
 mod output;
 mod render;
+pub mod report;
+pub mod sounds;
 pub mod text;
 
 pub use vs_engine::pattern::{Cell, LANES, Pattern, ROOTS, Step, edit};

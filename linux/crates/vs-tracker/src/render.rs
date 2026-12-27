@@ -63,15 +63,7 @@ impl Bus {
                 let [left, right] = Self::Mix.stereo(parts);
                 [(left + right) * 0.5, 0.0]
             }
-            Self::Mix => {
-                let mut lr = [0.0; 2];
-                for (lane, &x) in parts.iter().enumerate() {
-                    let pan = [0.0, 0.04, -0.26, 0.18, 0.0, 0.04, -0.29, 0.35][lane];
-                    lr[0] += x * (1.0 - pan);
-                    lr[1] += x * (1.0 + pan);
-                }
-                lr.map(|v| tanhf(v * 0.74) * 0.89)
-            }
+            Self::Mix => Self::pushed(parts).map(|v| tanhf(v) * 0.89),
             Self::Pair(n) if n < 4 => {
                 let i = usize::from(n) * 2;
                 [parts[i], parts[i + 1]]
@@ -79,6 +71,17 @@ impl Bus {
             Self::Solo(n) if n < 8 => [parts[usize::from(n)]; 2],
             _ => panic!("invalid output bus"),
         }
+    }
+
+    /// The two sides of the mix as they go into the peak limiter.
+    pub(crate) fn pushed(parts: [f32; 8]) -> [f32; 2] {
+        let mut lr = [0.0; 2];
+        for (lane, &x) in parts.iter().enumerate() {
+            let pan = [0.0, 0.04, -0.26, 0.18, 0.0, 0.04, -0.29, 0.35][lane];
+            lr[0] += x * (1.0 - pan);
+            lr[1] += x * (1.0 + pan);
+        }
+        lr.map(|v| v * 0.74)
     }
 }
 
@@ -192,6 +195,18 @@ impl Voice {
         self.frame += 1;
         Some(y * self.gain * into * envelope * envelope * edge)
     }
+}
+
+/// The samples that a strike of this key plays when nothing ends it, in their
+/// order, and how many of them it plays in a second.
+pub(crate) fn struck(kit: &Kit, lane: usize, key: u8) -> (Vec<f64>, f64) {
+    let (wave, rate) = (&kit.slots[lane], RATES[0]);
+    let voice = Voice::new(wave, rate, lane, key, 127);
+    let mut samples: Vec<f64> = wave.pcm[voice.start..voice.end].iter().map(|&x| x.into()).collect();
+    if voice.reverse {
+        samples.reverse();
+    }
+    (samples, voice.step * f64::from(rate))
 }
 
 /// One sampler voice per lane, with a short de-click overlap at each retrigger.
@@ -609,14 +624,20 @@ fn wav(path: &Path, rate: u32, channels: u16) -> Result<Writer> {
     hound::WavWriter::create(path, spec).map_err(|e| e.to_string())
 }
 
-/// One pass through the instrument bank feeds every file. No per-file gain.
-pub fn export(song: &Song, kit: Kit, rate: u32, folder: &Path) -> Result<u64> {
+/// A song that would lose notes in a print is refused.
+pub(crate) fn printable(song: &Song) -> Result<()> {
     if let Some(message) = song.too_big_for_atari() {
         return Err(message);
     }
     if song.events().iter().any(|e| e.channel() >= 8 && e.key().is_some_and(|(_, v)| v > 0)) {
         return Err("Move notes from channels 9–16 into lanes 1–8 before printing.".into());
     }
+    Ok(())
+}
+
+/// One pass through the instrument bank feeds every file. No per-file gain.
+pub fn export(song: &Song, kit: Kit, rate: u32, folder: &Path) -> Result<u64> {
+    printable(song)?;
     let names = kit.names.clone();
     let mut render = Render::new(song, kit.clone(), rate, None, false)?;
     fs::create_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;

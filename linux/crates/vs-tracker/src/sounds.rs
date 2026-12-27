@@ -1,0 +1,287 @@
+//! What the sounds of a kit are like, in numbers, for somebody who cannot
+//! hear them. All is measured on what the sampler plays of a sound alone.
+use crate::{
+    Kit, LANES, ROOTS, Render, Result, Step,
+    measure::{Bands, Lines, RATE, db, hundredths, percent, spectrum},
+    render::struck,
+    tick_frame,
+};
+use serde::Serialize;
+use std::{array, f64::consts::TAU, ops::Range};
+use vs_engine::key_name;
+
+/// The lane whose sound is played in 16 slices.
+const BREAK: usize = 3;
+/// The frames of a block of 10 ms.
+const BLOCK: usize = RATE as usize / 100;
+/// The frames in which notes are looked for: 1.49 seconds.
+const WINDOW: usize = 65536;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sound {
+    pub lane: &'static str,
+    /// The name of its file, or of the built-in sound.
+    pub sound: String,
+    /// The length of the sample. A gate ends it earlier, and another key
+    /// makes it shorter or longer.
+    pub seconds: f64,
+    /// Until it stays more than 20 dB below its loudest 10 ms. At most 7.92.
+    pub rings_seconds: f64,
+    /// "hit", "held" or "break".
+    pub kind: &'static str,
+    pub peak_db: Option<f64>,
+    /// The level of its loudest 50 ms.
+    pub loud_db: Option<f64>,
+    /// The share of the energy below 60 Hz, 60 to 250, 250 to 1000, 1000 to
+    /// 4000, and above.
+    pub bands_percent: Option<[u32; 5]>,
+    /// None for the lane Break, which has a drum in each slice.
+    pub notes: Option<Notes>,
+    /// Only for the lane Break.
+    #[serde(rename = "break")]
+    pub tempo: Option<Tempo>,
+}
+
+/// The tones that are strong in a sound. A strong overtone is one of them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Notes {
+    pub sure: bool,
+    /// Why not. None when it is sure.
+    pub why: Option<&'static str>,
+    /// From the lowest key. Empty: no clear note.
+    pub keys: Vec<Tone>,
+}
+
+/// A key with all that sounds in its octaves.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tone {
+    pub key: String,
+    /// The share of the energy of the whole sound.
+    pub share_percent: u32,
+    /// The mean distance from the key.
+    pub cents: i32,
+}
+
+/// The tempo at which the 16 slices of a break fill one bar, and whether its hits
+/// are where the slices begin.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tempo {
+    pub bpm: f64,
+    /// Four hits or more are on slices, and they are at least three quarters of all.
+    pub sure: bool,
+    /// The strokes that are louder than what still rings.
+    pub hits: usize,
+    /// The hits within 10 ms of the start of a slice.
+    pub on_slices: usize,
+}
+
+/// What the sampler plays of the sound alone. The lane Break: its 16 slices in turn.
+pub(crate) fn played(kit: &Kit, lane: usize) -> Result<Vec<f64>> {
+    let wave = kit.slots.get(lane).ok_or("Select a lane first.")?;
+    // The longest gate at the slowest tempo: 7.92 seconds.
+    let (gate, bpm) = (95, 30);
+    let most = tick_frame(u32::from(gate), bpm, RATE) as usize;
+    let slices: u8 = if lane == BREAK { 16 } else { 1 };
+    let mut frames = Vec::new();
+    for slice in 0..slices {
+        let step = Step { key: ROOTS[lane] + slice, velocity: 127, gate, ..Step::brush(lane) };
+        let mut render = Render::audition(kit.clone(), RATE, lane as u8, step, bpm)?;
+        let begin = |slice: u8| usize::from(slice) * wave.pcm.len() / usize::from(slices);
+        let length = (begin(slice + 1) - begin(slice)) * RATE as usize;
+        let heard = length.div_ceil(wave.rate as usize).min(most);
+        frames.extend((0..heard).map_while(|_| render.next_parts()).map(|parts| f64::from(parts[lane])));
+    }
+    Ok(frames)
+}
+
+/// The energy of each block, this many in a second. One that the end of the
+/// sound cuts is filled with silence.
+fn blocks(frames: &[f64], a_second: usize) -> Vec<f64> {
+    let begin = |at: usize| (at * RATE as usize / a_second).min(frames.len());
+    let blocks = (0..).map(|at| begin(at)..begin(at + 1)).take_while(|block| !block.is_empty());
+    blocks.map(|block| frames[block].iter().map(|x| x * x).sum()).collect()
+}
+
+/// The frames from the first to the last block that has at least this part of
+/// the energy of the loudest one. Silence has none.
+fn loud(frames: &[f64], part: f64) -> Range<usize> {
+    let blocks = blocks(frames, RATE as usize / BLOCK);
+    let loudest = blocks.iter().copied().fold(0.0, f64::max);
+    let loud = |&block: &f64| block > 0.0 && block >= part * loudest;
+    let (first, last) = (blocks.iter().position(loud), blocks.iter().rposition(loud));
+    first.unwrap_or(0) * BLOCK..last.map_or(0, |last| ((last + 1) * BLOCK).min(frames.len()))
+}
+
+/// How many seconds a strike of this key is heard when nothing ends it: until
+/// it stays 40 dB below its loudest part. Many samples end with silence.
+pub(crate) fn heard(kit: &Kit, lane: usize, key: u8) -> f64 {
+    let (samples, a_second) = struck(kit, lane, key);
+    loud(&samples, 1.0e-4).end as f64 / a_second
+}
+
+pub fn sound(kit: &Kit, lane: usize) -> Result<Sound> {
+    let frames = played(kit, lane)?;
+    let wave = &kit.slots[lane];
+    // 20 dB are a hundredth of the energy.
+    let rings_seconds = hundredths(loud(&frames, 1.0e-2).end as f64 / f64::from(RATE));
+    let blocks = blocks(&frames, RATE as usize / BLOCK);
+    let loudest = (0..blocks.len()).map(|at| blocks[at..].iter().take(5).sum()).fold(0.0, f64::max);
+    let mut bands = Bands::new();
+    frames.iter().for_each(|&x| bands.push(x));
+    Ok(Sound {
+        lane: LANES[lane],
+        sound: kit.names[lane].clone(),
+        seconds: hundredths(wave.pcm.len() as f64 / f64::from(wave.rate)),
+        rings_seconds,
+        kind: match lane {
+            BREAK => "break",
+            _ if rings_seconds < 0.5 => "hit",
+            _ => "held",
+        },
+        peak_db: db(frames.iter().fold(0.0, |peak, x| peak.max(x.abs()))),
+        loud_db: db((loudest / (5 * BLOCK) as f64).sqrt()),
+        bands_percent: percent(bands.finish()),
+        notes: (lane != BREAK).then(|| notes(&frames)),
+        tempo: (lane == BREAK).then(|| tempo(&frames, wave.pcm.len() as f64 / f64::from(wave.rate))),
+    })
+}
+
+/// The hits of a break: the blocks of 5 ms in which they begin.
+fn hits(blocks: &[f64]) -> Vec<usize> {
+    let after = |at: usize| blocks[at..].iter().take(2).sum::<f64>();
+    let before = |at: usize| blocks[at.saturating_sub(4)..at].iter().sum::<f64>();
+    let loudest = (0..blocks.len()).map(after).fold(0.0, f64::max);
+    // From a hit on, 10 ms have at least four times the mean energy of the
+    // 20 ms before it. A shorter time would follow the waves of a low drum.
+    // They are at most 30 dB, a thousandth of the energy, below the loudest.
+    let rise = |at: usize| {
+        let rise = after(at) - 2.0 * before(at);
+        (rise >= 0.0 && after(at) > 0.0 && after(at) >= loudest / 1000.0).then_some(rise)
+    };
+    let rises: Vec<Option<f64>> = (0..blocks.len()).map(rise).collect();
+    // It counts when no stronger one is within 30 ms.
+    let counts = |&at: &usize| {
+        let mut near = at.saturating_sub(6)..rises.len().min(at + 7);
+        rises[at].is_some() && near.all(|other| (rises[other], other) <= (rises[at], at))
+    };
+    (0..rises.len()).filter(counts).collect()
+}
+
+/// The tempo of a break of so many seconds, and how its slices cut it.
+fn tempo(frames: &[f64], seconds: f64) -> Tempo {
+    let hits = hits(&blocks(frames, 200));
+    // From the middle of its block to the nearest start of a slice.
+    let on_slice = |&&at: &&usize| {
+        let middle = (at as f64 + 0.5) * f64::from(RATE) / 200.0;
+        let begin = |slice: u8| f64::from(slice) * frames.len() as f64 / 16.0;
+        (0..16).any(|slice| (middle - begin(slice)).abs() <= f64::from(RATE) / 100.0)
+    };
+    let on_slices = hits.iter().filter(on_slice).count();
+    Tempo {
+        bpm: (240.0 / seconds * 10.0).round() / 10.0,
+        sure: on_slices >= 4 && 4 * on_slices >= 3 * hits.len(),
+        hits: hits.len(),
+        on_slices,
+    }
+}
+
+/// A key with all that sounds in its octaves.
+#[derive(Clone, Copy)]
+struct Group {
+    /// The lowest key with at least an eighth of the energy.
+    key: usize,
+    energy: f64,
+    /// The mean distance from the key.
+    cents: f64,
+}
+
+/// The energy of each line from 25 to 5000 Hz goes to its nearest key. The keys
+/// an octave apart are one group: twelve of them, from C on.
+fn groups(lines: &[f64]) -> [Group; 12] {
+    // For each key its energy, and the energy times the distance in cents.
+    let mut keys = [[0.0; 2]; 128];
+    for (k, energy) in lines.iter().enumerate() {
+        let hz = k as f64 * f64::from(RATE) / WINDOW as f64;
+        if (25.0..=5000.0).contains(&hz) {
+            let exact = 69.0 + 12.0 * libm::log2(hz / 440.0);
+            let key = &mut keys[exact.round() as usize];
+            key[0] += energy;
+            key[1] += energy * 100.0 * (exact - exact.round());
+        }
+    }
+    array::from_fn(|class| {
+        let octaves = || keys[class..].iter().step_by(12);
+        let energy: f64 = octaves().map(|key| key[0]).sum();
+        let lowest = octaves().position(|key| key[0] >= energy / 8.0).unwrap_or(0);
+        Group { key: class + 12 * lowest, energy, cents: octaves().map(|key| key[1]).sum::<f64>() / energy }
+    })
+}
+
+fn strongest(groups: &[Group]) -> f64 {
+    groups.iter().map(|group| group.energy).fold(0.0, f64::max)
+}
+
+/// The notes of a sound.
+fn notes(frames: &[f64]) -> Notes {
+    let Strong { why, tones, energy } = strong(frames);
+    let tone = |group: Group| Tone {
+        key: key_name(group.key as u8),
+        share_percent: (100.0 * group.energy / energy).round() as u32,
+        cents: group.cents.round() as i32,
+    };
+    Notes { sure: why.is_none(), why, keys: tones.into_iter().map(tone).collect() }
+}
+
+/// The keys of the notes of a lane's sound. None when they are not sure.
+pub(crate) fn sure_keys(kit: &Kit, lane: usize) -> Result<Option<Vec<usize>>> {
+    let Strong { why, tones, .. } = strong(&played(kit, lane)?);
+    Ok(why.is_none().then(|| tones.iter().map(|group| group.key).collect()))
+}
+
+/// The tones that are strong in a sound, whatever their octave.
+struct Strong {
+    /// Why they are not sure.
+    why: Option<&'static str>,
+    tones: Vec<Group>,
+    /// Of the whole sound.
+    energy: f64,
+}
+
+fn strong(frames: &[f64]) -> Strong {
+    // A window that begins and ends at zero, while the sound is within 40 dB
+    // of its loudest block. It keeps the notes of a short sound apart.
+    let part = loud(frames, 1.0e-4);
+    let part = &frames[part.start..part.end.min(part.start + WINDOW)];
+    let shape = |i: usize| (1.0 - libm::cos(TAU * (i as f64 + 0.5) / part.len() as f64)) / 2.0;
+    let mut x: Vec<f64> = part.iter().enumerate().map(|(i, x)| x * shape(i)).collect();
+    x.resize(WINDOW, 0.0);
+    let lines = spectrum(&x);
+    let energy: f64 = lines.iter().sum();
+    let mut found = groups(&lines).to_vec();
+    let most = strongest(&found);
+    found.retain(|group| group.energy > 0.0 && group.energy >= most / 5.0);
+    found.sort_by_key(|group| group.key);
+    let share = |groups: &[Group], of: f64| groups.iter().map(|group| group.energy).sum::<f64>() / of;
+    let together = share(&found, energy);
+    // That window leaves out the loud start of a drum, and what comes later.
+    // So the whole sound has to have these notes, and no other one.
+    let mut whole = Lines::new(WINDOW);
+    frames.iter().for_each(|&x| whole.push(x));
+    let whole = whole.finish();
+    let (same, others): (Vec<Group>, Vec<Group>) =
+        groups(&whole).iter().partition(|group| found.iter().any(|note| note.key % 12 == group.key % 12));
+    let agrees = share(&same, whole.iter().sum()) >= 0.4 && strongest(&others) <= strongest(&same) / 2.0;
+    let why = if found.is_empty() || found.len() > 5 || together < 0.4 || !agrees {
+        found.clear();
+        Some("no clear note")
+    } else if together < 0.7 {
+        Some("much of it is noise")
+    } else if found.windows(2).any(|two| two[1].key - two[0].key == 1) {
+        Some("two neighbouring keys")
+    } else if found.iter().any(|group| group.energy == most && group.cents.abs() > 35.0) {
+        Some("between two keys")
+    } else {
+        None
+    };
+    Strong { why, tones: found, energy }
+}
