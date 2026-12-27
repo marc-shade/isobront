@@ -52,6 +52,38 @@ fn pluck(hz: f64, amplitude: f64, fade: f64, seconds: f64) -> Vec<f32> {
     made(RATE, seconds, |t| amplitude * (-fade * t).exp() * (TAU * hz * t).sin())
 }
 
+/// The frequency of a key, also between two keys.
+fn hz(key: f64) -> f64 {
+    440.0 * 2f64.powf((key - 69.0) / 12.0)
+}
+
+/// 1.5 seconds of sines, each with its frequency and its strength. The sum stays below 0.9.
+fn tones(sines: &[(f64, f64)]) -> Vec<f32> {
+    let most: f64 = sines.iter().map(|(_, strength)| strength).sum();
+    made(RATE, 1.5, |t| sines.iter().map(|(hz, strength)| 0.9 * strength / most * (TAU * hz * t).sin()).sum())
+}
+
+/// A saw on this key: each harmonic with its own number as the divisor.
+fn saw(key: f64) -> impl Iterator<Item = (f64, f64)> {
+    (1..=30).map(move |h| (f64::from(h) * hz(key), 1.0 / f64::from(h)))
+}
+
+/// Numbers between -1 and 1 that follow no pattern: even noise.
+fn noise(frames: usize) -> Vec<f64> {
+    let mut state = 1_u32;
+    let mut next = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(state) / f64::from(1_u32 << 31) - 1.0
+    };
+    (0..frames).map(|_| next()).collect()
+}
+
+/// A sine of 1.5 seconds in even noise, both with their amplitudes.
+fn in_noise(hz: f64, tone: f64, hiss: f64) -> Vec<f32> {
+    let hisses = noise(3 * RATE as usize / 2);
+    sine(hz, tone, 1.5).iter().zip(hisses).map(|(x, n)| x + (hiss * n) as f32).collect()
+}
+
 /// Decibels, within 0.1.
 fn near(db: Option<f64>, expected: f64) {
     let db = db.expect("a level");
@@ -135,4 +167,164 @@ fn the_built_in_sounds_have_their_names_and_lengths() {
         assert_eq!(sound.seconds, seconds);
     }
     assert!(sounds::sound(&kit, 8).is_err());
+}
+
+/// The verdict on the notes of a sound in the lane Keys, as one line: "sure" or
+/// the reason why not, then each key with its cents where they are more than 2:
+/// the overtones of other notes move the mean that far.
+fn verdict(samples: Vec<f32>) -> String {
+    let notes = told(6, samples).notes.expect("notes");
+    assert_eq!(notes.sure, notes.why.is_none(), "{notes:?}");
+    let mut line = notes.why.unwrap_or("sure").to_string();
+    for tone in notes.keys {
+        line += &format!(" {}", tone.key);
+        if tone.cents.abs() > 2 {
+            line += &format!("{:+}", tone.cents);
+        }
+    }
+    line
+}
+
+#[test]
+fn the_notes_of_a_sound_are_told_with_how_sure_they_are() {
+    let chord = |keys: &[f64]| tones(&keys.iter().map(|key| (hz(*key), 1.0)).collect::<Vec<_>>());
+    let saws = |keys: &[f64]| tones(&keys.iter().flat_map(|key| saw(*key)).collect::<Vec<_>>());
+    let (c4, f3, f4, a4) = (60.0, 53.0, 65.0, 69.0);
+    // Sure.
+    assert_eq!(verdict(chord(&[a4])), "sure A4");
+    assert_eq!(verdict(chord(&[c4, 64.0])), "sure C4 E4");
+    assert_eq!(verdict(chord(&[f3, 57.0, c4, 64.0])), "sure F3 A3 C4 E4");
+    assert_eq!(verdict(saws(&[41.0])), "sure F2");
+    assert_eq!(verdict(saws(&[48.0, 51.0, 55.0, 58.0])), "sure C3 D#3 G3 A#3");
+    // The lowest key of a group of octaves that has an eighth of its energy.
+    assert_eq!(verdict(tones(&[(hz(29.0), 0.45), (hz(41.0), 1.0), (hz(48.0), 0.6)])), "sure F1 C3");
+    assert_eq!(verdict(chord(&[f4 + 0.3])), "sure F4+30");
+    assert_eq!(verdict(pluck(440.0, 0.9, 40.0 / 8.686 / 0.15, 1.5)), "sure A4");
+    assert_eq!(verdict(chord(&[24.0])), "sure C1");
+    // Not sure.
+    assert_eq!(verdict(chord(&[f4 + 0.45])), "between two keys F4+45");
+    assert_eq!(verdict(chord(&[f4, 66.0])), "two neighbouring keys F4 F#4");
+    assert_eq!(verdict(in_noise(440.0, 0.3, 0.27)), "much of it is noise A4");
+    let low = verdict(sine(43.65, 0.9, 0.3));
+    assert!(low.starts_with("two neighbouring keys ") && low.contains(" F1"), "{low}");
+    // No clear note.
+    let hiss = noise(3 * RATE as usize / 2);
+    let short = |(i, x): (usize, &f64)| (0.9 * x * (-46.0 * i as f64 / f64::from(RATE)).exp()) as f32;
+    for samples in [
+        hiss.iter().map(|x| 0.5 * *x as f32).collect(),
+        hiss.iter().enumerate().map(short).collect(),
+        // One click 20 ms after the start: the lane fades in, and the first frame is not heard.
+        (0..3 * RATE / 2).map(|i| if i == RATE / 50 { 0.9 } else { 0.0 }).collect(),
+        chord(&[f3, 55.0, 57.0, c4, 62.0, 64.0]),
+    ] {
+        assert_eq!(verdict(samples), "no clear note");
+    }
+}
+
+#[test]
+fn each_limit_of_the_notes_is_where_it_is_said() {
+    let (a4, c5) = (hz(69.0), hz(72.0));
+    // A second note counts from a fifth of the energy of the strongest one.
+    assert_eq!(verdict(tones(&[(a4, 1.0), (c5, 0.23_f64.sqrt())])), "sure A4 C5");
+    assert_eq!(verdict(tones(&[(a4, 1.0), (c5, 0.17_f64.sqrt())])), "sure A4");
+    // An octave below is the key from an eighth of the energy of both.
+    assert_eq!(verdict(tones(&[(a4, 0.86_f64.sqrt()), (a4 / 2.0, 0.14_f64.sqrt())])), "sure A3");
+    assert_eq!(verdict(tones(&[(a4, 0.89_f64.sqrt()), (a4 / 2.0, 0.11_f64.sqrt())])), "sure A4");
+    // A sine has the energy a^2 / 2 and even noise n^2 / 3. A hundredth of the noise is near A.
+    let share = |of_all: f64| in_noise(a4, 0.3, 0.3 * (1.5 * (1.0 - of_all) / of_all).sqrt());
+    assert_eq!(verdict(share(0.72)), "sure A4");
+    assert_eq!(verdict(share(0.67)), "much of it is noise A4");
+    assert_eq!(verdict(share(0.42)), "much of it is noise A4");
+    assert_eq!(verdict(share(0.37)), "no clear note");
+    // Up to 35 cents from its key.
+    assert_eq!(verdict(tones(&[(hz(69.33), 1.0)])), "sure A4+33");
+    assert_eq!(verdict(tones(&[(hz(69.37), 1.0)])), "between two keys A4+37");
+    assert_eq!(verdict(tones(&[(hz(68.67), 1.0)])), "sure A4-33");
+    assert_eq!(verdict(tones(&[(hz(68.63), 1.0)])), "between two keys A4-37");
+    // Five notes are heard as notes, six are not. Below 25 Hz and above 5000 Hz nothing is.
+    let five: Vec<_> = [60.0, 62.0, 64.0, 67.0, 69.0].map(|key| (hz(key), 1.0)).into();
+    assert_eq!(verdict(tones(&five)), "sure C4 D4 E4 G4 A4");
+    assert_eq!(verdict(tones(&[(hz(110.0), 1.0)])), "sure D8");
+    assert_eq!(verdict(tones(&[(hz(113.0), 1.0)])), "no clear note");
+    assert_eq!(verdict(tones(&[(hz(21.0), 1.0)])), "sure A0");
+    assert_eq!(verdict(tones(&[(20.0, 1.0)])), "no clear note");
+}
+
+#[test]
+fn notes_are_told_only_when_the_whole_sound_has_them() {
+    // The window over the first 1.49 seconds leaves out the loud start of a drum and all that
+    // comes later. A snare with a faint ring 40 dB below it, a phrase and two chords have no note.
+    let hiss = noise(4 * RATE as usize);
+    let at = |t: f64| hiss[(t * f64::from(RATE)) as usize];
+    let ring = |t: f64| 0.9 * at(t) * (-30.0 * t).exp() + 0.009 * (TAU * 220.0 * t).sin();
+    assert_eq!(verdict(made(RATE, 1.5, ring)), "no clear note");
+    let phrase = |t: f64| {
+        let key = [57.0, 60.0, 64.0, 68.0][(t / 0.75) as usize];
+        0.9 * (TAU * hz(key) * t).sin() * (-3.0 * (t % 0.75)).exp()
+    };
+    assert_eq!(verdict(made(RATE, 3.0, phrase)), "no clear note");
+    let chords = |t: f64| {
+        let up = if t < 2.0 { 0.0 } else { 1.0 };
+        [60.0, 64.0, 67.0].iter().map(|key| 0.3 * (TAU * hz(key + up) * t).sin()).sum()
+    };
+    assert_eq!(verdict(made(RATE, 4.0, chords)), "no clear note");
+    // A bass that begins with a fall from 180 Hz, and a short stab, are what their later part is.
+    let bass = |t: f64| {
+        let turns = 43.65 * t + 136.0 * 0.025 * (1.0 - (-t / 0.025).exp());
+        0.9 * (TAU * turns).sin() * (-2.5 * t).exp()
+    };
+    assert_eq!(verdict(made(RATE, 2.0, bass)), "sure F1");
+    let stab = |t: f64| {
+        let chord = [53.0, 56.0, 60.0].iter().flat_map(|key| saw(*key).take(10));
+        chord.map(|(hz, part)| 0.2 * part * (TAU * hz * t).sin()).sum::<f64>() * (-10.0 * t).exp()
+    };
+    assert_eq!(verdict(made(RATE, 1.5, stab)), "sure F3 G#3 C4");
+    // The notes have 40 percent of the whole sound: here a burst of noise comes before the tone.
+    let share = |of_all: f64| {
+        // 50 ms of even noise with 0.9 have the energy 0.9^2 / 3 * 0.05, 1.45 seconds of a sine a^2 / 2 * 1.45.
+        let tone = (0.81 / 3.0 * 0.05 * of_all / (1.0 - of_all) * 2.0 / 1.45).sqrt();
+        made(RATE, 1.5, |t| if t < 0.05 { 0.9 * at(t) } else { tone * (TAU * 440.0 * t).sin() })
+    };
+    assert_eq!(verdict(share(0.45)), "sure A4");
+    assert_eq!(verdict(share(0.35)), "no clear note");
+    // No other key has more than half the energy of the strongest one: here a second note comes later.
+    let second = |of_first: f64| {
+        made(RATE, 3.0, |t| {
+            let (key, strength) = if t < 1.5 { (69.0, 0.9) } else { (72.0, 0.9 * of_first.sqrt()) };
+            strength * (TAU * hz(key) * t).sin()
+        })
+    };
+    assert_eq!(verdict(second(0.45)), "sure A4");
+    assert_eq!(verdict(second(0.55)), "no clear note");
+    // What is 40 dB below the sound before it begins is not measured.
+    let late = |t: f64| if t < 1.6 { 0.004 * (TAU * 100.0 * t).sin() } else { 0.9 * (TAU * 440.0 * t).sin() };
+    assert_eq!(verdict(made(RATE, 3.0, late)), "sure A4");
+}
+
+#[test]
+fn the_share_of_a_note_is_that_of_the_whole_sound() {
+    let notes = told(6, tones(&[(hz(69.0), 1.0), (hz(72.0), 0.5)])).notes.unwrap();
+    let told: Vec<_> = notes.keys.iter().map(|tone| (tone.key.as_str(), tone.share_percent)).collect();
+    assert_eq!(told, [("A4", 80), ("C5", 20)]);
+    // Half of the energy is noise.
+    let notes = self::told(6, in_noise(440.0, 0.3, 0.3 * 1.5_f64.sqrt())).notes.unwrap();
+    assert!((50..=52).contains(&notes.keys[0].share_percent), "{notes:?}");
+}
+
+#[test]
+fn the_built_in_sounds_have_the_notes_that_their_author_used() {
+    // tracker/scores.py, SOUNDS: Sub and Reese the key alone, Keys 0, 3, 7 and 10 above it, Air 0 and 7.
+    let kit = Kit::default();
+    let keys = |lane| {
+        let notes = sounds::sound(&kit, lane).unwrap().notes.unwrap();
+        let keys: Vec<_> = notes.keys.iter().map(|tone| tone.key.as_str()).collect();
+        (notes.sure, keys.join(" "))
+    };
+    assert_eq!(keys(4), (true, "F1".into()));
+    assert_eq!(keys(5), (true, "F2".into()));
+    assert_eq!(keys(6), (true, "F3 G#3 C4 D#4".into()));
+    assert_eq!(keys(7), (true, "F4 C5".into()));
+    // Hats are noise by their making. A break has a drum in each slice.
+    assert_eq!(keys(2), (false, String::new()));
+    assert_eq!(sounds::sound(&kit, 3).unwrap().notes, None);
 }

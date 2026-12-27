@@ -55,52 +55,72 @@ pub(crate) fn spectrum(x: &[f64]) -> Vec<f64> {
     (0..=n / 2).map(energy).collect()
 }
 
-/// The frames of a window. The next one begins half a window later.
-const WINDOW: usize = 8192;
-/// Where each band but the first one begins, in Hz.
-const BORDERS: [f64; 4] = [60.0, 250.0, 1000.0, 4000.0];
-
-/// Energy below 60 Hz, below 250, below 1000, below 4000, and above, of a stream of samples.
-pub(crate) struct Bands {
+/// The energy at each line of a whole stream of samples. Every moment has the
+/// same weight.
+pub(crate) struct Lines {
+    /// Half a sine over a window. The next window begins half a window later:
+    /// the squares of the two add up to 1 everywhere, so that no energy is lost.
+    shape: Vec<f64>,
     /// The frames that need one more window or two. Zeros come first.
     held: Vec<f64>,
-    parts: [f64; 5],
+    lines: Vec<f64>,
 }
 
-impl Bands {
-    pub(crate) fn new() -> Self {
-        Self { held: vec![0.0; WINDOW / 2], parts: [0.0; 5] }
+impl Lines {
+    /// With windows of `n` frames, a power of two.
+    pub(crate) fn new(n: usize) -> Self {
+        let shape = (0..n).map(|i| libm::sin(PI * (i as f64 + 0.5) / n as f64)).collect();
+        Self { shape, held: vec![0.0; n / 2], lines: vec![0.0; n / 2 + 1] }
     }
 
     pub(crate) fn push(&mut self, x: f64) {
         self.held.push(x);
-        if self.held.len() == WINDOW {
+        if self.held.len() == self.shape.len() {
             self.window();
         }
     }
 
     fn window(&mut self) {
-        // Half a sine. The squares of two windows, half a window apart, add
-        // up to 1 everywhere, so that no energy is lost.
-        static SHAPE: OnceLock<Vec<f64>> = OnceLock::new();
-        let shape = SHAPE
-            .get_or_init(|| (0..WINDOW).map(|i| libm::sin(PI * (i as f64 + 0.5) / WINDOW as f64)).collect());
-        let shaped: Vec<f64> = self.held.iter().zip(shape).map(|(x, w)| x * w).collect();
-        for (k, energy) in spectrum(&shaped).into_iter().enumerate() {
-            let hz = k as f64 * f64::from(RATE) / WINDOW as f64;
-            self.parts[BORDERS.iter().filter(|&&border| hz >= border).count()] += energy;
+        let shaped: Vec<f64> = self.held.iter().zip(&self.shape).map(|(x, w)| x * w).collect();
+        self.lines.iter_mut().zip(spectrum(&shaped)).for_each(|(sum, energy)| *sum += energy);
+        self.held.drain(..self.shape.len() / 2);
+    }
+
+    /// The lines k * RATE / n for k from 0 to n / 2. Their sum is the energy
+    /// of all that was pushed.
+    pub(crate) fn finish(mut self) -> Vec<f64> {
+        // The last frames are in the second half of a window, then in the first.
+        for _ in 0..2 {
+            self.held.resize(self.shape.len(), 0.0);
+            self.window();
         }
-        self.held.drain(..WINDOW / 2);
+        self.lines
+    }
+}
+
+/// Energy below 60 Hz, below 250, below 1000, below 4000, and above, of a stream of samples.
+pub(crate) struct Bands(Lines);
+
+impl Bands {
+    /// Its lines are 5.4 Hz apart.
+    const WINDOW: usize = 8192;
+
+    pub(crate) fn new() -> Self {
+        Self(Lines::new(Self::WINDOW))
+    }
+
+    pub(crate) fn push(&mut self, x: f64) {
+        self.0.push(x);
     }
 
     /// The five parts. Their sum is the energy of all that was pushed.
-    pub(crate) fn finish(mut self) -> [f64; 5] {
-        // The last frames are in the second half of a window, then in the first.
-        for _ in 0..2 {
-            self.held.resize(WINDOW, 0.0);
-            self.window();
+    pub(crate) fn finish(self) -> [f64; 5] {
+        let mut parts = [0.0; 5];
+        for (k, energy) in self.0.finish().into_iter().enumerate() {
+            let hz = k as f64 * f64::from(RATE) / Self::WINDOW as f64;
+            parts[[60.0, 250.0, 1000.0, 4000.0].iter().filter(|&&border| hz >= border).count()] += energy;
         }
-        self.parts
+        parts
     }
 }
 
