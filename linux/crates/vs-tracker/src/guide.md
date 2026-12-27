@@ -148,10 +148,10 @@ This is the built-in kit:
 
     Factory kit
     Lane   Sound         Length   Rings  Kind    Peak   Loud  <60  -250  -1k  -4k  >4k  Notes
-    Kick   Studio Kick    0.68s   0.27s  hit     -1.5   -6.1   55    43    2    0    0  no clear note
+    Kick   Studio Kick    0.68s   0.27s  hit     -1.5   -6.1   53    45    2    0    0  no clear note
     Snare  Studio Snare   0.53s   0.13s  hit     -2.5  -11.3    0    63    6    8   23  no clear note
     Hats   Studio Hats    0.27s   0.06s  hit    -14.4  -27.7    0     0    0    9   91  no clear note
-    Break  Studio Break   1.50s   1.50s  break   -2.9   -6.7   14    58   13    5   11  160.0 BPM (10 of 10 hits are on slices)
+    Break  Studio Break   1.50s   1.50s  break   -2.9   -6.7   10    61   14    5   11  160.0 BPM (10 of 10 hits are on slices)
     Sub    Studio Sub     5.00s   5.00s  held    -4.4   -7.1   97     3    0    0    0  F1
     Reese  Studio Reese   5.00s   5.00s  held    -4.9   -7.1    0    93    6    0    0  F2
     Keys   Studio Keys    4.00s   1.57s  held    -4.1  -12.0    0    46   52    2    0  F3 G#3 C4 D#4

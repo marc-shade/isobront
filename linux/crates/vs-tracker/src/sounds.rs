@@ -92,14 +92,13 @@ pub(crate) fn played(kit: &Kit, lane: usize) -> Result<Vec<f64>> {
     let (gate, bpm) = (95, 30);
     let most = tick_frame(u32::from(gate), bpm, RATE) as usize;
     let slices: u8 = if lane == BREAK { 16 } else { 1 };
+    let length = wave.pcm.len() / usize::from(slices) * RATE as usize;
+    let length = length.div_ceil(wave.rate as usize).min(most);
     let mut frames = Vec::new();
     for slice in 0..slices {
         let step = Step { key: ROOTS[lane] + slice, velocity: 127, gate, ..Step::brush(lane) };
         let mut render = Render::audition(kit.clone(), RATE, lane as u8, step, bpm)?;
-        let begin = |slice: u8| usize::from(slice) * wave.pcm.len() / usize::from(slices);
-        let length = (begin(slice + 1) - begin(slice)) * RATE as usize;
-        let heard = length.div_ceil(wave.rate as usize).min(most);
-        frames.extend((0..heard).map_while(|_| render.next_parts()).map(|parts| f64::from(parts[lane])));
+        frames.extend((0..length).map_while(|_| render.next_parts()).map(|parts| f64::from(parts[lane])));
     }
     Ok(frames)
 }
@@ -269,7 +268,8 @@ fn strong(frames: &[f64]) -> Strong {
     let energy: f64 = lines.iter().sum();
     let mut found = groups(&lines).to_vec();
     let most = strongest(&found);
-    found.retain(|group| group.energy > 0.0 && group.energy >= most / 5.0);
+    // In silence all twelve stay, which are too many to be notes.
+    found.retain(|group| group.energy >= most / 5.0);
     found.sort_by_key(|group| group.key);
     let share = |groups: &[Group], of: f64| groups.iter().map(|group| group.energy).sum::<f64>() / of;
     let together = share(&found, energy);
@@ -281,7 +281,7 @@ fn strong(frames: &[f64]) -> Strong {
     let (same, others): (Vec<Group>, Vec<Group>) =
         groups(&whole).iter().partition(|group| found.iter().any(|note| note.key % 12 == group.key % 12));
     let agrees = share(&same, whole.iter().sum()) >= 0.4 && strongest(&others) <= strongest(&same) / 2.0;
-    let why = if found.is_empty() || found.len() > 5 || together < 0.4 || !agrees {
+    let why = if found.len() > 5 || together < 0.4 || !agrees {
         found.clear();
         Some("no clear note")
     } else if together < 0.7 {

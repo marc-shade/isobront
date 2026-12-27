@@ -102,8 +102,8 @@ impl Lines {
 pub(crate) struct Bands(Lines);
 
 impl Bands {
-    /// Its lines are 5.4 Hz apart.
-    const WINDOW: usize = 8192;
+    /// Its lines are 1.3 Hz apart. The bass keys A#1 and B1 are 1.7 Hz from 60 Hz.
+    const WINDOW: usize = 32768;
 
     pub(crate) fn new() -> Self {
         Self(Lines::new(Self::WINDOW))
@@ -181,6 +181,12 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "3 frames for a spectrum")]
+    fn a_spectrum_of_another_length_is_refused() {
+        spectrum(&[0.5; 3]);
+    }
+
+    #[test]
     fn a_tone_is_in_its_band_and_no_energy_is_lost() {
         for (band, hz) in [30.0, 120.0, 500.0, 2000.0, 9000.0].into_iter().enumerate() {
             let parts = bands(&sine(hz, 0.5, 44100));
@@ -198,6 +204,12 @@ mod tests {
             [(0, 50.0), (1, 70.0), (1, 240.0), (2, 260.0), (2, 980.0), (3, 1020.0), (3, 3950.0), (4, 4050.0)]
         {
             let parts = bands(&sine(hz, 0.5, 44100));
+            let share = parts[band] / parts.iter().sum::<f64>();
+            assert!(share >= 0.98, "{hz} Hz has {share} in band {band}");
+        }
+        // The keys nearest to a border: A#1 and B1 beside 60 Hz, B3 below 250 Hz.
+        for (band, hz) in [(0, 58.27), (1, 61.74), (1, 246.94)] {
+            let parts = bands(&sine(hz, 0.5, 3 * 44100));
             let share = parts[band] / parts.iter().sum::<f64>();
             assert!(share >= 0.98, "{hz} Hz has {share} in band {band}");
         }
