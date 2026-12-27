@@ -1,7 +1,7 @@
 //! Headless renderer and MIDI sampler for the same songs as the Tracker page.
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
-use vs_tracker::{Bus, Device, Kit, Playback, Render, devices, export, listen};
+use vs_tracker::{Bus, Device, Playback, Render, devices, export, listen};
 
 mod tools;
 
@@ -12,7 +12,7 @@ use tools::Stop;
 struct Args {
     #[command(subcommand)]
     action: Action,
-    /// Optional directory containing 01.wav to 08.wav. 04.wav is the break.
+    /// A kit by its name in the Tracker's Kit list, or a folder with 01.wav to 08.wav. 04.wav is the break.
     #[arg(long, global = true)]
     kit: Option<PathBuf>,
     /// Match the Roland song rate.
@@ -72,11 +72,11 @@ impl Output {
 }
 
 fn run(args: Args) -> Result<(), Stop> {
-    let kit = || args.kit.as_deref().map(Kit::load).transpose().map(Option::unwrap_or_default);
+    let kit = args.kit.as_deref();
     match args.action {
         Action::Text { song } => tools::text(&song)?,
-        Action::Check { file } => tools::check(&file)?,
-        Action::Build { file, out, yes } => tools::build(&file, &out, yes)?,
+        Action::Check { file } => tools::check(&file, kit)?,
+        Action::Build { file, out, yes } => tools::build(&file, &out, yes, kit)?,
         Action::Ports => {
             for d in devices()? {
                 println!("PCM   {d}");
@@ -87,8 +87,10 @@ fn run(args: Args) -> Result<(), Stop> {
             }
         }
         Action::Export { song, folder } => {
-            let song = tools::open(&song)?.song;
-            let frames = export(&song, kit()?, args.rate, &folder)?;
+            let read = tools::open(&song)?;
+            let kit = tools::choose(kit, read.kit.as_ref())?;
+            let song = read.song;
+            let frames = export(&song, kit, args.rate, &folder)?;
             println!(
                 "{} bars at {} BPM. {frames} frames per WAV at {} Hz, 24-bit. {}",
                 song.bars(),
@@ -98,14 +100,15 @@ fn run(args: Args) -> Result<(), Stop> {
             );
         }
         Action::Play { song, output } => {
-            let song = tools::open(&song)?.song;
+            let read = tools::open(&song)?;
+            let kit = tools::choose(kit, read.kit.as_ref())?;
             let (device, bus) = output.route();
-            let render = Render::new(&song, kit()?, args.rate, None, false)?;
+            let render = Render::new(&read.song, kit, args.rate, None, false)?;
             Playback::start(device, render, bus, false)?.finish()?;
         }
         Action::Listen { port, output } => {
             let (device, bus) = output.route();
-            listen(&port, device, kit()?, args.rate, bus)?;
+            listen(&port, device, tools::choose(kit, None)?, args.rate, bus)?;
         }
     }
     Ok(())

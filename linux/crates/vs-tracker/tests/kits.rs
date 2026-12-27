@@ -5,7 +5,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
-use vs_tracker::{Kit, KitFolder, kit_folders};
+use vs_tracker::{FACTORY_KIT, Kit, KitFolder, kit_folders, kit_named};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("vs-tracker-{name}-{}", std::process::id()));
@@ -92,5 +92,27 @@ fn a_folder_that_is_not_there_has_no_kits() {
     // A file where the folder should be.
     fs::write(root.join("file"), "x").unwrap();
     assert!(kit_folders(&root.join("file")).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_kit_is_found_by_the_name_in_the_list() {
+    let root = scratch("named");
+    wave(&root.join("Night Set/01-High/04.wav"));
+    wave(&root.join("Flat/03.wav"));
+    let named = |name: &str| kit_named(Some(&root), name);
+    assert_eq!(named("Night Set / 01-High"), Ok(Some(root.join("Night Set/01-High"))));
+    let whole = root.join("Flat");
+    assert_eq!(named(whole.to_str().unwrap()), Ok(Some(whole.clone())));
+    assert_eq!(kit_named(None, whole.to_str().unwrap()), Ok(Some(whole)));
+    assert_eq!((named(FACTORY_KIT), kit_named(None, FACTORY_KIT)), (Ok(None), Ok(None)));
+    // A name is that of the list, letter for letter, and no way to a folder.
+    for name in ["01-High", "flat", "Flat ", "Night Set/01-High", "Night Set", "./Flat", ""] {
+        assert_eq!(named(name), Err(format!("The kit \"{name}\" is not in {}.", root.display())));
+    }
+    let gone = root.join("Gone").display().to_string();
+    assert_eq!(named(&gone), Err(format!("The kit \"{gone}\" is not there.")));
+    let nowhere = "The kit \"Flat\" cannot be looked for: HOME is not set.";
+    assert_eq!(kit_named(None, "Flat"), Err(nowhere.to_owned()));
     fs::remove_dir_all(root).unwrap();
 }

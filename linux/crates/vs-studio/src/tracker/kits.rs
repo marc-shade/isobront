@@ -4,10 +4,8 @@ use crate::theme;
 use egui::{ComboBox, Id, RichText, Ui};
 use std::path::{Path, PathBuf};
 use vs_link::{KitNote, kits_folder};
-use vs_tracker::{KitFolder, kit_folders};
+use vs_tracker::{FACTORY_KIT, KitFolder, kit_folders};
 
-/// The line of the list for the built-in kit.
-const FACTORY: &str = "Factory kit";
 /// What every page says once when the kit of the last time does not play.
 /// It is short, because that row of the window does not wrap. The reason
 /// with the folder is below the list.
@@ -73,7 +71,7 @@ impl Kits {
 
     /// The name of the kit that plays.
     pub fn title(&self) -> String {
-        let name = self.chosen.as_ref().map_or(FACTORY, |kit| kit.label.as_str());
+        let name = self.chosen.as_ref().map_or(FACTORY_KIT, |kit| kit.label.as_str());
         format!("{name}{}", if self.changed { " (changed)" } else { "" })
     }
 
@@ -81,7 +79,7 @@ impl Kits {
     pub fn playing(&self) -> Playing {
         let (note, named) = match &self.chosen {
             Some(kit) => (KitNote::Folder(kit.path.clone()), format!("the kit {}", kit.label)),
-            None => (KitNote::BuiltIn, format!("the {FACTORY}")),
+            None => (KitNote::BuiltIn, format!("the {FACTORY_KIT}")),
         };
         Playing { note, named, changed: self.changed }
     }
@@ -101,7 +99,7 @@ impl Kits {
                 if !self.open {
                     self.found = root.as_deref().map(kit_folders).unwrap_or_default();
                 }
-                if ui.selectable_label(self.chosen.is_none(), FACTORY).clicked() {
+                if ui.selectable_label(self.chosen.is_none(), FACTORY_KIT).clicked() {
                     choice = Some(Choice::Factory);
                 }
                 for kit in &self.found {

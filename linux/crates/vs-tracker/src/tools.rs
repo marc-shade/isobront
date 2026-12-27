@@ -3,12 +3,12 @@
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    path::Path,
+    path::{self, Path},
 };
 
 use vs_engine::Song;
 use vs_tracker::{
-    JUNGLE, TRIP_HOP,
+    FACTORY_KIT, JUNGLE, Kit, TRIP_HOP, kit_named,
     text::{self, Fault, Written},
 };
 
@@ -60,7 +60,7 @@ pub fn open(name: &str) -> Result<Written, Stop> {
     };
     if !bytes.starts_with(b"MThd") {
         let read = read(name, &bytes)?;
-        tell(name, &read);
+        read.notes.iter().for_each(|note| eprintln!("{}", noted(name, note)));
         return Ok(read);
     }
     let opened = Song::from_midi(&bytes).map_err(|why| format!("{name}: {why}"))?;
@@ -87,15 +87,43 @@ fn open_text(file: &str) -> Result<Written, Stop> {
     read(file, &bytes(file)?)
 }
 
-fn notes(file: &str, read: &Written) -> Vec<String> {
-    read.notes.iter().map(|Fault { line, why }| format!("{file}:{line}: note: {why}")).collect()
+fn noted(file: &str, Fault { line, why }: &Fault) -> String {
+    format!("{file}:{line}: note: {why}")
 }
 
-/// The notes on the error output.
-fn tell(file: &str, read: &Written) {
-    for note in notes(file, read) {
-        eprintln!("{note}");
+/// What there is to note where no sound is needed: also that the kit is not
+/// there. One that was asked for is in no line of the text.
+fn notes(file: &str, read: &Written, asked: Option<&Path>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut notes = read.notes.clone();
+    // The built-in kit is always there.
+    if (asked.is_some() || read.kit.is_some())
+        && let Err(why) = choose(asked, read.kit.as_ref())
+    {
+        match &read.kit {
+            Some((line, _)) if asked.is_none() => notes.push(Fault { line: *line, why }),
+            _ => lines.push(format!("note: {why}")),
+        }
     }
+    notes.sort_by_key(|note| note.line);
+    lines.extend(notes.iter().map(|note| noted(file, note)));
+    lines
+}
+
+/// The kit that was asked for, else the one in this line of a text, else the
+/// built-in one. A folder that is there is taken before a name of the list.
+pub fn choose(asked: Option<&Path>, line: Option<&(usize, String)>) -> Result<Kit, String> {
+    let root = vs_link::kits_folder();
+    let line = line.map(|(_, kit)| Path::new(kit));
+    let wanted = asked.or(line).unwrap_or(Path::new(FACTORY_KIT));
+    let name = wanted.to_string_lossy();
+    let folder = if asked.is_some_and(Path::is_dir) {
+        Some(path::absolute(wanted).map_err(|why| format!("{name}: {why}"))?)
+    } else {
+        kit_named(root.as_deref(), &name)?
+    };
+    let Some(folder) = folder else { return Ok(Kit::default()) };
+    Kit::load(&folder).map_err(|why| format!("The kit \"{name}\" was not loaded. {why}"))
 }
 
 /// "4 bars at 120 BPM, 8 of 4096 events."
@@ -119,7 +147,7 @@ pub fn text(name: &str) -> Result<(), Stop> {
 }
 
 /// Whether a song text is valid, and what is wrong in which line.
-pub fn check(file: &str) -> Result<(), Stop> {
+pub fn check(file: &str, kit: Option<&Path>) -> Result<(), Stop> {
     let read = match open_text(file) {
         Err(Stop::Faults(lines)) => {
             say(&(lines.join("\n") + "\n"))?;
@@ -127,14 +155,14 @@ pub fn check(file: &str) -> Result<(), Stop> {
         }
         read => read?,
     };
-    let lines = [vec![format!("Valid. {}", size(&read.song))], notes(file, &read)].concat();
+    let lines = [vec![format!("Valid. {}", size(&read.song))], notes(file, &read, kit)].concat();
     say(&(lines.join("\n") + "\n"))
 }
 
 /// A MIDI file of a song text. A file that is there is replaced only with `yes`.
-pub fn build(file: &str, out: &Path, yes: bool) -> Result<(), Stop> {
+pub fn build(file: &str, out: &Path, yes: bool, kit: Option<&Path>) -> Result<(), Stop> {
     let read = open_text(file)?;
-    tell(file, &read);
+    notes(file, &read, kit).iter().for_each(|note| eprintln!("{note}"));
     let place = out.display();
     let mut how = OpenOptions::new();
     how.write(true).create(yes).truncate(yes).create_new(!yes);

@@ -130,6 +130,26 @@ impl KitFolder {
     }
 }
 
+/// The name that the Kit list has for the built-in sounds.
+pub const FACTORY_KIT: &str = "Factory kit";
+
+/// The folder of the kit with this name: a line of the Kit list for `root`, or
+/// a folder that begins at the root of the file system. None for the built-in
+/// kit.
+pub fn kit_named(root: Option<&Path>, name: &str) -> Result<Option<PathBuf>> {
+    let folder = Path::new(name);
+    if name == FACTORY_KIT {
+        return Ok(None);
+    }
+    if folder.is_absolute() {
+        let there = folder.is_dir().then(|| Some(folder.to_owned()));
+        return there.ok_or_else(|| format!("The kit \"{name}\" is not there."));
+    }
+    let root = root.ok_or_else(|| format!("The kit \"{name}\" cannot be looked for: HOME is not set."))?;
+    let found = kit_folders(root).into_iter().find(|kit| kit.label == name);
+    found.map(|kit| Some(kit.path)).ok_or_else(|| format!("The kit \"{name}\" is not in {}.", root.display()))
+}
+
 /// The kit folders in `root` and one level below it, by name. A kit folder
 /// holds at least one of `01.wav` to `08.wav`, which is what [`Kit::load`]
 /// asks for. What cannot be read is no kit folder, and neither is a folder

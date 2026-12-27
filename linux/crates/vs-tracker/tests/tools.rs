@@ -45,6 +45,18 @@ impl Desk {
         (output.status.code().unwrap(), text(output.stdout), text(output.stderr))
     }
 
+    /// A folder in the kits folder with one sound, that of this lane.
+    fn kit(&self, name: &str, lane: usize) -> PathBuf {
+        let folder = self.dir.join("kits").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let (bits_per_sample, sample_format) = (16, hound::SampleFormat::Int);
+        let spec = hound::WavSpec { channels: 1, sample_rate: 48000, bits_per_sample, sample_format };
+        let mut sound = hound::WavWriter::create(folder.join(format!("{lane:02}.wav")), spec).unwrap();
+        (0..2000).for_each(|n| sound.write_sample(n % 100 * 200 - 10000).unwrap());
+        sound.finalize().unwrap();
+        folder
+    }
+
     fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
         fs::write(self.dir.join(name), bytes).unwrap();
     }
@@ -66,6 +78,11 @@ fn song(cells: &[&str]) -> String {
     let row = |row: usize| format!("{row:02} {}\n", cells.get(row - 1).unwrap_or(&"."));
     let rows: String = (1..=16).map(row).collect();
     format!("vs-tracker-song 1\ntempo 120\npattern beat lanes Kick\n{rows}order\n1-4 beat\n")
+}
+
+/// The shortest song that there is.
+fn short() -> String {
+    song(&["C4"]).replace("tempo 120", "tempo 250").replace("1-4", "1")
 }
 
 fn midi(text: &str) -> Vec<u8> {
@@ -196,12 +213,11 @@ fn text_takes_every_form_of_a_song() {
 #[test]
 fn export_and_play_take_a_song_text() {
     let desk = Desk::new("export");
-    let short = song(&["C4"]).replace("tempo 120", "tempo 250").replace("1-4", "1");
-    desk.write("good.txt", &short);
+    desk.write("good.txt", short());
     desk.write("bad.txt", song(&["H4"]));
     let (code, _, err) = desk.run(&["export", "good.txt", "good"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(desk.read("good/SONG1.MID"), midi(&short));
+    assert_eq!(desk.read("good/SONG1.MID"), midi(&short()));
     assert_eq!(desk.run(&["play", "good.txt", "--device", "null"]), (0, String::new(), String::new()));
 
     for args in [&["export", "bad.txt", "bad"][..], &["play", "bad.txt", "--device", "gone"]] {
@@ -237,4 +253,68 @@ fn a_reader_that_has_seen_enough_is_no_error() {
     drop(program.stdout.take());
     let output = program.wait_with_output().unwrap();
     assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+}
+
+#[test]
+fn export_takes_the_kit_of_the_text_unless_another_is_asked_for() {
+    let desk = Desk::new("kits");
+    desk.kit("Bright", 1);
+    let soft = desk.kit("Soft", 2);
+    desk.write("bright.txt", short().replace("tempo", "kit Bright\ntempo"));
+    desk.write("plain.txt", short());
+    // The sounds of the lanes Kick and Snare in what was exported.
+    let voices = |song: &str, kit: Option<&str>| {
+        let folder = format!("{song}-{}", kit.unwrap_or("none").replace('/', "-"));
+        let mut args = vec!["export", song, &folder];
+        args.extend(kit.iter().flat_map(|kit| ["--kit", kit]));
+        let (code, _, err) = desk.run(&args);
+        assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+        let session = desk.read(&format!("{folder}/session.json"));
+        let session: serde_json::Value = serde_json::from_slice(&session).unwrap();
+        [0, 1].map(|lane| session["voices"][lane].as_str().unwrap().to_owned())
+    };
+    let built_in = ["Studio Kick", "Studio Snare"];
+    assert_eq!(voices("bright.txt", None), ["01.wav", "Studio Snare"]);
+    for kit in ["Soft", "kits/Soft", soft.to_str().unwrap()] {
+        assert_eq!(voices("bright.txt", Some(kit)), ["Studio Kick", "02.wav"], "{kit}");
+    }
+    assert_eq!(voices("bright.txt", Some("Factory kit")), built_in);
+    assert_eq!(voices("plain.txt", None), built_in);
+    assert_eq!(voices("plain.txt", Some("Bright")), ["01.wav", "Studio Snare"]);
+}
+
+#[test]
+fn a_kit_that_is_not_there_stops_what_needs_its_sounds() {
+    let desk = Desk::new("gone");
+    desk.kit("Bright", 1);
+    fs::create_dir(desk.dir.join("kits/Empty")).unwrap();
+    let kits = desk.dir.join("kits").display().to_string();
+    let named = |kit: &str| short().replace("order\n", &format!("kit {kit}\n{SPARE}"));
+    desk.write("gone.txt", named("Gone"));
+    let gone = format!("The kit \"Gone\" is not in {kits}.");
+    for args in [&["export", "gone.txt", "out"][..], &["play", "gone.txt", "--device", "null"]] {
+        let (code, out, err) = desk.run(args);
+        assert_eq!((code, out.as_str(), err.lines().last()), (1, "", Some(&*format!("vs-tracker: {gone}"))));
+    }
+    assert!(!desk.dir.join("out").exists());
+
+    // What needs no sound notes it, in the order of the lines.
+    let valid = "Valid. 1 bar at 250 BPM, 2 of 4096 events.\n";
+    let spare = "gone.txt:21: note: the pattern \"spare\" plays in no bar.\n";
+    let notes = format!("gone.txt:20: note: {gone}\n{spare}");
+    assert_eq!(desk.run(&["check", "gone.txt"]), (0, format!("{valid}{notes}"), String::new()));
+    let (code, _, err) = desk.run(&["build", "gone.txt", "song.mid"]);
+    assert_eq!((code, err), (0, notes));
+    assert_eq!(desk.read("song.mid"), midi(&short()));
+    // One that was asked for is in no line of the text.
+    let (code, out, _) = desk.run(&["check", "gone.txt", "--kit", "Lost"]);
+    assert_eq!((code, out), (0, format!("{valid}note: The kit \"Lost\" is not in {kits}.\n{spare}")));
+    assert_eq!(desk.run(&["check", "gone.txt", "--kit", "Bright"]).1, format!("{valid}{spare}"));
+
+    let empty = desk.dir.join("kits/Empty").display().to_string();
+    desk.write("empty.txt", named(&empty));
+    let (code, _, err) = desk.run(&["export", "empty.txt", "out"]);
+    let why = "No samples found. Name your WAV files 01.wav through 08.wav.";
+    assert_eq!(code, 1);
+    assert!(err.ends_with(&format!("vs-tracker: The kit \"{empty}\" was not loaded. {why}\n")), "{err}");
 }
