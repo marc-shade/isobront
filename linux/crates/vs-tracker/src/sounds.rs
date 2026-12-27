@@ -3,6 +3,7 @@
 use crate::{
     Kit, LANES, ROOTS, Render, Result, Step,
     measure::{Bands, Lines, RATE, db, hundredths, percent, spectrum},
+    render::struck,
     tick_frame,
 };
 use serde::Serialize;
@@ -109,6 +110,13 @@ fn loud(frames: &[f64], part: f64) -> Range<usize> {
     let loud = |&block: &f64| block > 0.0 && block >= part * loudest;
     let (first, last) = (blocks.iter().position(loud), blocks.iter().rposition(loud));
     first.unwrap_or(0) * BLOCK..last.map_or(0, |last| ((last + 1) * BLOCK).min(frames.len()))
+}
+
+/// How many seconds a strike of this key is heard when nothing ends it: until
+/// it stays 40 dB below its loudest part. Many samples end with silence.
+pub(crate) fn heard(kit: &Kit, lane: usize, key: u8) -> f64 {
+    let (samples, a_second) = struck(kit, lane, key);
+    loud(&samples, 1.0e-4).end as f64 / a_second
 }
 
 pub fn sound(kit: &Kit, lane: usize) -> Result<Sound> {

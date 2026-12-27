@@ -49,6 +49,7 @@ fn sine(hz: f64, amplitude: f64) -> Vec<f32> {
 
 const KICK: u8 = 0;
 const HATS: u8 = 2;
+const BREAK: u8 = 3;
 const SUB: u8 = 4;
 const REESE: u8 = 5;
 const KEYS: u8 = 6;
@@ -61,16 +62,24 @@ fn note(lane: u8, bar: u32, row: u32, key: &str, ticks: u32) -> Note {
     Note { start, length: ticks, channel: lane, key, velocity: 127 }
 }
 
-/// A song at 120 BPM: a bar has two seconds, 88,200 frames.
-fn song(bars: u16, notes: Vec<Note>) -> Arc<Song> {
+fn song_at(bpm: u16, bars: u16, notes: Vec<Note>) -> Arc<Song> {
     let mut engine = Engine::new(16);
-    for change in [SongCommand::Bars { bars }, SongCommand::Notes { remove: vec![], add: notes }] {
+    for change in [
+        SongCommand::Tempo { bpm },
+        SongCommand::Bars { bars },
+        SongCommand::Notes { remove: vec![], add: notes },
+    ] {
         engine.command(Command::Song(change), Duration::ZERO).unwrap();
     }
     engine.state().session.song.clone()
 }
 
-fn told(song: &Song, kit: &Kit) -> report::Report {
+/// A song at 120 BPM: a bar has two seconds, 88,200 frames.
+fn song(bars: u16, notes: Vec<Note>) -> Arc<Song> {
+    song_at(120, bars, notes)
+}
+
+fn measure(song: &Song, kit: &Kit) -> report::Report {
     report::report(song, kit, "Night").unwrap()
 }
 
@@ -87,7 +96,7 @@ fn the_levels_are_those_of_the_kit() {
     let kit = kit(&[(0, flat(0.5)), (4, flat(0.5))]);
     let kicks = (1..=10).map(|bar| note(KICK, bar, 1, "C4", 90));
     let subs = (1..=8).map(|bar| note(SUB, bar, 1, "F1", 90));
-    let told = told(&song(10, kicks.chain(subs).collect()), &kit);
+    let told = measure(&song(10, kicks.chain(subs).collect()), &kit);
     assert_eq!((told.kit.as_str(), told.bars, told.bpm), ("Night", 10, 120));
     assert_eq!((told.seconds, told.events), (20.0, 36));
     assert_eq!((told.whole.from, told.whole.to), (1, 10));
@@ -125,16 +134,16 @@ fn the_levels_are_those_of_the_kit() {
 #[test]
 fn both_sides_of_the_mix_are_measured() {
     // Hats is louder on the left: 0.27 * 0.74 * (1.26 and 0.74).
-    let hats = told(&song(1, vec![note(HATS, 1, 1, "C4", 90)]), &kit(&[(2, flat(0.5))]));
+    let hats = measure(&song(1, vec![note(HATS, 1, 1, "C4", 90)]), &kit(&[(2, flat(0.5))]));
     near(hats.whole.mix.peak_db, -13.2); // tanh(0.2517) * 0.89
     near(hats.whole.mix.level_db, -15.1); // the mean of 0.2194^2 and 0.1306^2, for 0.939 of the time
     // Air is louder on the right: 0.325 * 0.74 * (0.65 and 1.35).
-    let air = told(&song(1, vec![note(AIR, 1, 1, "F4", 90)]), &kit(&[(7, flat(0.5))]));
+    let air = measure(&song(1, vec![note(AIR, 1, 1, "F4", 90)]), &kit(&[(7, flat(0.5))]));
     near(air.whole.mix.peak_db, -11.1); // tanh(0.3247) * 0.89
     // 100 Hz on the left lane, 2000 Hz on the right one: 0.54^2 * (1.26^2 + 0.74^2) is 0.623, and
     // 0.65^2 * (0.65^2 + 1.35^2) is 0.948. The long fade of Air gives it 3.5 percent more.
     let both = vec![note(HATS, 1, 1, "C4", 90), note(AIR, 1, 1, "F4", 90)];
-    let told = told(&song(1, both), &kit(&[(2, sine(100.0, 0.2)), (7, sine(2000.0, 0.2))]));
+    let told = measure(&song(1, both), &kit(&[(2, sine(100.0, 0.2)), (7, sine(2000.0, 0.2))]));
     let [_, low, _, high, _] = told.whole.mix.bands_percent.unwrap();
     assert!(low.abs_diff(39) <= 1 && high.abs_diff(61) <= 1, "{low} and {high} percent");
 }
@@ -144,7 +153,7 @@ fn the_limiter_is_told_when_it_takes_a_decibel() {
     let limited = |lanes: &[(u8, &str)], value: f32| {
         let kit = kit(&lanes.iter().map(|(lane, _)| (usize::from(*lane), flat(value))).collect::<Vec<_>>());
         let notes = lanes.iter().map(|(lane, key)| note(*lane, 1, 1, key, 90)).collect();
-        let mix = told(&song(1, notes), &kit).whole.mix;
+        let mix = measure(&song(1, notes), &kit).whole.mix;
         (mix.limited_most_db, mix.limited_percent)
     };
     // It takes x / tanh(x). Here x is 1.58 * 0.74 times the value, for 90 of 96 ticks.
@@ -166,7 +175,7 @@ fn the_bands_are_those_of_the_mix() {
     let kit = kit(&[(0, sine(100.0, 0.2)), (4, sine(2000.0, 0.2))]);
     let kicks = (1..=8).map(|bar| note(KICK, bar, 1, "C4", 90));
     let subs = (1..=10).map(|bar| note(SUB, bar, 1, "F1", 90));
-    let told = told(&song(10, kicks.chain(subs).collect()), &kit);
+    let told = measure(&song(10, kicks.chain(subs).collect()), &kit);
     let near = |part: &report::Part, low: u32| {
         let bands = part.mix.bands_percent.unwrap();
         let right = [0, low, 0, 100 - low, 0];
@@ -180,14 +189,122 @@ fn the_bands_are_those_of_the_mix() {
 #[test]
 fn a_part_without_a_sound_has_no_levels() {
     // Bars 9 to 16 are empty.
-    let song = song(17, vec![note(KICK, 1, 1, "C4", 5), note(KICK, 17, 1, "C4", 5)]);
-    let told = told(&song, &Kit::default());
+    let song = song_at(240, 17, vec![note(KICK, 1, 1, "C4", 5), note(KICK, 17, 1, "C4", 5)]);
+    let told = measure(&song, &Kit::default());
     let mix = &told.sections[1].mix;
     assert_eq!((told.sections[1].from, told.sections[1].to), (9, 16));
     assert_eq!((mix.peak_db, mix.level_db, mix.bands_percent), (None, None, None));
     assert_eq!((mix.limited_most_db, mix.limited_percent), (0.0, 0));
     assert_eq!((told.sections[2].from, told.sections[2].to), (17, 17));
     assert_eq!(told.sections[2].lanes[0].notes, 1);
+}
+
+#[test]
+fn equal_bars_are_counted() {
+    let kick = |bar, velocity| Note { velocity, ..note(KICK, bar, 1, "C4", 5) };
+    // Bars 7 and 8 are empty. Bar 3 has another velocity.
+    let bars = [1, 2, 3, 4, 5, 6].map(|bar| kick(bar, if bar == 3 { 100 } else { 127 }));
+    let told = measure(&song_at(240, 8, bars.to_vec()), &Kit::default());
+    assert_eq!((told.different_bars, told.longest_run), (3, report::Run { bars: 3, from: 4 }));
+    assert_eq!(told.map.len(), 8);
+    assert_eq!((told.map[0].as_str(), told.map[1].as_str()), ("xxxxxx..", "........"));
+    // Of two runs of the same length the first one is told.
+    let bars = [1, 2, 4, 5].map(|bar| kick(bar, 127));
+    let told = measure(&song_at(240, 5, bars.to_vec()), &Kit::default());
+    assert_eq!((told.different_bars, told.longest_run), (2, report::Run { bars: 2, from: 1 }));
+    // Another lane, row, key or length makes a bar different too.
+    let bars =
+        [(KICK, 1, "C4", 5), (SUB, 1, "C4", 5), (KICK, 2, "C4", 5), (KICK, 1, "D4", 5), (KICK, 1, "C4", 6)];
+    let bars = (1..).zip(bars).map(|(bar, (lane, row, key, ticks))| note(lane, bar, row, key, ticks));
+    let told = measure(&song_at(240, 5, bars.collect()), &Kit::default());
+    assert_eq!((told.different_bars, told.longest_run), (5, report::Run { bars: 1, from: 1 }));
+    assert_eq!((told.map[0].as_str(), told.map[4].as_str()), ("x.xxx", ".x..."));
+}
+
+/// The bars and rows of the notes of a lane that the next one cuts, in the whole song.
+fn cut(lane: u8, kit: &Kit, notes: &[Note]) -> Vec<(u16, u8)> {
+    let bars = notes.iter().map(|note| note.start / 96 + 1).max().unwrap();
+    let told = measure(&song(bars as u16, notes.to_vec()), kit);
+    told.whole.lanes[usize::from(lane)].cut.iter().map(|place| (place.bar, place.row)).collect()
+}
+
+#[test]
+fn a_note_that_the_next_one_cuts_is_told() {
+    // Row 5 begins 24 ticks after row 1.
+    let kit = Kit::default();
+    let subs = |ticks, second| cut(SUB, &kit, &[note(SUB, 1, 1, "F1", ticks), note(SUB, 1, 5, second, 5)]);
+    assert_eq!(subs(30, "G1"), [(1, 1)]);
+    assert_eq!(subs(24, "G1"), []);
+    // The same key struck again ends the note, as the song itself has it.
+    assert_eq!(subs(30, "F1"), []);
+    // Two keys of a lane at the same time: only one of them sounds.
+    assert_eq!(cut(SUB, &kit, &[note(SUB, 2, 3, "F1", 5), note(SUB, 2, 3, "G1", 5)]), [(2, 3)]);
+    // It is told where the note is that is cut: here in bar 8, the last one of its section.
+    let notes = vec![note(SUB, 8, 16, "F1", 7), note(SUB, 9, 1, "G1", 5)];
+    let told = measure(&song_at(240, 9, notes), &kit);
+    let places = [&told.sections[0], &told.sections[1], &told.whole].map(|part| part.lanes[4].cut.clone());
+    let place = report::Place { bar: 8, row: 16 };
+    assert_eq!(places, [vec![place.clone()], vec![], vec![place]]);
+}
+
+#[test]
+fn a_sound_that_is_over_is_not_cut() {
+    // 0.05 seconds of a tone, alone and with 1 second behind it that is 60 dB lower.
+    let tone = sine(1000.0, 0.8);
+    let short = tone[..2205].to_vec();
+    let quiet = tone.iter().take(44100).map(|x| x * 0.001);
+    let long = short.iter().copied().chain(quiet).collect();
+    for sound in [short, long] {
+        let kit = self::kit(&[(0, sound)]);
+        let kicks = |key, row| cut(KICK, &kit, &[note(KICK, 1, 1, key, 30), note(KICK, 1, row, "D4", 5)]);
+        assert_eq!(kicks("C4", 2), []);
+        // Two octaves lower it lasts 0.2 seconds, and row 2 begins after 0.125.
+        assert_eq!(kicks("C2", 2), [(1, 1)]);
+        assert_eq!(kicks("C2", 5), []);
+    }
+    // A slice of a break ends by itself. At 120 BPM a row has 0.125 seconds, two have 0.25.
+    let slices = |seconds: f64, rows: u32| {
+        let kit = kit(&[(3, tone[..(seconds * 44100.0) as usize].to_vec())]);
+        cut(BREAK, &kit, &[note(BREAK, 1, 1, "C4", 90), note(BREAK, 1, 1 + rows, "C#4", 90)])
+    };
+    assert_eq!(slices(2.0, 1), []);
+    assert_eq!(slices(2.1, 1), []); // 0.3 ticks too long: not a whole one
+    assert_eq!(slices(2.5, 1), [(1, 1)]);
+    assert_eq!(slices(2.5, 2), []);
+}
+
+#[test]
+fn kicks_that_sound_with_a_bass_are_counted() {
+    let kicks = [1, 2].into_iter().flat_map(|bar| [1, 5, 9, 13].map(|row| note(KICK, bar, row, "C4", 5)));
+    let with = |basses: &[Note]| {
+        let song = song_at(240, 2, kicks.clone().chain(basses.iter().copied()).collect());
+        measure(&song, &kit(&[(0, flat(0.5))]))
+    };
+    let kick = |sub: &[u16], times, reese: &[u16]| report::Kick {
+        notes: 8,
+        with: vec![
+            report::With { lane: "Sub", times, bars: sub.to_vec() },
+            report::With { lane: "Reese", times: reese.len(), bars: reese.to_vec() },
+        ],
+    };
+    // Sub sounds until the second kick begins. Reese begins when no kick sounds.
+    let told = with(&[note(SUB, 1, 1, "F1", 24), note(REESE, 2, 6, "F2", 5)]);
+    assert_eq!(told.whole.kick, kick(&[1], 1, &[]));
+    // One tick more, and it meets the second one. Reese in both bars.
+    let reeses = [note(REESE, 1, 9, "F2", 5), note(REESE, 2, 13, "F2", 5)];
+    let told = with(&[&[note(SUB, 1, 1, "F1", 25)], &reeses[..]].concat());
+    assert_eq!(told.whole.kick, kick(&[1], 2, &[1, 2]));
+    // From tick 5 on there is no kick. A bass from the bar before counts.
+    let late = Note { start: 5, ..note(SUB, 1, 1, "F1", 19) };
+    assert_eq!(with(&[late]).whole.kick, kick(&[], 0, &[]));
+    assert_eq!(with(&[Note { start: 4, ..late }]).whole.kick, kick(&[1], 1, &[]));
+    assert_eq!(with(&[note(SUB, 1, 15, "F1", 13)]).whole.kick, kick(&[2], 1, &[]));
+    // Each section has its own kicks. The bass of bar 8 sounds until the first one of bar 9.
+    let notes = vec![note(KICK, 8, 9, "C4", 5), note(SUB, 8, 15, "F1", 13), note(KICK, 9, 1, "C4", 5)];
+    let told = measure(&song_at(240, 9, notes), &Kit::default());
+    let kicks =
+        [&told.sections[0], &told.sections[1]].map(|part| (part.kick.notes, part.kick.with[0].bars.clone()));
+    assert_eq!(kicks, [(1, vec![]), (1, vec![9])]);
 }
 
 #[test]

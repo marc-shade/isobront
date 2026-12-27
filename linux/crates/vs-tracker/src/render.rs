@@ -197,6 +197,18 @@ impl Voice {
     }
 }
 
+/// The samples that a strike of this key plays when nothing ends it, in their
+/// order, and how many of them it plays in a second.
+pub(crate) fn struck(kit: &Kit, lane: usize, key: u8) -> (Vec<f64>, f64) {
+    let (wave, rate) = (&kit.slots[lane], RATES[0]);
+    let voice = Voice::new(wave, rate, lane, key, 127);
+    let mut samples: Vec<f64> = wave.pcm[voice.start..voice.end].iter().map(|&x| x.into()).collect();
+    if voice.reverse {
+        samples.reverse();
+    }
+    (samples, voice.step * f64::from(rate))
+}
+
 /// One sampler voice per lane, with a short de-click overlap at each retrigger.
 pub struct Player {
     kit: Kit,
