@@ -20,7 +20,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Instant,
 };
-use vs_engine::{Command, Control, Engine, Link, Motion, Playback, Refusal, State};
+use vs_engine::{Command, Control, Engine, Link, Motion, Playback, Refusal, SongCommand, State};
 use vs_link::{
     Desk, JoyFile, Kept, MikroAt, MikroHost, MixFiles, OutputKeeper, RouteFiles, SendError, SongFiles, Sounds,
 };
@@ -568,6 +568,12 @@ impl Console {
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => {
                     for command in self.arrange.ui(ui, &state, desk, free) {
+                        if let Command::Song(SongCommand::Saved { name, .. }) = &command {
+                            match self.tracker.song_saved(name, state.session.name.as_deref()) {
+                                Ok(None) => {}
+                                Ok(Some(text)) | Err(text) => self.complain(ui, text),
+                            }
+                        }
                         if self.offline && self.tracker.arrange_command(&state, &command) {
                             ui.ctx().request_repaint();
                         } else {

@@ -280,6 +280,14 @@ impl Tracker {
         self.songs = Songs::at(files);
     }
 
+    /// ARRANGE saved the song under `name`; `before` is the name it had. The
+    /// kit belongs to the song as its notes do, so its note is written too.
+    /// What comes back is for the window to say.
+    pub(super) fn song_saved(&mut self, name: &str, before: Option<&str>) -> Result<Option<String>> {
+        let kit = self.kit.is_some().then(|| self.kits.playing());
+        self.songs.saved_elsewhere(name, before, kit.as_ref())
+    }
+
     /// A song that is opened brings the kit it was saved with: on every page,
     /// and whoever opened it. In a window that did not use the Tracker yet,
     /// the kit waits until it is set up. The kit that the settings keep for
@@ -623,9 +631,16 @@ impl Tracker {
                     ui.ctx().request_repaint();
                 }
             }
+            ui.separator();
+            let kit = self.kits.playing();
+            if let Some((saved, told)) = self.songs.save_ui(ui, session, &kit, can_edit && !busy) {
+                cmd.extend(saved.map(Command::Song));
+                self.deck.tell(told);
+                ui.ctx().request_repaint();
+            }
             let name = session.name.as_deref().unwrap_or("Untitled");
             let dirty = if session.unsaved { " *" } else { "" };
-            ui.colored_label(theme::DIM, format!("{name}{dirty}    /    Open and save in Arrange [6]"));
+            ui.colored_label(theme::DIM, format!("{name}{dirty}"));
         });
         if let Some(opened) = self.pending.take() {
             if session.unsaved {

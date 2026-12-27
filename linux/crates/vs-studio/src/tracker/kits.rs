@@ -3,7 +3,7 @@
 use crate::theme;
 use egui::{ComboBox, Id, Popup, RichText, Ui};
 use std::path::{Path, PathBuf};
-use vs_link::kits_folder;
+use vs_link::{KitNote, kits_folder};
 use vs_tracker::{KitFolder, kit_folders};
 
 /// The line of the list for the built-in kit.
@@ -32,6 +32,15 @@ pub(super) struct Kits {
     trouble: Option<String>,
     /// The window did not say that on the page that is open.
     untold: bool,
+}
+
+/// The kit that plays, as a song is saved with it.
+pub(super) struct Playing {
+    pub note: KitNote,
+    /// How a message names it: "the kit Bright", "the Factory kit".
+    pub named: String,
+    /// A lane has a sound of its own. No note keeps that.
+    pub changed: bool,
 }
 
 /// What the user chose in the list.
@@ -66,6 +75,15 @@ impl Kits {
     pub fn title(&self) -> String {
         let name = self.chosen.as_ref().map_or(FACTORY, |kit| kit.label.as_str());
         format!("{name}{}", if self.changed { " (changed)" } else { "" })
+    }
+
+    /// What a song that is saved now notes.
+    pub fn playing(&self) -> Playing {
+        let (note, named) = match &self.chosen {
+            Some(kit) => (KitNote::Folder(kit.path.clone()), format!("the kit {}", kit.label)),
+            None => (KitNote::BuiltIn, format!("the {FACTORY}")),
+        };
+        Playing { note, named, changed: self.changed }
     }
 
     /// The list. The folders are read when it opens, so a kit that was

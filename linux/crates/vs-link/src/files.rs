@@ -401,10 +401,15 @@ fn put_kit(path: &Path, name: &str, kit: Option<&KitNote>) -> Result<(), String>
     let Some(kit) = kit else {
         return fs::remove_file(path).or_else(not_there).map_err(|e| told(path, &e));
     };
-    let line = kit.line().ok_or_else(|| {
-        format!("The kit of \"{name}\" is not noted: the name of its folder is not one line of text.")
-    })?;
-    put(path, format!("{line}\nThe kit that the song beside this file was saved with.\n").as_bytes(), false)
+    let line = kit.line().ok_or_else(|| "the name of its folder is not one line of text.".to_owned());
+    line.and_then(|line| {
+        put(
+            path,
+            format!("{line}\nThe kit that the song beside this file was saved with.\n").as_bytes(),
+            false,
+        )
+    })
+    .map_err(|why| format!("The kit of \"{name}\" is not noted: {why}"))
 }
 
 /// Saved songs by name: MIDI files.

@@ -1978,6 +1978,320 @@ fn a_song_opened_before_the_tracker_was_used_has_its_kit_when_the_tracker_is() {
     );
 }
 
+/// The field for the name of the song on the Tracker page. "Save" is beside it.
+const NAME: &str = "Name";
+/// What Save says when a sound was put on a lane since the kit was loaded.
+const NOT_KEPT: &str = "The single sound on a lane is not kept.";
+
+/// Another name in that field.
+fn type_name(room: &mut Room, name: &str) {
+    room.w.get_by_label(NAME).focus();
+    room.w.run_steps(2);
+    room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    room.w.run_steps(2);
+    room.w.get_by_label(NAME).type_text(name);
+    room.w.run_steps(2);
+}
+
+fn drop_on(room: &mut Room, path: &Path) {
+    room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(path.to_owned())));
+}
+
+#[test]
+fn a_song_is_saved_on_the_tracker_page_with_its_kit() {
+    alone("a_song_is_saved_on_the_tracker_page_with_its_kit", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        for offline in [false, true] {
+            _ = fs::remove_dir_all(dir.join("songs"));
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            room.click(KIT);
+            room.click("Bright");
+            room.until("the kit", |room| room.value(KIT) == "Bright");
+            room.bench.kick(0, 0);
+            room.step();
+            // A song that has no name yet has none to be saved under.
+            assert_eq!(room.value(NAME), "");
+            assert!(!room.enabled("Save"));
+            type_name(&mut room, " Night ");
+            assert!(room.enabled("Save"));
+            room.click("Save");
+            room.until("the message", |room| room.shows("Saved Night."));
+            let session = room.bench.state().session.clone();
+            assert_eq!(
+                (session.name.as_deref(), session.unsaved),
+                (Some("Night"), false),
+                "offline {offline}"
+            );
+            let (file, moves) = library(dir).load("Night").unwrap();
+            assert_eq!((&file.song, moves), (&*session.song, session.moves));
+            assert_eq!(library(dir).kit("Night"), Ok(Some(KitNote::Folder(bright.clone()))));
+            assert_eq!(library(dir).names().unwrap(), ["Night"]);
+            // The song has its name now, so it is saved again without a question.
+            assert_eq!(room.value(NAME), "Night");
+            room.click("Factory");
+            room.bench.kick(0, 4);
+            room.step();
+            room.click("Save");
+            room.until("the note", |_| library(dir).kit("Night") == Ok(Some(KitNote::BuiltIn)));
+            room.until("the song", |room| !room.bench.state().session.unsaved);
+            assert!(!room.shows("Replace"));
+            // The field follows the song that is open.
+            room.bench.change(SongCommand::New { confirmed: true });
+            room.draw(40);
+            assert_eq!(room.value(NAME), "");
+            opened_from_outside(&mut room, dir, "Night");
+            room.draw(40);
+            assert_eq!(room.value(NAME), "Night");
+        }
+    });
+}
+
+#[test]
+fn save_notes_a_changed_kit_without_the_single_sound_and_says_so() {
+    alone("save_notes_a_changed_kit_without_the_single_sound_and_says_so", file_and_null, |dir| {
+        let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+        kit_at(&bright, 100);
+        kit_at(&soft, 37);
+        let mut room = Room::connected(dir);
+        room.click(KIT);
+        room.click("Bright");
+        drop_on(&mut room, &soft.join("01.wav"));
+        room.until("the dropped file", |room| room.shows("Loaded 01.wav on Kick."));
+        assert_eq!(room.value(KIT), "Bright (changed)");
+        type_name(&mut room, "Night");
+        room.click("Save");
+        room.until("the message", |room| room.shows(&format!("Saved Night with the kit Bright. {NOT_KEPT}")));
+        assert_eq!(library(dir).kit("Night"), Ok(Some(KitNote::Folder(bright.clone()))));
+        // The same with the built-in kit.
+        room.click("Factory");
+        drop_on(&mut room, &soft.join("01.wav"));
+        room.until("the dropped file", |room| room.shows("Loaded 01.wav on Kick."));
+        room.click("Save");
+        room.until("the message", |room| {
+            room.shows(&format!("Saved Night with the Factory kit. {NOT_KEPT}"))
+        });
+        assert_eq!(library(dir).kit("Night"), Ok(Some(KitNote::BuiltIn)));
+        // A kit as it was loaded is all that the song has: nothing to say.
+        room.click("Factory");
+        room.click("Save");
+        room.until("the message", |room| room.shows("Saved Night."));
+        assert!(!room.shows(NOT_KEPT));
+    });
+}
+
+#[test]
+fn save_asks_before_it_replaces_another_song_and_refuses_a_name_that_is_no_file() {
+    alone(
+        "save_asks_before_it_replaces_another_song_and_refuses_a_name_that_is_no_file",
+        file_and_null,
+        |dir| {
+            let bright = dir.join("kits/Bright");
+            kit_at(&bright, 100);
+            let mut room = Room::offline(dir);
+            let own = room.bench.state().session.song.bars();
+            saved(dir, "Other", own + 1, Some(KitNote::BuiltIn));
+            let bars = |name: &str| library(dir).load(name).unwrap().0.song.bars();
+            room.click(KIT);
+            room.click("Bright");
+            room.bench.kick(0, 0);
+            room.step();
+            // A name that no file can have: said, and nothing is written.
+            for bad in ["a/b", ".hidden"] {
+                type_name(&mut room, bad);
+                room.click("Save");
+                room.until("the answer", |room| {
+                    room.shows(&format!("\"{bad}\" cannot be the name of a file."))
+                });
+                let session = room.bench.state().session.clone();
+                assert_eq!((session.name, session.unsaved), (None, true), "{bad}");
+            }
+            assert_eq!(library(dir).names().unwrap(), ["Other"]);
+            // The file of another song: asked first.
+            let question = "Replace \"Other\"?";
+            type_name(&mut room, "Other");
+            room.click("Save");
+            room.until("the question", |room| room.shows(question));
+            assert!(room.shows("Another song is saved under this name. It would be replaced."));
+            room.click("Cancel");
+            room.draw(40);
+            assert!(!room.shows(question));
+            assert_eq!((bars("Other"), library(dir).kit("Other")), (own + 1, Ok(Some(KitNote::BuiltIn))));
+            assert!(room.bench.state().session.unsaved);
+            // The window does not ask again by itself.
+            room.draw(100);
+            assert!(!room.shows(question));
+            room.click("Save");
+            room.until("the question", |room| room.shows(question));
+            room.click("Replace");
+            room.until("the message", |room| room.shows("Saved Other."));
+            assert_eq!(
+                (bars("Other"), library(dir).kit("Other")),
+                (own, Ok(Some(KitNote::Folder(bright.clone()))))
+            );
+            assert_eq!(SongFiles::read(&dir.join("songs/Other.bak")).unwrap().song.bars(), own + 1);
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.name.as_deref(), session.unsaved), (Some("Other"), false));
+            assert!(!room.shows(question));
+            // The question is about the song that was open. When another
+            // song comes, from another program too, it is not asked of that one.
+            saved(dir, "Third", own + 2, None);
+            type_name(&mut room, "Third");
+            room.click("Save");
+            room.until("the question", |room| room.shows("Replace \"Third\"?"));
+            opened_from_outside(&mut room, dir, "Third");
+            room.draw(40);
+            assert!(!room.shows("Replace \"Third\"?"));
+            assert_eq!(bars("Third"), own + 2);
+            assert!(!dir.join("songs/Third.bak").exists());
+        },
+    );
+}
+
+#[test]
+fn a_kit_whose_folder_cannot_be_noted_is_said_at_save() {
+    alone("a_kit_whose_folder_cannot_be_noted_is_said_at_save", file_and_null, |dir| {
+        let odd = dir.join(OsStr::from_bytes(b"elsewhere/No\xfftext"));
+        kit_at(&odd, 90);
+        let mut room = Room::connected(dir);
+        type_name(&mut room, "Night");
+        room.click("Save");
+        room.until("the note", |_| library(dir).kit("Night") == Ok(Some(KitNote::BuiltIn)));
+        drop_on(&mut room, &odd);
+        room.until("the dropped folder", |room| room.shows("Loaded kit No?text."));
+        room.bench.kick(0, 0);
+        room.step();
+        room.click("Save");
+        room.until("the message", |room| room.shows("Saved Night. The kit of \"Night\" is not noted: "));
+        // The song is saved all the same. The note of the save before would
+        // name a kit that the song does not have any more, so it went.
+        let session = room.bench.state().session.clone();
+        assert_eq!((session.name.as_deref(), session.unsaved), (Some("Night"), false));
+        assert_eq!(library(dir).load("Night").unwrap().0.song, *session.song);
+        assert_eq!(library(dir).kit("Night"), Ok(None));
+        // What cannot be taken away either stays, and that is said.
+        fs::create_dir(dir.join("songs/Night.kit")).unwrap();
+        room.bench.kick(0, 4);
+        room.step();
+        room.click("Save");
+        room.until("the message", |room| {
+            room.shows("is not noted: ") && room.shows("The note that was there before stays.")
+        });
+        assert!(!room.bench.state().session.unsaved);
+        assert!(library(dir).kit("Night").is_err());
+    });
+}
+
+#[test]
+fn save_waits_while_the_song_plays() {
+    alone("save_waits_while_the_song_plays", file_and_null, |dir| {
+        saved(dir, "Other", 5, None);
+        let mut room = Room::connected(dir);
+        two_bars(&mut room);
+        room.pads();
+        type_name(&mut room, "Other");
+        assert!(room.enabled("Save"));
+        room.click("Save");
+        room.until("the question", |room| room.shows("Replace \"Other\"?"));
+        assert!(room.enabled("Replace"));
+        // What plays is not saved over another song, and not at all.
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.draw(30);
+        assert!(!room.enabled("Replace") && !room.enabled("Save"));
+        assert!(room.shows("Stop the song first."));
+        room.play();
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(30);
+        assert!(room.enabled("Replace") && room.enabled("Save"));
+        room.click("Cancel");
+        room.draw(30);
+        assert_eq!(library(dir).load("Other").unwrap().0.song.bars(), 5);
+    });
+}
+
+#[test]
+fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_otherwise() {
+    alone(
+        "save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_otherwise",
+        file_and_null,
+        |dir| {
+            let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+            kit_at(&bright, 100);
+            kit_at(&soft, 37);
+            let note = |name: &str| library(dir).kit(name);
+            let save_as = |room: &mut Room, name: &str| {
+                room.w.get_by_label("Song").focus();
+                room.w.run_steps(3);
+                room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+                room.w.run_steps(2);
+                room.w.get_by_label("Song").type_text(name);
+                room.w.run_steps(3);
+                room.click("Save");
+                room.until("the song", |room| {
+                    let session = room.bench.state().session.clone();
+                    session.name.as_deref() == Some(name) && !session.unsaved
+                });
+                room.draw(40);
+            };
+            // The Tracker is in use with a kit, and the song is saved on page 6.
+            let mut room = Room::connected(dir);
+            room.click(KIT);
+            room.click("Bright");
+            room.bench.kick(0, 0);
+            press(&mut room.w, Key::Num6);
+            save_as(&mut room, "Night");
+            assert_eq!(note("Night"), Ok(Some(KitNote::Folder(bright.clone()))));
+            assert!(!room.shows(NOT_KEPT));
+            // With a sound of its own on a lane, that page says what is not kept.
+            press(&mut room.w, Key::Num8);
+            room.click("Factory");
+            drop_on(&mut room, &soft.join("01.wav"));
+            room.until("the dropped file", |room| room.shows("Loaded 01.wav on Kick."));
+            room.bench.kick(0, 4);
+            press(&mut room.w, Key::Num6);
+            save_as(&mut room, "Night");
+            assert!(room.shows(&format!("The song Night notes the Factory kit. {NOT_KEPT}")));
+            assert_eq!(note("Night"), Ok(Some(KitNote::BuiltIn)));
+            drop(room);
+
+            // A window that did not use the Tracker has no kit to note. The
+            // settings keep another kit: it is not the song's.
+            library(dir).note_kit("Night", Some(&KitNote::Folder(bright.clone()))).unwrap();
+            saved(dir, "Plain", 3, None);
+            saved(dir, "Taken", 3, Some(KitNote::BuiltIn));
+            kept_kit(dir, &soft);
+            let mut room = Room::started(dir, false, false);
+            press(&mut room.w, Key::Num6);
+            opened_from_outside(&mut room, dir, "Night");
+            room.bench.kick(0, 8);
+            save_as(&mut room, "Night");
+            assert_eq!(note("Night"), Ok(Some(KitNote::Folder(bright.clone()))), "left as it is");
+            // Under another name the song keeps its kit.
+            save_as(&mut room, "Copy");
+            assert_eq!(note("Copy"), Ok(Some(KitNote::Folder(bright.clone()))));
+            // A song without a note leaves none of the song that it replaces.
+            opened_from_outside(&mut room, dir, "Plain");
+            room.w.get_by_label("Song").focus();
+            room.w.run_steps(3);
+            room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+            room.w.run_steps(2);
+            room.w.get_by_label("Song").type_text("Taken");
+            room.w.run_steps(3);
+            room.click("Save");
+            room.until("the question", |room| room.shows("Replace \"Taken\"?"));
+            room.click("Replace");
+            room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Taken"));
+            room.draw(40);
+            assert_eq!(note("Taken"), Ok(None));
+            // The song that is open when the Tracker comes into use has its kit.
+            opened_from_outside(&mut room, dir, "Copy");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Bright");
+        },
+    );
+}
+
 struct Tap(fs::File);
 
 impl Tap {

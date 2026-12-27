@@ -268,7 +268,7 @@ fn a_kit_note_that_cannot_be_written_or_read_says_so() {
     for folder in ["/kits/two\nlines".into(), "/kits/two\rlines".into(), no_text, "".into()] {
         let bad = KitNote::Folder(folder.into());
         let why = files.note_kit("Night", Some(&bad)).unwrap_err();
-        assert!(why.contains("Night"), "{why}");
+        assert!(why.starts_with("The kit of \"Night\" is not noted: "), "{why}");
         assert_eq!(files.kit("Night"), Ok(None), "nothing was written");
     }
     assert!(files.note_kit("a/b", Some(&KitNote::BuiltIn)).is_err());
@@ -285,6 +285,11 @@ fn a_kit_note_that_cannot_be_written_or_read_says_so() {
     // A note that is much too long is not read to its end.
     fs::write(dir.join("Night.kit"), format!("folder /{}\n", "x".repeat(100_000))).unwrap();
     assert!(files.kit("Night").unwrap_err().contains("Night.kit"));
+    // A note that the disk does not take says the same as one that is no text.
+    fs::remove_file(dir.join("Night.kit")).unwrap();
+    fs::create_dir(dir.join("Night.kit")).unwrap();
+    let why = files.note_kit("Night", Some(&KitNote::BuiltIn)).unwrap_err();
+    assert!(why.starts_with("The kit of \"Night\" is not noted: ") && why.contains("Night.kit"), "{why}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
