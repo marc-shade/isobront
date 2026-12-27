@@ -268,6 +268,7 @@ impl Console {
     /// With songs in another place too.
     #[must_use]
     pub fn with_songs(mut self, songs: SongFiles) -> Self {
+        self.tracker.songs_at(Ok(SongFiles::at(songs.folder().into())));
         self.arrange = Arrange::new(Ok(songs));
         self
     }

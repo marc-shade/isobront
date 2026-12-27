@@ -28,7 +28,9 @@ use vs_engine::{
     Button, Command, Control, Engine, Link as Status, Local, MikroMode, Motion, Pass, Playback, PrintPlan,
     PrintTarget, Question, Record, Refusal, Song, SongCommand, State, Touch, Value,
 };
-use vs_link::{Desk, JoyFile, Kept, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
+use vs_link::{
+    Desk, JoyFile, Kept, KitNote, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target,
+};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
 use vs_studio::{
     console::Console,
@@ -1780,6 +1782,202 @@ fn a_kept_kit_and_a_kept_screen_are_both_there_after_the_start() {
 }
 
 /// The reader of the pipe. Until it is there, the output does not open.
+/// The songs of a window of these tests.
+fn library(dir: &Path) -> SongFiles {
+    SongFiles::at(dir.join("songs"))
+}
+
+/// A song of so many bars in the library, and the kit that is noted for it.
+fn saved(dir: &Path, name: &str, bars: u16, kit: Option<KitNote>) {
+    let song = serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": 120, "events": [] }));
+    library(dir).save(name, &song.unwrap(), true).unwrap();
+    library(dir).note_kit(name, kit.as_ref()).unwrap();
+}
+
+/// Opens a saved song as `vsctl song open` does: the engine gets it, and no
+/// page of the window is used.
+fn opened_from_outside(room: &mut Room, dir: &Path, name: &str) {
+    let (opened, moves) = library(dir).load(name).unwrap();
+    room.bench.change(SongCommand::Open {
+        name: Some(name.into()),
+        song: opened.song,
+        moves,
+        confirmed: true,
+    });
+    room.step();
+}
+
+/// The settings of these tests: the line output, and this kit from the last time.
+fn kept_kit(dir: &Path, folder: &Path) -> serde_json::Value {
+    let kept = serde_json::json!({ "output": { "route": "line" }, "tracker_kit": folder });
+    fs::write(dir.join("settings.json"), kept.to_string()).unwrap();
+    kept
+}
+
+#[test]
+fn a_song_brings_its_kit_whoever_opens_it() {
+    alone("a_song_brings_its_kit_whoever_opens_it", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+        let (bright_kit, soft_kit) = (kit_at(&bright, 100), kit_at(&soft, 37));
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright.clone())));
+        saved(dir, "Stock", 2, Some(KitNote::BuiltIn));
+        saved(dir, "Plain", 3, None);
+        for offline in [false, true] {
+            // The kit of the last time is another one.
+            let kept = kept_kit(dir, &soft);
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &soft_kit, "kept");
+            // With the recorder the page of the mixer is open: the Tracker's is not drawn.
+            opened_from_outside(&mut room, dir, "Night");
+            strikes_as(&mut room, &analog, &bright_kit, "the kit of the song");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Bright", "offline {offline}");
+            assert!(!room.shows("was not loaded"));
+            // A song without a note, and one without a name, leave the kit.
+            opened_from_outside(&mut room, dir, "Plain");
+            assert_eq!(room.bench.state().session.song.bars(), 3);
+            strikes_as(&mut room, &analog, &bright_kit, "a song without a kit");
+            room.bench.change(SongCommand::New { confirmed: true });
+            strikes_as(&mut room, &analog, &bright_kit, "a new song");
+            assert_eq!(room.value(KIT), "Bright");
+            // The built-in kit is noted too.
+            opened_from_outside(&mut room, dir, "Stock");
+            strikes_as(&mut room, &analog, &Kit::default(), "the built-in kit of the song");
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            // No song changed the kit of the next start. The user's choice does.
+            room.draw(300);
+            assert_eq!(settings(dir), kept, "left as it is");
+            room.click(KIT);
+            room.click("Bright");
+            room.until("the settings", |_| settings(dir)["tracker_kit"] == bright.to_str().unwrap());
+            // The same song again brings its kit again.
+            opened_from_outside(&mut room, dir, "Stock");
+            strikes_as(&mut room, &analog, &Kit::default(), "the song opened again");
+            room.draw(300);
+            assert_eq!(settings(dir)["tracker_kit"], bright.to_str().unwrap());
+            drop(room);
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &bright_kit, "the next start");
+        }
+    });
+}
+
+#[test]
+fn a_song_whose_kit_cannot_be_loaded_plays_the_built_in_sounds_and_says_so() {
+    alone("a_song_whose_kit_cannot_be_loaded_plays_the_built_in_sounds_and_says_so", file_and_null, |dir| {
+        let analog = dir.join("analog.raw");
+        let bright = dir.join("kits/Bright");
+        let bright_kit = kit_at(&bright, 100);
+        let (gone, empty) = (dir.join("kits/Gone"), dir.join("kits/Empty"));
+        fs::create_dir_all(&empty).unwrap();
+        saved(dir, "Away", 2, Some(KitNote::Folder(gone.clone())));
+        saved(dir, "Hollow", 2, Some(KitNote::Folder(empty.clone())));
+        saved(dir, "Odd", 2, None);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright.clone())));
+        let note = dir.join("songs/Odd.kit");
+        fs::write(&note, "what is this\n").unwrap();
+        let cases = [
+            (
+                "Away",
+                format!("The kit {} of the song Away", gone.display()),
+                "Kit directory missing: ".to_owned(),
+            ),
+            (
+                "Hollow",
+                format!("The kit {} of the song Hollow", empty.display()),
+                "No samples found.".to_owned(),
+            ),
+            (
+                "Odd",
+                "The kit of the song Odd".to_owned(),
+                format!("{}: This file does not say", note.display()),
+            ),
+        ];
+        for (n, (song, which, why)) in cases.iter().enumerate() {
+            let offline = n == 1;
+            let line = format!("{which} was not loaded, so the built-in sounds play. {why}");
+            let kept = kept_kit(dir, &bright);
+            let mut room = Room::started(dir, offline, true);
+            room.until("the output for the pads", |room| room.local().open);
+            strikes_as(&mut room, &analog, &bright_kit, "kept");
+            assert!(!room.shows("was not loaded"));
+            opened_from_outside(&mut room, dir, song);
+            // The window says it on the page that is open, which is the one
+            // of the mixer with the recorder. The reason is on page 8 only.
+            room.until("the notice", |room| room.shows(NOT_LOADED));
+            assert_eq!(room.shows(&line), offline, "{line}");
+            strikes_as(&mut room, &analog, &Kit::default(), &line);
+            room.until("the end of the notice", |room| !room.shows(NOT_LOADED));
+            // On page 8 it stays below the list.
+            press(&mut room.w, Key::Num8);
+            assert!(room.shows(&line), "{line}");
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+            room.draw(300);
+            assert_eq!(settings(dir), kept, "left as it is");
+            // It goes with a song whose kit is there.
+            opened_from_outside(&mut room, dir, "Night");
+            strikes_as(&mut room, &analog, &bright_kit, "the next song");
+            assert!(!room.shows("was not loaded"));
+            assert_eq!(room.value(KIT), "Bright");
+        }
+    });
+}
+
+#[test]
+fn a_song_opened_before_the_tracker_was_used_has_its_kit_when_the_tracker_is() {
+    alone(
+        "a_song_opened_before_the_tracker_was_used_has_its_kit_when_the_tracker_is",
+        file_and_null,
+        |dir| {
+            let analog = dir.join("analog.raw");
+            let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+            let (bright_kit, _soft_kit) = (kit_at(&bright, 100), kit_at(&soft, 37));
+            saved(dir, "Night", 2, Some(KitNote::Folder(bright.clone())));
+            saved(dir, "Plain", 3, None);
+            saved(dir, "Away", 2, Some(KitNote::Folder(dir.join("kits/Gone"))));
+            let kept = kept_kit(dir, &soft);
+            // The window with the recorder shows the mixer. Nothing of the Tracker runs yet.
+            let mut room = Room::started(dir, false, false);
+            room.draw(60);
+            opened_from_outside(&mut room, dir, "Night");
+            // A song without a note leaves the kit, here as later.
+            opened_from_outside(&mut room, dir, "Plain");
+            room.bench.change(SongCommand::New { confirmed: true });
+            room.draw(60);
+            assert!(!room.local().open);
+            room.pads();
+            strikes_as(&mut room, &analog, &bright_kit, "the kit of the song, not the kept one");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Bright");
+            assert_eq!(settings(dir), kept, "left as it is");
+            drop(room);
+
+            // The page of the Tracker sets it up as well as the pads do.
+            let mut room = Room::started(dir, false, false);
+            opened_from_outside(&mut room, dir, "Night");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Bright");
+            drop(room);
+
+            // A kit that is gone is told when the Tracker is used, and not before.
+            let mut room = Room::started(dir, false, false);
+            opened_from_outside(&mut room, dir, "Night");
+            opened_from_outside(&mut room, dir, "Away");
+            room.draw(120);
+            assert!(!room.shows(NOT_LOADED));
+            room.pads();
+            room.until("the notice", |room| room.shows(NOT_LOADED));
+            strikes_as(&mut room, &analog, &Kit::default(), "the built-in kit for the song");
+            press(&mut room.w, Key::Num8);
+            assert!(room.shows("of the song Away was not loaded, so the built-in sounds play."));
+            assert_eq!(room.value(KIT), FACTORY_KIT);
+        },
+    );
+}
+
 struct Tap(fs::File);
 
 impl Tap {

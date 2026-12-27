@@ -4,11 +4,13 @@ mod grid;
 mod kits;
 mod outputs;
 mod pads;
+mod songs;
 pub(crate) mod transfer;
 
 use self::deck::Deck;
 pub(crate) use self::deck::STALLED;
 use self::kits::{Choice, Kits};
+use self::songs::{Noted, Songs};
 use crate::{adjust::presses, theme};
 use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
 use std::{
@@ -21,7 +23,7 @@ use std::{
 use vs_engine::{
     Clip, Command, Opened, Playback, PrintTarget, Session, Song, SongCommand, State, TEMPI, key_name,
 };
-use vs_link::{Desk, OutputKeeper, SongFiles, Sounds};
+use vs_link::{Desk, KitNote, OutputKeeper, SongFiles, Sounds};
 use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
 
 fn lane_ink(lane: usize) -> Color32 {
@@ -249,6 +251,9 @@ pub struct Tracker {
     deck: Deck,
     kit: Option<Kit>,
     kits: Kits,
+    songs: Songs,
+    /// The kit of the song that came before the Tracker was set up.
+    due: Option<Noted>,
     export: Option<JoinHandle<Result<String>>>,
     need_discard: Option<(u64, Opened)>,
     pending: Option<Opened>,
@@ -264,6 +269,49 @@ impl Tracker {
                 self.deck.tell(Err(why));
             }
             self.kept_kit();
+            if let Some(noted) = self.due.take() {
+                self.song_kit(noted);
+            }
+        }
+    }
+
+    /// With songs in another place.
+    pub(super) fn songs_at(&mut self, files: Result<SongFiles>) {
+        self.songs = Songs::at(files);
+    }
+
+    /// A song that is opened brings the kit it was saved with: on every page,
+    /// and whoever opened it. In a window that did not use the Tracker yet,
+    /// the kit waits until it is set up. The kit that the settings keep for
+    /// the next start stays the user's own choice.
+    fn song_came(&mut self, session: &Session) {
+        let Some(noted) = self.songs.came(session) else { return };
+        if self.kit.is_some() {
+            self.song_kit(noted);
+        } else {
+            self.due = Some(noted);
+        }
+    }
+
+    /// A kit that cannot be loaded leaves the built-in sounds, because the
+    /// kit of the song before is not the one of this song.
+    fn song_kit(&mut self, (song, note): Noted) {
+        let (which, loaded) = match note {
+            Ok(KitNote::BuiltIn) => (String::new(), Ok((Kit::default(), None))),
+            Ok(KitNote::Folder(folder)) => {
+                (format!(" {}", folder.display()), Kit::load(&folder).map(|kit| (kit, Some(folder))))
+            }
+            Err(why) => (String::new(), Err(why)),
+        };
+        match loaded {
+            Ok((kit, folder)) => self.play_kit(kit, folder.as_deref()),
+            Err(why) => {
+                self.play_kit(Kit::default(), None);
+                let told = format!(
+                    "The kit{which} of the song {song} was not loaded, so the built-in sounds play. {why}"
+                );
+                self.kits.not_loaded(told);
+            }
         }
     }
 
@@ -417,6 +465,7 @@ impl Tracker {
             // Also in a window that did not show this page yet.
             self.init(false);
         }
+        self.song_came(&state.session);
         if let Some(kit) = &self.kit {
             self.deck.follow(ui, state, kit, desk, cmd);
         }
