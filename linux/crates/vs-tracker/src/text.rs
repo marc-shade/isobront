@@ -702,7 +702,7 @@ fn columns(lines: &[Vec<String>]) -> String {
 }
 
 /// "1 row", "2 rows".
-fn counted(number: usize, what: &str) -> String {
+pub(crate) fn counted(number: usize, what: &str) -> String {
     format!("{number} {what}{}", if number == 1 { "" } else { "s" })
 }
 

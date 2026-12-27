@@ -7,7 +7,7 @@ use crate::{
     tick_frame,
 };
 use serde::Serialize;
-use std::{array, f64::consts::TAU, ops::Range};
+use std::{array, f64::consts::TAU, fmt, ops::Range};
 use vs_engine::key_name;
 
 /// The lane whose sound is played in 16 slices.
@@ -16,6 +16,16 @@ const BREAK: usize = 3;
 const BLOCK: usize = RATE as usize / 100;
 /// The frames in which notes are looked for: 1.49 seconds.
 const WINDOW: usize = 65536;
+/// So many cents from its key, a tone is between two keys, and why it is not sure then.
+const BETWEEN: f64 = 35.0;
+const TWO_KEYS: &str = "between two keys";
+
+/// The sounds of a kit. As a text it is a table.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sounds {
+    pub kit: String,
+    pub lanes: Vec<Sound>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Sound {
@@ -278,10 +288,79 @@ fn strong(frames: &[f64]) -> Strong {
         Some("much of it is noise")
     } else if found.windows(2).any(|two| two[1].key - two[0].key == 1) {
         Some("two neighbouring keys")
-    } else if found.iter().any(|group| group.energy == most && group.cents.abs() > 35.0) {
-        Some("between two keys")
+    } else if found.iter().any(|group| group.energy == most && group.cents.abs() > BETWEEN) {
+        Some(TWO_KEYS)
     } else {
         None
     };
     Strong { why, tones: found, energy }
+}
+
+/// What is told about the eight sounds of a kit with this name.
+pub fn sounds(kit: &Kit, name: &str) -> Result<Sounds> {
+    let lanes = (0..LANES.len()).map(|lane| sound(kit, lane)).collect::<Result<_>>()?;
+    Ok(Sounds { kit: name.to_owned(), lanes })
+}
+
+/// A level as a word of a table. Silence has none.
+pub(crate) fn level(db: Option<f64>) -> String {
+    db.map_or("-".to_owned(), |db| format!("{db:.1}"))
+}
+
+impl fmt::Display for Sounds {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        writeln!(f, "{}", self.kit)?;
+        let widest = self.lanes.iter().map(|sound| sound.sound.chars().count()).max().unwrap_or(0).max(5);
+        let mut line = |[lane, sound, length, rings, kind, peak, loud]: [&str; 7],
+                        bands: [&str; 5],
+                        notes: &str| {
+            let [a, b, c, d, e] = bands;
+            writeln!(
+                f,
+                "{lane:<5}  {sound:<widest$}  {length:>6}  {rings:>6}  {kind:<5}  {peak:>5}  {loud:>5}  {a:>3}  {b:>4}  {c:>3}  {d:>3}  {e:>3}  {notes}"
+            )
+        };
+        let head = ["Lane", "Sound", "Length", "Rings", "Kind", "Peak", "Loud"];
+        line(head, ["<60", "-250", "-1k", "-4k", ">4k"], "Notes")?;
+        for sound in &self.lanes {
+            let seconds = [sound.seconds, sound.rings_seconds].map(|seconds| format!("{seconds:.2}s"));
+            let levels = [sound.peak_db, sound.loud_db].map(level);
+            let bands = sound.bands_percent.map(|bands| bands.map(|share| share.to_string()));
+            let bands = bands.unwrap_or_else(|| array::from_fn(|_| "-".to_owned()));
+            let notes = sound.notes.as_ref().map(ToString::to_string);
+            let notes = notes.or(sound.tempo.as_ref().map(ToString::to_string)).unwrap_or_default();
+            let [length, rings] = &seconds;
+            let [peak, loud] = &levels;
+            line(
+                [sound.lane, &sound.sound, length, rings, sound.kind, peak, loud],
+                bands.each_ref().map(String::as_str),
+                &notes,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Notes {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.why {
+            Some(why) if self.keys.is_empty() => return f.write_str(why),
+            Some(why) => write!(f, "not sure ({why}): ")?,
+            None => {}
+        }
+        for (index, tone) in self.keys.iter().enumerate() {
+            write!(f, "{}{}", if index > 0 { " " } else { "" }, tone.key)?;
+            if self.why == Some(TWO_KEYS) && f64::from(tone.cents.abs()) > BETWEEN {
+                write!(f, " {:+} cents", tone.cents)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Tempo {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let sure = if self.sure { "" } else { ", not sure" };
+        write!(f, "{:.1} BPM{sure} ({} of {} hits are on slices)", self.bpm, self.on_slices, self.hits)
+    }
 }

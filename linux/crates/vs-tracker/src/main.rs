@@ -59,6 +59,22 @@ enum Action {
         #[arg(long)]
         yes: bool,
     },
+    /// Measure the sounds of a kit: their length, level and notes, and the tempo of the break.
+    Kit {
+        /// Print the names of the kits that a song can have, and measure none.
+        #[arg(long, conflicts_with_all = ["json", "kit"])]
+        list: bool,
+        /// Print one JSON value instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure a song in any form: levels, repeats, cut notes and what sounds together.
+    Report {
+        song: String,
+        /// Print one JSON value instead of a text.
+        #[arg(long)]
+        json: bool,
+    },
     /// List ALSA PCM outputs and MIDI input names.
     Ports,
     /// Write the stereo mix, four isolated pairs, eight mono WAVs and MIDI.
@@ -91,6 +107,9 @@ fn run(args: Args) -> Result<(), Stop> {
         Action::Check { file } => tools::check(&file, kit)?,
         Action::Build { file, out, yes } => tools::build(&file, &out, yes, kit)?,
         Action::Save { file, name, yes } => tools::save(&file, name.as_deref(), yes, kit)?,
+        Action::Report { song, json } => tools::report(&song, kit, json)?,
+        Action::Kit { list: true, .. } => tools::kits()?,
+        Action::Kit { json, .. } => tools::kit(kit, json)?,
         Action::Ports => {
             for d in devices()? {
                 println!("PCM   {d}");

@@ -1,15 +1,18 @@
 //! The commands for songs as text. What was asked for is on the output, and
 //! everything else on the error output.
 use std::{
+    fmt::Display,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
+    iter,
     path::{self, Path, PathBuf},
 };
 
+use serde::Serialize;
 use vs_engine::Song;
 use vs_link::{KitNote, SongFiles, kits_folder};
 use vs_tracker::{
-    FACTORY_KIT, JUNGLE, Kit, KitFolder, TRIP_HOP, kit_named,
+    FACTORY_KIT, JUNGLE, Kit, KitFolder, TRIP_HOP, kit_folders, kit_named, report, sounds,
     text::{self, Fault, Written},
 };
 
@@ -228,4 +231,33 @@ pub fn save(file: &str, name: Option<&str>, yes: bool, kit: Option<&Path>) -> Re
     let path = path.display();
     files.note_kit_or_none(name, &note).map_err(|why| format!("Saved {path}. {why}"))?;
     say(&format!("Saved {path} with the kit {}.\n", kit.name))
+}
+
+/// What was measured, as a text or as one JSON value.
+fn told(measured: &(impl Display + Serialize), json: bool) -> Result<(), Stop> {
+    if !json {
+        return say(&measured.to_string());
+    }
+    let value = serde_json::to_string(measured).map_err(|why| why.to_string())?;
+    say(&(value + "\n"))
+}
+
+/// A song in numbers.
+pub fn report(song: &str, asked: Option<&Path>, json: bool) -> Result<(), Stop> {
+    let read = open(song)?;
+    let Chosen { name, kit, .. } = choose(asked, read.kit.as_ref())?;
+    told(&report::report(&read.song, &kit, &name)?, json)
+}
+
+/// The names of the Kit list, which a song can have as its kit.
+pub fn kits() -> Result<(), Stop> {
+    let folders = kits_folder().map(|root| kit_folders(&root)).unwrap_or_default();
+    let names = iter::once(FACTORY_KIT).chain(folders.iter().map(|kit| kit.label.as_str()));
+    say(&names.map(|name| format!("{name}\n")).collect::<String>())
+}
+
+/// The sounds of a kit in numbers.
+pub fn kit(asked: Option<&Path>, json: bool) -> Result<(), Stop> {
+    let Chosen { name, kit, .. } = choose(asked, None)?;
+    told(&sounds::sounds(&kit, &name)?, json)
 }

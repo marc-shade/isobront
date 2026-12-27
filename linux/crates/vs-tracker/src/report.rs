@@ -4,12 +4,15 @@ use crate::{
     Bus, Kit, LANES, ROOTS, Render, Result,
     measure::{Bands, RATE, db, hundredths, percent},
     render::printable,
-    sounds, tick_frame,
+    sounds::{self, level},
+    text::counted,
+    tick_frame,
 };
 use serde::Serialize;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    fmt,
     ops::Range,
 };
 use vs_engine::{Event, Note, Song, TICKS_PER_BAR, TICKS_PER_BEAT, key_name};
@@ -19,6 +22,8 @@ const SUB: usize = 4;
 const REESE: usize = 5;
 /// The bars of a section.
 const SECTION: u16 = 8;
+/// So many clashes and cut notes of a part stand in the text. The JSON has all.
+const SHOWN: usize = 8;
 /// One decibel, as a factor.
 const DECIBEL: f64 = 1.122018454301963;
 
@@ -445,6 +450,139 @@ impl Sums {
         self.bands.iter_mut().zip(other.bands).for_each(|(sum, energy)| *sum += energy);
         self.pushed = self.pushed.max(other.pushed);
         self.limited += other.limited;
+    }
+}
+
+/// Bars as a list, such as "1-4, 9".
+fn listed(bars: &[u16]) -> String {
+    let run = |run: &[u16]| match (run[0], run[run.len() - 1]) {
+        (from, to) if from == to => from.to_string(),
+        (from, to) => format!("{from}-{to}"),
+    };
+    bars.chunk_by(|one, next| one + 1 == *next).map(run).collect::<Vec<_>>().join(", ")
+}
+
+/// "bar 9", or "bars 1-4, 9".
+fn in_bars(bars: &[u16]) -> String {
+    format!("bar{} {}", if bars.len() == 1 { "" } else { "s" }, listed(bars))
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self { kit, bars, bpm, events, seconds, longest_run, .. } = self;
+        let long = counted((*bars).into(), "bar");
+        writeln!(f, "{long} at {bpm} BPM, {events} of 4096 events, {seconds:.2} seconds. Kit: {kit}.")?;
+        let different = counted(self.different_bars, "different bar");
+        writeln!(
+            f,
+            "{different}. Longest run of equal bars: {} from bar {}.",
+            longest_run.bars, longest_run.from
+        )?;
+
+        // The map in groups of eight bars, with the bars above.
+        let numbers: Vec<_> = (1..=*bars).collect();
+        let above: String = numbers.chunks(8).map(|eight| format!("{:<9}", listed(eight))).collect();
+        writeln!(f, "\nBars   {}", above.trim_end())?;
+        for (lane, signs) in LANES.iter().zip(&self.map) {
+            let signs: Vec<_> = signs.chars().collect();
+            let eights: Vec<String> = signs.chunks(8).map(|eight| eight.iter().collect()).collect();
+            writeln!(f, "{lane:<5}  {}", eights.join(" "))?;
+        }
+
+        if !(self.sounding.is_empty() && self.not_judged.is_empty()) {
+            writeln!(f)?;
+        }
+        for Sounding { lane, key, notes, sounds } in &self.sounding {
+            writeln!(f, "{lane} {key} sounds {} ({})", sounds.join(" "), counted(*notes, "note"))?;
+        }
+        if !self.not_judged.is_empty() {
+            writeln!(f, "Not judged for clashes: {}", self.not_judged.join(", "))?;
+        }
+
+        write!(f, "\n{}", self.whole)?;
+        // The one section of a short song is the whole song.
+        for section in self.sections.iter().filter(|_| self.sections.len() > 1) {
+            write!(f, "\n{section}")?;
+        }
+        writeln!(f, "\nThe report measures. It does not know whether a song is good.")
+    }
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match (self.from, self.to) {
+            (from, to) if from == to => writeln!(f, "Bar {from}")?,
+            (from, to) => writeln!(f, "Bars {from} to {to}")?,
+        }
+        writeln!(f, "Lane   Notes   Peak  Level  Cut")?;
+        for Lane { lane, notes, peak_db, level_db, cut } in &self.lanes {
+            let [peak, mean] = [peak_db, level_db].map(|db| level(*db));
+            writeln!(f, "{lane:<5}  {notes:>5}  {peak:>5}  {mean:>5}  {:>3}", cut.len())?;
+        }
+        write!(f, "{}{}", self.mix, self.kick)?;
+
+        for clash in self.clashes.iter().take(SHOWN) {
+            write!(f, "Clash: {clash}")?;
+        }
+        if let more @ 1.. = self.clashes.len().saturating_sub(SHOWN) {
+            writeln!(f, "Clash: and {more} more")?;
+        }
+        let place =
+            |lane: &'static str| move |Place { bar, row }: &Place| format!("{lane} bar {bar} row {row:02}");
+        let cuts: Vec<_> = self.lanes.iter().flat_map(|lane| lane.cut.iter().map(place(lane.lane))).collect();
+        let more = match cuts.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        if !cuts.is_empty() {
+            writeln!(f, "Cut: {}{more}", cuts[..cuts.len().min(SHOWN)].join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+/// The last line of the table of lanes, and the limiter.
+impl fmt::Display for Mix {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let [peak, mean] = [self.peak_db, self.level_db].map(level);
+        write!(f, "Mix           {peak:>5}  {mean:>5}")?;
+        if let Some([lowest, low, middle, high, highest]) = self.bands_percent {
+            write!(
+                f,
+                "  {lowest} % below 60 Hz, {low} % to 250, {middle} % to 1000, {high} % to 4000, {highest} % above"
+            )?;
+        }
+        let Self { limited_percent, limited_most_db, .. } = self;
+        writeln!(
+            f,
+            "\nLimiter: 1 dB or more in {limited_percent} % of the time, at most {limited_most_db:.1} dB"
+        )
+    }
+}
+
+/// Nothing without a kick.
+impl fmt::Display for Kick {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.notes == 0 {
+            return Ok(());
+        }
+        let with = |With { lane, bars, .. }: &With| match &bars[..] {
+            [] => format!("with {lane}"),
+            bars => format!("with {lane} ({})", in_bars(bars)),
+        };
+        let of = [format!(" of {} sound", self.notes), String::new()];
+        let with: Vec<_> =
+            self.with.iter().zip(of).map(|(one, of)| format!("{}{of} {}", one.times, with(one))).collect();
+        writeln!(f, "Kick: {}", with.join(", "))
+    }
+}
+
+impl fmt::Display for Clash {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self { lanes: [one, two], keys: [key, other], times, bars, .. } = self;
+        let often = if *times == 1 { "once".to_owned() } else { format!("{times} times") };
+        let between: Vec<_> = self.between.iter().map(|[one, two]| format!("{one} and {two}")).collect();
+        writeln!(f, "{one} {key} with {two} {other}, {often} in {}: {}", in_bars(bars), between.join(", "))
     }
 }
 

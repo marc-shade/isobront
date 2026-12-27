@@ -16,7 +16,7 @@ library of VS Studio, where the Tracker page opens it with its kit.
 ## The eight lanes
 
 Each lane plays one sound of a kit. The sounds are files, and a kit can have
-any sound in any lane.
+any sound in any lane. `vs-tracker kit` tells what they are like.
 
 | Lane | Key of the original pitch | Fades after the gate in | Place in the mix |
 |---|---|---|---|
@@ -58,7 +58,8 @@ song, in this order:
    - `tempo N`: the beats per minute, a whole number.
    - `kit NAME`: a kit by its name in the Kit list of the Tracker page, letter
      for letter, for example `My Set / 01-Dark`, or a folder that begins with
-     `/`. Without this line the song has the built-in sounds, `Factory kit`.
+     `/`. `vs-tracker kit --list` prints the names. Without this line the song
+     has the built-in sounds, `Factory kit`.
    - `pattern NAME lanes LANE LANE ...`: one bar with these lanes as columns.
      `pattern NAME` alone has all eight, in the order of the table above. NAME
      has 1 to 24 letters, digits, `-` and `_`. Below it stand its 16 rows, all
@@ -103,14 +104,16 @@ not as usual, without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 | `vs-tracker build FILE OUT.MID` | makes a MIDI file that the Tracker opens |
 | `vs-tracker export SONG FOLDER` | makes a new folder with the sound: `Mix.wav`, one file for each lane and one for each two lanes |
 | `vs-tracker text SONG` | prints a song as text. A saved song keeps its kit |
+| `vs-tracker kit` | measures the sounds of a kit, as told below. `--list` prints the names of the kits |
+| `vs-tracker report SONG` | measures a song, as told below |
 | `vs-tracker guide` | prints this guide |
 
 FILE is a song text. SONG is a song text, a MIDI file, or one of the built-in
 songs `jungle` and `triphop`, whose texts have about 90,000 and 110,000 bytes.
 `save` and `build` replace nothing without `--yes`. Use it only for what you
 made yourself: `save --name NAME` puts your song beside the one that is there.
-With `check`, `build`, `save` and `export`, `--kit KIT` takes another kit than
-the text names.
+With `check`, `build`, `save`, `export` and `report`, `--kit KIT` takes another
+kit than the text names.
 
 | Exit code | Meaning |
 |---|---|
@@ -118,6 +121,65 @@ the text names.
 | 1 | not done, or not all of it. The error output says why |
 | 2 | the command line is not understood |
 | 3 | the song text has faults |
+
+## The sounds of a kit
+
+`vs-tracker kit --kit KIT` measures what the sampler plays of each sound alone:
+one strike at its original pitch, with velocity 127. Without `--kit` it is the
+built-in kit. `--json` prints the same numbers as one JSON value.
+
+| Column | What it says |
+|---|---|
+| Length | the whole sound. A gate ends it earlier. Another key makes it shorter or longer |
+| Rings | the time until it stays more than 20 dB below its loudest moment |
+| Kind | `hit` rings less than half a second, `held` longer |
+| Peak | its highest point in dB, where 0 is the most that a sound file can hold |
+| Loud | the level of its loudest 50 ms in dB. The velocity and the mix come on top |
+| `<60` to `>4k` | where its energy is, in percent: below 60 Hz, 60 to 250, 250 to 1000, 1000 to 4000, and above. Of two sounds that seem equally loud, the lower one has more energy |
+| Notes | the keys that sound when it plays at its original pitch. Another key moves all of them by the same distance. `no clear note` is a drum or noise. `not sure` tells why: take it as a guess |
+| Notes of Break | the tempo at which its 16 slices fill one bar, one in each row. In a slower song a gap is behind each slice, in a faster one the next slice cuts it. `not sure`: its strokes are not where the slices begin |
+
+Notes are told only when the whole sound has them: at least 40 % of its energy,
+and no other key with more than half the energy of the strongest. A strong
+overtone is told as a note too. A sound with several keys is a chord, and each
+key that a song strikes moves the whole chord.
+
+This is the built-in kit:
+
+    Factory kit
+    Lane   Sound         Length   Rings  Kind    Peak   Loud  <60  -250  -1k  -4k  >4k  Notes
+    Kick   Studio Kick    0.68s   0.27s  hit     -1.5   -6.1   55    43    2    0    0  no clear note
+    Snare  Studio Snare   0.53s   0.13s  hit     -2.5  -11.3    0    63    6    8   23  no clear note
+    Hats   Studio Hats    0.27s   0.06s  hit    -14.4  -27.7    0     0    0    9   91  no clear note
+    Break  Studio Break   1.50s   1.50s  break   -2.9   -6.7   14    58   13    5   11  160.0 BPM (10 of 10 hits are on slices)
+    Sub    Studio Sub     5.00s   5.00s  held    -4.4   -7.1   97     3    0    0    0  F1
+    Reese  Studio Reese   5.00s   5.00s  held    -4.9   -7.1    0    93    6    0    0  F2
+    Keys   Studio Keys    4.00s   1.57s  held    -4.1  -12.0    0    46   52    2    0  F3 G#3 C4 D#4
+    Air    Studio Air     5.00s   5.00s  held    -6.6  -13.9    0     7   92    0    0  F4 C5
+
+## The report of a song
+
+`vs-tracker report SONG` measures what the sampler plays: first the whole song,
+then each 8 bars from bar 1 on. `--json` prints the same as one JSON value. The
+report measures. It does not know whether a song is good.
+
+| Line | What it says |
+|---|---|
+| different bars, equal bars | bars with other notes. Another velocity or gate makes a bar different, and an empty bar is a bar |
+| the map | `x` for each bar in which a note of the lane begins |
+| `Keys F3 sounds` | the keys that are heard when this one is written |
+| `Not judged for clashes` | lanes whose sound has no sure note. They may clash all the same |
+| Peak, Level | of the lane before the mix, in dB. Level is the mean over all the time: a lane that plays seldom has a low one |
+| `Mix` | both sides together, and where the energy is |
+| `Limiter` | how often it takes 1 dB or more, and the most that it takes. It always bends a little |
+| `Kick` | kicks that sound together with a note of Sub or Reese. In some styles that is wanted |
+| `Clash` | two notes of Sub, Reese, Keys and Air that sound together, with a semitone between them in any octave. A major seventh is told too |
+| `Cut` | notes that still sound when the next note of their lane begins |
+
+A note sounds from its start to its end, to the next strike of its lane, or until
+its sound stays 40 dB below its loudest 10 ms, whichever comes first. The fade
+after a gate is not counted. The text shows 8 clashes and 8 cut notes of a part,
+the JSON all.
 
 ## Faults
 

@@ -3,13 +3,14 @@
 //! and an ALSA configuration with the PCM `null` alone.
 use std::{
     env,
+    f64::consts::TAU,
     fs::{self, File},
     path::PathBuf,
     process::{Command, Stdio},
 };
 use vs_engine::{Event, Song, key_name};
 use vs_link::{KitNote, SongFiles};
-use vs_tracker::{Bus, JUNGLE, Kit, LANES, Player, ROOTS, TRIP_HOP, text};
+use vs_tracker::{Bus, JUNGLE, Kit, LANES, Player, ROOTS, TRIP_HOP, sounds, text};
 
 struct Desk {
     dir: PathBuf,
@@ -48,12 +49,17 @@ impl Desk {
 
     /// A folder in the kits folder with one sound, that of this lane.
     fn kit(&self, name: &str, lane: usize) -> PathBuf {
-        let folder = self.dir.join("kits").join(name);
+        self.sound(name, lane, (0..2000).map(|n| f64::from(n % 100 * 200 - 10000) / 32768.0))
+    }
+
+    /// The same with these samples at 48000 Hz, beside the sounds that are there.
+    fn sound(&self, kit: &str, lane: usize, samples: impl Iterator<Item = f64>) -> PathBuf {
+        let folder = self.dir.join("kits").join(kit);
         fs::create_dir_all(&folder).unwrap();
         let (bits_per_sample, sample_format) = (16, hound::SampleFormat::Int);
         let spec = hound::WavSpec { channels: 1, sample_rate: 48000, bits_per_sample, sample_format };
         let mut sound = hound::WavWriter::create(folder.join(format!("{lane:02}.wav")), spec).unwrap();
-        (0..2000).for_each(|n| sound.write_sample(n % 100 * 200 - 10000).unwrap());
+        samples.for_each(|x| sound.write_sample((x * 32768.0) as i16).unwrap());
         sound.finalize().unwrap();
         folder
     }
@@ -576,6 +582,9 @@ fn the_guide_is_true_and_short() {
     for fact in ["30 to 250", "128 bars", "4096 events", "1 to 127", "1 to 95", "0 to 5", "1 to 3"] {
         assert!(guide.contains(fact), "{fact}");
     }
+    // The built-in kit stands in it as `kit` prints it.
+    let table: String = desk.run(&["kit"]).1.lines().map(|line| format!("    {line}\n")).collect();
+    assert!(guide.contains(&table), "{table}");
     // The longest gates in the last bar.
     let longest = |row: usize| {
         let cells = |gate| [vec![".".to_owned(); row - 1], vec![format!("C4~{gate}")]].concat();
@@ -597,4 +606,357 @@ fn the_guide_is_true_and_short() {
     desk.write("song.txt", song(&[".", ".", ".", "H4"]));
     let fault = desk.run(&["check", "song.txt"]).1;
     assert!(guide.contains(&format!("\n    {fault}")), "{fault}");
+}
+
+/// `sample` for each time from 0 on, in seconds, at 48000 Hz.
+fn made(seconds: f64, sample: impl Fn(f64) -> f64) -> impl Iterator<Item = f64> {
+    (0..(48000.0 * seconds) as u32).map(move |n| sample(f64::from(n) / 48000.0))
+}
+
+/// The kit "Bright": 16 clicks in 1.5 seconds, a sine on F1 and even noise. The
+/// other lanes are built in.
+fn bright(desk: &Desk) {
+    let click = |t: f64| 0.9 * (-800.0 * t).exp() * (TAU * 2000.0 * t).sin();
+    desk.sound("Bright", 4, made(1.5, |t| click(t % (1.5 / 16.0))));
+    desk.sound("Bright", 5, made(1.0, |t| 0.5 * (TAU * 440.0 * 2f64.powf(-40.0 / 12.0) * t).sin()));
+    let next = |state: &mut u32| {
+        *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        Some(f64::from(*state) / f64::from(1_u32 << 31) - 1.0)
+    };
+    desk.sound("Bright", 8, std::iter::repeat_n((), 48000).scan(1, move |state, ()| next(state)));
+}
+
+#[test]
+fn kit_prints_its_sounds_as_a_table_and_as_json() {
+    let desk = Desk::new("sounds");
+    bright(&desk);
+    let (code, out, err) = desk.run(&["kit", "--kit", "Bright"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!((lines.len(), lines[0]), (10, "Bright"));
+    let head = "Lane   Sound         Length   Rings  Kind    Peak   Loud  <60  -250  -1k  -4k  >4k  Notes";
+    // The lane has the gain 0.74, so the peak is 0.37. 50 ms hold 2.18 waves: at their loudest
+    // the mean of the square is 0.533 of that of the peak.
+    let sub = "Sub    05.wav         1.00s   1.00s  held    -8.6  -11.4  100     0    0    0    0  F1";
+    assert_eq!((lines[1], lines[6]), (head, sub), "{out}");
+    assert!(lines[2].starts_with("Kick   Studio Kick   "), "{out}");
+    let end = "  160.0 BPM (16 of 16 hits are on slices)";
+    assert!(lines[5].starts_with("Break  04.wav         1.50s") && lines[5].ends_with(end), "{out}");
+    assert!(lines[9].starts_with("Air    08.wav") && lines[9].ends_with("  no clear note"), "{out}");
+
+    let (code, out, err) = desk.run(&["kit", "--kit", "Bright", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, err.as_str(), &json["kit"]), (0, "", &"Bright".into()));
+    let lanes: Vec<_> = json["lanes"].as_array().unwrap().iter().map(|lane| &lane["lane"]).collect();
+    assert_eq!(lanes, LANES);
+    assert_eq!(json["lanes"][4]["notes"]["keys"][0]["key"], "F1");
+    assert_eq!(json["lanes"][3]["break"]["bpm"], 160.0);
+    assert!(json["lanes"][3]["notes"].is_null() && json["lanes"][4]["break"].is_null());
+
+    let (code, out, err) = desk.run(&["kit", "--kit", "Gone"]);
+    assert_eq!((code, out.as_str(), err.contains("is not in")), (1, "", true), "{err}");
+    assert!(desk.run(&["kit"]).1.starts_with("Factory kit\nLane "));
+}
+
+/// The text of a pattern: what stands behind its name, and the rows that are not empty.
+fn pattern(head: &str, rows: &[(usize, &str)]) -> String {
+    let empty = vec!["."; head.split_whitespace().count() - 2].join(" ");
+    let cells = |row| rows.iter().find(|(at, _)| *at == row).map_or(&*empty, |(_, cells)| cells);
+    let rows: String = (1..=16).map(|row| format!("{row:02} {}\n", cells(row))).collect();
+    format!("pattern {head}\n{rows}")
+}
+
+/// A text with "#" for what was measured, and these numbers: those with one decimal, which are
+/// decibels, and those before a "%". The columns stay as they are.
+fn layout(text: &str) -> (String, Vec<f64>) {
+    let mut numbers = Vec::new();
+    let mut layout = String::new();
+    let words: Vec<_> = text.split_inclusive([' ', '\n']).collect();
+    for (i, with_end) in words.iter().enumerate() {
+        let word = with_end.trim_end();
+        let decibels = word.split_once('.').is_some_and(|(_, after)| after.len() == 1);
+        let percent = words.get(i + 1).is_some_and(|next| next.trim_end() == "%");
+        let Some(number) = word.parse().ok().filter(|_| decibels || percent) else {
+            layout += with_end;
+            continue;
+        };
+        numbers.push(number);
+        layout += &format!(
+            "{:>width$}{}",
+            "#",
+            &with_end[word.len()..],
+            width = if percent { 1 } else { word.len() }
+        );
+    }
+    (layout, numbers)
+}
+
+#[test]
+fn report_prints_the_whole_song_and_its_sections() {
+    let desk = Desk::new("report");
+    bright(&desk);
+    // In each bar one of two kicks begins with a Sub. The sample of Keys is a minor seventh
+    // chord, so F3 has an F, a semitone below the F# of Reese. In bar 5 a C4 cuts a long F3.
+    let song = [
+        "vs-tracker-song 1\ntempo 240\nkit Bright\n",
+        &pattern("beat lanes Kick Sub", &[(1, "C4 F1~12"), (5, "C4 .")]),
+        &pattern("clash lanes Reese Keys", &[(9, "F#2~12 ."), (10, ". F3")]),
+        &pattern("cut lanes Keys", &[(1, "F3~30"), (3, "C4")]),
+        &pattern("air lanes Air", &[(9, "F4")]),
+        "order\n1 beat\n2-4 beat+clash\n5 beat+cut\n6 beat+clash\n7-10 beat+air\n",
+    ];
+    desk.write("song.txt", song.concat());
+    let (code, out, err) = desk.run(&["report", "song.txt"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let (text, numbers) = layout(&out);
+    let right = "\
+10 bars at 240 BPM, 88 of 4096 events, 10.00 seconds. Kit: Bright.
+4 different bars. Longest run of equal bars: 4 from bar 7.
+
+Bars   1-8      9-10
+Kick   xxxxxxxx xx
+Snare  ........ ..
+Hats   ........ ..
+Break  ........ ..
+Sub    xxxxxxxx xx
+Reese  .xxx.x.. ..
+Keys   .xxxxx.. ..
+Air    ......xx xx
+
+Sub F1 sounds F1 (10 notes)
+Reese F#2 sounds F#2 (4 notes)
+Keys F3 sounds F3 G#3 C4 D#4 (5 notes)
+Keys C4 sounds C4 D#4 G4 A#4 (1 note)
+Not judged for clashes: Air
+
+Bars 1 to 10
+Lane   Notes   Peak  Level  Cut
+Kick      20      #      #    0
+Snare      0      -      -    0
+Hats       0      -      -    0
+Break      0      -      -    0
+Sub       10      #      #    0
+Reese      4      #      #    0
+Keys       6      #      #    1
+Air        4      #      #    0
+Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Limiter: 1 dB or more in # % of the time, at most   # dB
+Kick: 10 of 20 sound with Sub (bars 1-10), 0 with Reese
+Clash: Reese F#2 with Keys F3, 4 times in bars 2-4, 6: F#2 and F3
+Cut: Keys bar 5 row 01
+
+Bars 1 to 8
+Lane   Notes   Peak  Level  Cut
+Kick      16      #      #    0
+Snare      0      -      -    0
+Hats       0      -      -    0
+Break      0      -      -    0
+Sub        8      #      #    0
+Reese      4      #      #    0
+Keys       6      #      #    1
+Air        2      #      #    0
+Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Limiter: 1 dB or more in # % of the time, at most   # dB
+Kick: 8 of 16 sound with Sub (bars 1-8), 0 with Reese
+Clash: Reese F#2 with Keys F3, 4 times in bars 2-4, 6: F#2 and F3
+Cut: Keys bar 5 row 01
+
+Bars 9 to 10
+Lane   Notes   Peak  Level  Cut
+Kick       4      #      #    0
+Snare      0      -      -    0
+Hats       0      -      -    0
+Break      0      -      -    0
+Sub        2      #      #    0
+Reese      0      -      -    0
+Keys       0      -      -    0
+Air        2      #      #    0
+Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Limiter: 1 dB or more in # % of the time, at most   # dB
+Kick: 2 of 4 sound with Sub (bars 9-10), 0 with Reese
+
+The report measures. It does not know whether a song is good.
+";
+    assert_eq!(text, right, "{out}");
+
+    // As JSON it is the same, and each number stands in its place.
+    let (code, out, err) = desk.run(&["report", "song.txt", "--json"]);
+    assert_eq!((code, err.as_str(), out.lines().count()), (0, "", 1));
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let sections = json["sections"].as_array().unwrap();
+    assert_eq!((json["kit"].as_str(), sections.len()), (Some("Bright"), 2));
+    assert!(json["whole"]["lanes"][1]["level_db"].is_null());
+    assert_eq!(json["whole"]["clashes"][0]["keys"], serde_json::json!(["F#2", "F3"]));
+    let mut told = Vec::new();
+    for part in [&json["whole"]].into_iter().chain(sections) {
+        let mix = &part["mix"];
+        for level in part["lanes"].as_array().unwrap().iter().chain([mix]) {
+            told.extend([&level["peak_db"], &level["level_db"]]);
+        }
+        told.extend(mix["bands_percent"].as_array().unwrap());
+        told.extend([&mix["limited_percent"], &mix["limited_most_db"]]);
+    }
+    assert_eq!(numbers, told.into_iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_report_of_a_song_with_almost_nothing_in_it() {
+    let desk = Desk::new("little");
+    let lanes = |kick: &str| {
+        let empty: String =
+            LANES[1..].iter().map(|lane| format!("{lane:<5}      0      -      -    0\n")).collect();
+        format!("Bar 1\nLane   Notes   Peak  Level  Cut\n{kick}{empty}")
+    };
+    let map = |kick| {
+        LANES
+            .iter()
+            .enumerate()
+            .map(move |(i, lane)| format!("{lane:<5}  {}\n", if i == 0 { kick } else { "." }))
+    };
+    let end = "\nThe report measures. It does not know whether a song is good.\n";
+    let head = |events| {
+        format!(
+            "1 bar at 250 BPM, {events} of 4096 events, 0.96 seconds. Kit: Factory kit.\n\
+             1 different bar. Longest run of equal bars: 1 from bar 1.\n\nBars   1\n"
+        )
+    };
+
+    desk.write("one.txt", short());
+    let (text, _) = layout(&desk.run(&["report", "one.txt"]).1);
+    let part = lanes("Kick       1      #      #    0\n")
+        + "Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above\n\
+           Limiter: 1 dB or more in # % of the time, at most   # dB\n\
+           Kick: 0 of 1 sound with Sub, 0 with Reese\n";
+    assert_eq!(text, format!("{}{}\n{part}{end}", head(2), map("x").collect::<String>()));
+
+    // A section of silence has no level, and no share of it is anywhere.
+    desk.write("one.txt", short().replace("\n1 beat", "\n1 beat\n2-9 ."));
+    let (code, out, err) = desk.run(&["report", "one.txt"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let part = lanes("Kick       0      -      -    0\n").replace("Bar 1", "Bar 9")
+        + "Mix               -      -\nLimiter: 1 dB or more in 0 % of the time, at most 0.0 dB\n";
+    assert!(out.ends_with(&format!("\n\n{part}{end}")), "{out}");
+}
+
+/// One bar with ten notes of Keys that clash with one of Reese, and twelve of Air that are cut.
+fn crowded() -> String {
+    let keys = ["C3", "D3", "E3", "F3", "G3", "A3", "A#3", "C4", "D4", "E4", ".", ".", "."];
+    let cells = |row: usize| {
+        let [reese, air] = [["F#2~95", "."][row.min(1)], ["F4~10", "G4~10"][row % 2]];
+        format!("{reese} {} {air}", keys[row])
+    };
+    let cells: Vec<_> = (0..13).map(cells).collect();
+    let rows: Vec<_> = cells.iter().enumerate().map(|(i, cells)| (i + 1, cells.as_str())).collect();
+    let many = pattern("many lanes Reese Keys Air", &rows);
+    format!("vs-tracker-song 1\ntempo 250\nkit Bright\n{many}order\n1 many\n")
+}
+
+#[test]
+fn a_text_and_its_midi_file_have_the_same_report() {
+    let desk = Desk::new("same");
+    bright(&desk);
+    for (song, kit) in [(crowded(), &["--kit", "Bright"][..]), (short(), &[])] {
+        desk.write("song.txt", song);
+        assert_eq!(desk.run(&["build", "song.txt", "song.mid", "--yes"]).0, 0);
+        let text = desk.run(&["report", "song.txt", "--json"]);
+        assert_eq!((text.0, text.2.as_str()), (0, ""));
+        assert_eq!(desk.run(&[&["report", "song.mid", "--json"], kit].concat()), text);
+    }
+}
+
+#[test]
+fn a_report_as_text_shows_the_first_eight_of_a_kind() {
+    let desk = Desk::new("eight");
+    bright(&desk);
+    desk.write("song.txt", crowded());
+    let out = desk.run(&["report", "song.txt"]).1;
+    // The one section of a short song is the whole song, and is not told twice.
+    assert_eq!(out.lines().filter(|line| line.starts_with("Bar")).collect::<Vec<_>>(), ["Bars   1", "Bar 1"]);
+    let lines = |start| out.lines().filter(|line| line.starts_with(start)).collect::<Vec<_>>();
+    // The key of Keys, and what of its chord is a semitone from an F#.
+    let semitones = [
+        ("C3", "F#2 and G3"),
+        ("D3", "F#2 and F3"),
+        ("E3", "F#2 and G3"),
+        ("F3", "F#2 and F3"),
+        ("G3", "F#2 and G3, F#2 and F4"),
+        ("A3", "F#2 and G4"),
+        ("A#3", "F#2 and F4"),
+        ("C4", "F#2 and G4"),
+    ];
+    let clash = |(key, between)| format!("Clash: Reese F#2 with Keys {key}, once in bar 1: {between}");
+    let mut clashes: Vec<_> = semitones.map(clash).into();
+    clashes.push("Clash: and 2 more".to_owned());
+    assert_eq!(lines("Clash"), clashes);
+    let cuts: Vec<_> = (1..=8).map(|row| format!("Air bar 1 row {row:02}")).collect();
+    assert_eq!(lines("Cut"), [format!("Cut: {}, and 4 more", cuts.join(", "))]);
+    assert_eq!(lines("Kick:"), [""; 0]);
+
+    let json: serde_json::Value =
+        serde_json::from_str(&desk.run(&["report", "song.txt", "--json"]).1).unwrap();
+    let whole = &json["whole"];
+    let many = [&whole["clashes"], &whole["lanes"][7]["cut"]].map(|all| all.as_array().unwrap().len());
+    assert_eq!(many, [10, 12]);
+}
+
+#[test]
+fn report_stops_as_the_other_commands_do() {
+    let desk = Desk::new("refused");
+    desk.write("bad.txt", song(&["H4"]));
+    desk.write("gone.txt", short().replace("tempo", "kit Gone\ntempo"));
+    // A note on channel 13.
+    let far = |status, tick| Event { tick, status, a: 60, b: 100 };
+    desk.write("far.mid", midi_of(&[far(0x9C, 0), far(0x8C, 6)]));
+    for (song, code) in [("bad.txt", 3), ("gone.txt", 1), ("far.mid", 1), ("nowhere.txt", 1)] {
+        let report = desk.run(&["report", song]);
+        assert_eq!((report.0, report.1.as_str(), report.2.is_empty()), (code, "", false), "{song}");
+        assert_eq!(report, desk.run(&["export", song, "out"]), "{song}");
+    }
+}
+
+#[test]
+fn what_is_not_sure_is_printed_with_its_reason() {
+    let tone = |(key, cents): (&str, i32)| sounds::Tone { key: key.into(), share_percent: 40, cents };
+    let notes = |why: Option<&'static str>, keys: &[(&str, i32)]| {
+        sounds::Notes { sure: why.is_none(), why, keys: keys.iter().copied().map(tone).collect() }.to_string()
+    };
+    assert_eq!(notes(None, &[("F3", 40), ("G#3", 0)]), "F3 G#3");
+    assert_eq!(notes(Some("no clear note"), &[]), "no clear note");
+    let noise = Some("much of it is noise");
+    assert_eq!(notes(noise, &[("F#3", 40)]), "not sure (much of it is noise): F#3");
+    // Between two keys the distance is told of each tone that is more than 35 cents away.
+    let two = notes(Some("between two keys"), &[("F4", 45), ("C5", 35), ("D5", -36)]);
+    assert_eq!(two, "not sure (between two keys): F4 +45 cents C5 D5 -36 cents");
+
+    let tempo = |bpm, sure, on_slices| sounds::Tempo { bpm, sure, hits: 16, on_slices }.to_string();
+    assert_eq!(tempo(160.0, true, 12), "160.0 BPM (12 of 16 hits are on slices)");
+    assert_eq!(tempo(133.3, false, 3), "133.3 BPM, not sure (3 of 16 hits are on slices)");
+}
+
+#[test]
+fn kit_lists_the_names_that_a_song_can_have() {
+    let desk = Desk::new("list");
+    let list = |more: &[&str]| desk.run(&[&["kit", "--list"], more].concat());
+    // No folder with kits, then one with kits and a folder without a sound.
+    assert_eq!(list(&[]), (0, "Factory kit\n".to_owned(), String::new()));
+    for name in ["my set/02-Soft", "My Set/01-Dark", "Flat"] {
+        desk.kit(name, 1);
+    }
+    fs::create_dir_all(desk.dir.join("kits/Empty")).unwrap();
+    let names = "Factory kit\nFlat\nMy Set / 01-Dark\nmy set / 02-Soft\n";
+    assert_eq!(list(&[]), (0, names.to_owned(), String::new()));
+    // Each of them is a kit of a song.
+    for name in names.lines() {
+        desk.write("song.txt", named("Night", name));
+        let (code, out, err) = desk.run(&["check", "song.txt"]);
+        assert_eq!(
+            (code, out.starts_with("Valid."), out.contains("note"), &*err),
+            (0, true, false, ""),
+            "{out}"
+        );
+    }
+    // A list has no other form, and is the same for every kit.
+    for more in [&["--json"][..], &["--kit", "Flat"]] {
+        assert_eq!((list(more).0, list(more).1), (2, String::new()), "{more:?}");
+    }
 }
