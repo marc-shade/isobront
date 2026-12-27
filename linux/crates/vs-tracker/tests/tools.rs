@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 use vs_engine::{Event, Song};
+use vs_link::{KitNote, SongFiles};
 use vs_tracker::{JUNGLE, text};
 
 struct Desk {
@@ -55,6 +56,11 @@ impl Desk {
         (0..2000).for_each(|n| sound.write_sample(n % 100 * 200 - 10000).unwrap());
         sound.finalize().unwrap();
         folder
+    }
+
+    /// Where `save` puts songs. The folder is there after the first one.
+    fn library(&self) -> SongFiles {
+        SongFiles::at(self.dir.join("data/songs"))
     }
 
     fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
@@ -317,4 +323,96 @@ fn a_kit_that_is_not_there_stops_what_needs_its_sounds() {
     let why = "No samples found. Name your WAV files 01.wav through 08.wav.";
     assert_eq!(code, 1);
     assert!(err.ends_with(&format!("vs-tracker: The kit \"{empty}\" was not loaded. {why}\n")), "{err}");
+}
+
+/// A song text with this name and this kit.
+fn named(title: &str, kit: &str) -> String {
+    song(&["C4"]).replace("tempo", &format!("title {title}\nkit {kit}\ntempo"))
+}
+
+#[test]
+fn save_puts_the_song_into_the_library_with_its_kit() {
+    let desk = Desk::new("save");
+    let (library, bright) = (desk.library(), desk.kit("Bright", 1));
+    let night = named("Night", "Bright").replace("order\n", SPARE);
+    desk.write("night.txt", &night);
+    let path = library.folder().join("Night.mid").display().to_string();
+    let note = "night.txt:22: note: the pattern \"spare\" plays in no bar.\n";
+    let saved = format!("Saved {path} with the kit Bright.\n");
+    assert_eq!(desk.run(&["save", "night.txt"]), (0, saved, note.into()));
+    let (opened, moves) = library.load("Night").unwrap();
+    assert_eq!((opened.song.to_midi(), opened.own, moves), (midi(&night), true, false));
+    assert_eq!(library.kit("Night"), Ok(Some(KitNote::Folder(bright.clone()))));
+
+    // Another name, and no kit in the text.
+    desk.write("other.txt", song(&["D4"]).replace("tempo", "title Night\ntempo"));
+    let (code, out, _) = desk.run(&["save", "other.txt", "--name", "Other"]);
+    assert_eq!((code, out.ends_with("Other.mid with the kit Factory kit.\n")), (0, true), "{out}");
+    assert_eq!(library.kit("Other"), Ok(Some(KitNote::BuiltIn)));
+    assert_eq!(library.load("Other").unwrap().0.song.to_midi(), midi(&song(&["D4"])));
+    assert_eq!(library.load("Night").unwrap().0.song.to_midi(), midi(&night));
+
+    // The window starts elsewhere, so a folder is noted from the root on.
+    let mut command = desk.command(&["save", "../other.txt", "--name", "Third", "--kit", "Bright"]);
+    let output = command.current_dir(desk.dir.join("kits")).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(library.kit("Third"), Ok(Some(KitNote::Folder(bright))));
+}
+
+#[test]
+fn save_replaces_nothing_without_a_yes() {
+    let desk = Desk::new("again");
+    let (library, bright) = (desk.library(), desk.kit("Bright", 1));
+    desk.write("first.txt", named("Night", "Bright"));
+    desk.write("second.txt", named("Night", "Factory kit").replace("1-4", "1-2"));
+    assert_eq!(desk.run(&["save", "first.txt"]).0, 0);
+    let there = "vs-tracker: Another song is saved as Night. Add --yes to replace it.\n";
+    for file in ["first.txt", "second.txt"] {
+        assert_eq!(desk.run(&["save", file]), (1, String::new(), there.into()));
+    }
+    assert_eq!(library.load("Night").unwrap().0.song.bars(), 4);
+    assert_eq!(library.kit("Night"), Ok(Some(KitNote::Folder(bright))));
+
+    assert_eq!(desk.run(&["save", "second.txt", "--yes"]).0, 0);
+    assert_eq!(library.load("Night").unwrap().0.song.bars(), 2);
+    assert_eq!(library.kit("Night"), Ok(Some(KitNote::BuiltIn)));
+    assert_eq!(fs::read(library.folder().join("Night.bak")).unwrap(), midi(&named("Night", "Bright")));
+}
+
+#[test]
+fn save_writes_nothing_when_something_is_wrong() {
+    let desk = Desk::new("wrong");
+    desk.kit("Two\nlines", 1);
+    desk.write("bad.txt", named("Night", "Factory kit").replace("C4", "H4"));
+    desk.write("nameless.txt", song(&["C4"]));
+    desk.write("gone.txt", named("Night", "Gone"));
+    for (args, code, why) in [
+        (&["bad.txt"][..], 3, "bad.txt:6: Kick \"H4\": "),
+        (&["nameless.txt"], 1, "The song has no name. Add a line \"title NAME\" or use --name NAME.\n"),
+        (&["nameless.txt", "--name", "a/b"], 1, "\"a/b\" cannot be the name of a file.\n"),
+        (&["gone.txt"], 1, "The kit \"Gone\" is not in "),
+        (
+            &["nameless.txt", "--name", "Night", "--kit", "kits/Two\nlines"],
+            1,
+            "The folder of the kit is not one line of text, so the library cannot note it.\n",
+        ),
+    ] {
+        let (got, out, err) = desk.run(&[&["save"], args].concat());
+        assert_eq!((got, out.as_str()), (code, ""), "{args:?}: {err}");
+        assert!(err.trim_start_matches("vs-tracker: ").starts_with(why), "{args:?}: {err}");
+    }
+    assert!(!desk.dir.join("data").exists());
+}
+
+#[test]
+fn a_kit_that_cannot_be_noted_is_told_after_the_song_is_saved() {
+    let desk = Desk::new("noted");
+    desk.write("night.txt", named("Night", "Factory kit"));
+    fs::create_dir_all(desk.library().folder().join("Night.kit/in the way")).unwrap();
+    let (code, out, err) = desk.run(&["save", "night.txt"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    let path = desk.library().folder().join("Night.mid").display().to_string();
+    let told = format!("vs-tracker: Saved {path}. The kit of \"Night\" is not noted: ");
+    assert!(err.starts_with(&told), "{err}");
+    assert_eq!(desk.library().load("Night").unwrap().0.song.bars(), 4);
 }

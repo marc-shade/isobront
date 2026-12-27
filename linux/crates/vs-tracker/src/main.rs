@@ -47,6 +47,16 @@ enum Action {
         #[arg(long)]
         yes: bool,
     },
+    /// Put a song text into the song library of VS Studio, with its kit.
+    Save {
+        file: String,
+        /// Save it under this name instead of its title.
+        #[arg(long)]
+        name: Option<String>,
+        /// Replace the song that has this name.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List ALSA PCM outputs and MIDI input names.
     Ports,
     /// Write the stereo mix, four isolated pairs, eight mono WAVs and MIDI.
@@ -77,6 +87,7 @@ fn run(args: Args) -> Result<(), Stop> {
         Action::Text { song } => tools::text(&song)?,
         Action::Check { file } => tools::check(&file, kit)?,
         Action::Build { file, out, yes } => tools::build(&file, &out, yes, kit)?,
+        Action::Save { file, name, yes } => tools::save(&file, name.as_deref(), yes, kit)?,
         Action::Ports => {
             for d in devices()? {
                 println!("PCM   {d}");
@@ -88,7 +99,7 @@ fn run(args: Args) -> Result<(), Stop> {
         }
         Action::Export { song, folder } => {
             let read = tools::open(&song)?;
-            let kit = tools::choose(kit, read.kit.as_ref())?;
+            let kit = tools::choose(kit, read.kit.as_ref())?.kit;
             let song = read.song;
             let frames = export(&song, kit, args.rate, &folder)?;
             println!(
@@ -101,14 +112,14 @@ fn run(args: Args) -> Result<(), Stop> {
         }
         Action::Play { song, output } => {
             let read = tools::open(&song)?;
-            let kit = tools::choose(kit, read.kit.as_ref())?;
+            let kit = tools::choose(kit, read.kit.as_ref())?.kit;
             let (device, bus) = output.route();
             let render = Render::new(&read.song, kit, args.rate, None, false)?;
             Playback::start(device, render, bus, false)?.finish()?;
         }
         Action::Listen { port, output } => {
             let (device, bus) = output.route();
-            listen(&port, device, tools::choose(kit, None)?, args.rate, bus)?;
+            listen(&port, device, tools::choose(kit, None)?.kit, args.rate, bus)?;
         }
     }
     Ok(())

@@ -381,7 +381,7 @@ pub enum KitNote {
 
 impl KitNote {
     /// The line of the file. None for a folder that is not one line of text.
-    fn line(&self) -> Option<String> {
+    pub fn line(&self) -> Option<String> {
         match self {
             Self::BuiltIn => Some(BUILT_IN.into()),
             Self::Folder(folder) => {

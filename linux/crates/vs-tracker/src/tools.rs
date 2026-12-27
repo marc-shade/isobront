@@ -3,12 +3,13 @@
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    path::{self, Path},
+    path::{self, Path, PathBuf},
 };
 
 use vs_engine::Song;
+use vs_link::{KitNote, SongFiles, kits_folder};
 use vs_tracker::{
-    FACTORY_KIT, JUNGLE, Kit, TRIP_HOP, kit_named,
+    FACTORY_KIT, JUNGLE, Kit, KitFolder, TRIP_HOP, kit_named,
     text::{self, Fault, Written},
 };
 
@@ -110,10 +111,18 @@ fn notes(file: &str, read: &Written, asked: Option<&Path>) -> Vec<String> {
     lines
 }
 
+/// The kit of a song: its name as the Kit list has it, its folder unless it is
+/// the built-in one, and its sounds.
+pub struct Chosen {
+    pub name: String,
+    pub folder: Option<PathBuf>,
+    pub kit: Kit,
+}
+
 /// The kit that was asked for, else the one in this line of a text, else the
 /// built-in one. A folder that is there is taken before a name of the list.
-pub fn choose(asked: Option<&Path>, line: Option<&(usize, String)>) -> Result<Kit, String> {
-    let root = vs_link::kits_folder();
+pub fn choose(asked: Option<&Path>, line: Option<&(usize, String)>) -> Result<Chosen, String> {
+    let root = kits_folder();
     let line = line.map(|(_, kit)| Path::new(kit));
     let wanted = asked.or(line).unwrap_or(Path::new(FACTORY_KIT));
     let name = wanted.to_string_lossy();
@@ -122,8 +131,11 @@ pub fn choose(asked: Option<&Path>, line: Option<&(usize, String)>) -> Result<Ki
     } else {
         kit_named(root.as_deref(), &name)?
     };
-    let Some(folder) = folder else { return Ok(Kit::default()) };
-    Kit::load(&folder).map_err(|why| format!("The kit \"{name}\" was not loaded. {why}"))
+    let Some(folder) = folder else {
+        return Ok(Chosen { name: FACTORY_KIT.to_owned(), folder: None, kit: Kit::default() });
+    };
+    let kit = Kit::load(&folder).map_err(|why| format!("The kit \"{name}\" was not loaded. {why}"))?;
+    Ok(Chosen { name: KitFolder::named(root.as_deref(), &folder).label, folder: Some(folder), kit })
 }
 
 /// "4 bars at 120 BPM, 8 of 4096 events."
@@ -173,4 +185,29 @@ pub fn build(file: &str, out: &Path, yes: bool, kit: Option<&Path>) -> Result<()
         format!("{place}: {why}")
     })?;
     say(&format!("{place}: {}\n", size(&read.song)))
+}
+
+/// Puts the song of a text into the library, with its kit. A song that is
+/// there is replaced only with `yes`.
+pub fn save(file: &str, name: Option<&str>, yes: bool, kit: Option<&Path>) -> Result<(), Stop> {
+    let read = open_text(file)?;
+    read.notes.iter().for_each(|note| eprintln!("{}", noted(file, note)));
+    let name = name.or(read.title.as_deref());
+    let name =
+        name.ok_or("The song has no name. Add a line \"title NAME\" or use --name NAME.".to_owned())?;
+    SongFiles::check_name(name)?;
+    let kit = choose(kit, read.kit.as_ref())?;
+    let note = kit.folder.map_or(KitNote::BuiltIn, KitNote::Folder);
+    if note.line().is_none() {
+        let why = "The folder of the kit is not one line of text, so the library cannot note it.";
+        return Err(Stop::Why(why.to_owned()));
+    }
+    let files = SongFiles::open()?;
+    if !yes && files.holds(name) {
+        return Err(Stop::Why(format!("Another song is saved as {name}. Add --yes to replace it.")));
+    }
+    let path = files.save(name, &read.song, false)?;
+    let path = path.display();
+    files.note_kit_or_none(name, &note).map_err(|why| format!("Saved {path}. {why}"))?;
+    say(&format!("Saved {path} with the kit {}.\n", kit.name))
 }
