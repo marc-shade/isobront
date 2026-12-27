@@ -7,7 +7,7 @@
 //! one who mends it may see no more than that.
 use std::{collections::BTreeMap, str};
 
-use vs_engine::{Event, Song, TEMPI, TICKS_PER_BAR, key_named};
+use vs_engine::{Event, Note, Song, TEMPI, TICKS_PER_BAR, key_name, key_named};
 use vs_link::SongFiles;
 
 use crate::{LANES, Step};
@@ -53,6 +53,7 @@ const LONGEST_NAME: usize = 24;
 const ROWS: usize = 16;
 /// What the Tracker holds.
 const BARS: u32 = 128;
+const EVENTS: usize = 4096;
 /// The lane whose keys are slices: 60 and up forward, 76 and up backwards.
 const BREAK: usize = 3;
 const FORWARD: u8 = 60;
@@ -61,11 +62,22 @@ const SLICES: u8 = 16;
 /// So many things are named in one sentence, and then the number of the rest.
 const NAMED: usize = 20;
 
-/// A cell with a note, and where it stands.
-struct Filled {
+/// A cell with a note, where it stands, and its strikes from the start of a bar.
+struct Filled<'t> {
+    line: usize,
+    text: &'t str,
     row: usize,
     lane: usize,
-    step: Step,
+    strikes: Vec<Note>,
+}
+
+/// A cell in one bar of the song, from its first strike to its last release.
+struct Struck<'a> {
+    cell: &'a Filled<'a>,
+    bar: u32,
+    key: u8,
+    start: u32,
+    end: u32,
 }
 
 /// A pattern: one bar of some lanes.
@@ -77,7 +89,7 @@ struct Part<'t> {
     rows: usize,
     /// One of its rows had not its number.
     astray: bool,
-    cells: Vec<Filled>,
+    cells: Vec<Filled<'t>>,
     /// The lanes with a cell that is no dot, understood or not.
     used: [bool; LANES.len()],
 }
@@ -281,8 +293,11 @@ impl<'t> Reader<'t> {
                     cells.into_iter().zip(lanes.iter().copied()).filter(|(cell, _)| *cell != ".")
                 {
                     part.used[lane] = true;
-                    match step(cell, lane) {
-                        Ok(step) => part.cells.push(Filled { row: row - 1, lane, step }),
+                    let strikes = |step: Step| step.strikes(6 * (row as u32 - 1), lane as u8);
+                    match step(cell, lane).and_then(strikes) {
+                        Ok(strikes) => {
+                            part.cells.push(Filled { line: self.line, text: cell, row, lane, strikes })
+                        }
                         Err(why) => faults.push(format!("{} \"{cell}\": {why}", LANES[lane])),
                     }
                 }
@@ -388,24 +403,34 @@ impl<'t> Reader<'t> {
         let (Some(bpm), Some(order), true) = (bpm, self.order, self.faults.is_empty()) else {
             return Err(self.told());
         };
+        let last = self.bars.last().map_or(0, |bars| bars.to);
+        let struck = self.struck();
+        let mut faults = too_long(&struck, (last * TICKS_PER_BAR).saturating_sub(1));
         let mut events = Vec::new();
-        for Bars { from, to, parts } in &self.bars {
-            for bar in *from..=*to {
-                for Filled { row, lane, step } in parts.iter().flat_map(|part| &self.parts[*part].cells) {
-                    let at = (bar - 1) * TICKS_PER_BAR + 6 * *row as u32;
-                    for note in step.strikes(at, *lane as u8).into_iter().flatten() {
-                        let (on, off) = (0x90 | note.channel, 0x80 | note.channel);
-                        events.push(Event { tick: note.start, status: on, a: note.key, b: note.velocity });
-                        let end = note.start + note.length;
-                        events.push(Event { tick: end, status: off, a: note.key, b: 0 });
-                    }
-                }
+        for Struck { cell, bar, .. } in &struck {
+            for note in &cell.strikes {
+                let (on, off) = (0x90 | note.channel, 0x80 | note.channel);
+                let start = (bar - 1) * TICKS_PER_BAR + note.start;
+                events.push(Event { tick: start, status: on, a: note.key, b: note.velocity });
+                events.push(Event { tick: start + note.length, status: off, a: note.key, b: 0 });
             }
+        }
+        if events.is_empty() {
+            faults.push(Fault { line: order, why: "the song has no note.".to_owned() });
+        }
+        if events.len() > EVENTS {
+            let why = format!(
+                "the song has {} events, and the Tracker holds {EVENTS}. Each strike is two.",
+                events.len()
+            );
+            faults.push(Fault { line: order, why });
+        }
+        if !faults.is_empty() {
+            return Err(faults);
         }
         // At one tick the releases come first, as in the built-in songs.
         events.sort_unstable_by_key(|e| (e.tick, e.status, e.a, e.b));
-        let bars = self.bars.last().map_or(0, |bars| bars.to);
-        let song = serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": bpm, "events": events }))
+        let song = serde_json::from_value(serde_json::json!({ "bars": last, "bpm": bpm, "events": events }))
             .map_err(|why| vec![Fault { line: order, why: why.to_string() }])?;
         let plays = |index| self.bars.iter().any(|bars| bars.parts.contains(&index));
         let silent = self.parts.iter().enumerate().filter(|(index, _)| !plays(*index));
@@ -420,6 +445,59 @@ impl<'t> Reader<'t> {
             notes: silent.map(|(_, part)| note(part)).collect(),
         })
     }
+
+    /// Every cell in every bar where it plays, by lane and key, then in time.
+    fn struck(&self) -> Vec<Struck<'_>> {
+        let mut struck = Vec::new();
+        for Bars { from, to, parts } in &self.bars {
+            for bar in *from..=*to {
+                for cell in parts.iter().flat_map(|part| &self.parts[*part].cells) {
+                    let at = (bar - 1) * TICKS_PER_BAR;
+                    if let (Some(first), Some(last)) = (cell.strikes.first(), cell.strikes.last()) {
+                        let (start, end) = (at + first.start, at + last.start + last.length);
+                        struck.push(Struck { cell, bar, key: first.key, start, end });
+                    }
+                }
+            }
+        }
+        struck.sort_unstable_by_key(|struck| (struck.cell.lane, struck.key, struck.start));
+        struck
+    }
+}
+
+/// The cells whose note the page would not take: one that still sounds when
+/// its key begins again in the lane, or at the end of the song. Each is told
+/// once, with the first bar where it is so.
+fn too_long(struck: &[Struck], last: u32) -> Vec<Fault> {
+    let mut told = BTreeMap::new();
+    for (index, Struck { cell, bar, key, start, end }) in struck.iter().enumerate() {
+        let next = struck.get(index + 1).filter(|next| (next.cell.lane, next.key) == (cell.lane, *key));
+        let next = next.filter(|next| next.start < *end);
+        if next.is_none() && *end <= last {
+            continue;
+        }
+        let (_, more) = told.entry((cell.line, cell.lane, next.is_some())).or_insert_with(|| {
+            let what = format!("{} \"{}\" in bar {bar}", LANES[cell.lane], cell.text);
+            let why = if let Some(next) = next {
+                let key = slice(*key).filter(|_| cell.lane == BREAK).unwrap_or_else(|| key_name(*key));
+                let (bar, row, apart) = (next.bar, next.cell.row, next.start - start);
+                let (ticks, are) = (counted(apart as usize, "tick"), are(apart));
+                format!("{what} still sounds when {key} begins again in bar {bar}, row {row:02}. {ticks} {are} between them.")
+            } else {
+                let (gate, left) = (counted((end - start) as usize, "tick"), last - start);
+                format!("{what}: the gate is {gate}, and {left} {} left in the song there.", are(left))
+            };
+            (why, 0)
+        });
+        *more += 1;
+    }
+    let fault = |((line, ..), (mut why, bars)): ((usize, usize, bool), (String, usize))| {
+        if bars > 1 {
+            why += &format!(" So also in {}.", counted(bars - 1, "more bar"));
+        }
+        Fault { line, why }
+    };
+    told.into_iter().map(fault).collect()
 }
 
 const NO_SONG: &str = "a song begins with the line \"vs-tracker-song 1\".";
@@ -446,6 +524,11 @@ fn bar(text: &str) -> Option<u32> {
 /// "1 row", "2 rows".
 fn counted(number: usize, what: &str) -> String {
     format!("{number} {what}{}", if number == 1 { "" } else { "s" })
+}
+
+/// The verb behind such a number.
+fn are(number: u32) -> &'static str {
+    if number == 1 { "is" } else { "are" }
 }
 
 /// These names, or the first of them and the number of the rest.

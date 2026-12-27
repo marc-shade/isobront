@@ -1,7 +1,8 @@
 //! Songs as text: what a text says is what the song has, and what the page
 //! can edit.
-use vs_engine::Song;
-use vs_tracker::{Cell, LANES, Pattern, Step, text};
+use std::time::Duration;
+use vs_engine::{Command, Engine, Song, SongCommand, key_name};
+use vs_tracker::{Cell, LANES, Pattern, Step, edit, text};
 
 /// A pattern of 16 rows. `head` stands behind "pattern ". `cells`: the row
 /// from 1, the place in the row from 0, the cell. Every other cell is a dot.
@@ -427,4 +428,190 @@ fn a_pattern_that_plays_in_no_bar_is_noted() {
     let read = text::read(song(&[pattern("a", 8, &note), pattern("b", 8, &note)], "1 a").as_bytes()).unwrap();
     let why = r#"the pattern "b" plays in no bar."#.to_owned();
     assert_eq!(read.notes, [text::Fault { line: 20, why }]);
+}
+
+#[test]
+fn a_gate_that_is_too_long_is_told_with_the_ticks_there_are() {
+    let air = |row, cell| faults(&song(&[pattern("a lanes Air", 1, &[(row, 0, cell)])], "1-2 a"));
+    assert_eq!(air(1, "F4~95"), []);
+    let why = r#"Air "F4~95" in bar 2: the gate is 95 ticks, and 89 are left in the song there."#;
+    assert_eq!(air(2, "F4~95"), [(5, why.to_owned())]);
+    assert_eq!(air(2, "F4~89"), []);
+    let why = r#"Air "F4+1" in bar 2: the gate is 5 ticks, and 4 are left in the song there."#;
+    assert_eq!(air(16, "F4+1"), [(19, why.to_owned())]);
+    let why = r#"Air "F4~2+4" in bar 2: the gate is 2 ticks, and 1 is left in the song there."#;
+    assert_eq!(air(16, "F4~2+4"), [(19, why.to_owned())]);
+    let why = r#"Air "F4~1+5" in bar 2: the gate is 1 tick, and 0 are left in the song there."#;
+    assert_eq!(air(16, "F4~1+5"), [(19, why.to_owned())]);
+    // A roll is always short enough.
+    assert_eq!((air(16, "F4*2"), air(16, "F4*3")), (vec![], vec![]));
+
+    let sub =
+        |cells: &[(usize, usize, &str)], order| faults(&song(&[pattern("a lanes Sub", 1, cells)], order));
+    let why = r#"Sub "F1~37" in bar 1 still sounds when F1 begins again in bar 1, row 07. 36 ticks are between them."#;
+    let long = [(1, 0, "F1~37"), (7, 0, "F1")];
+    assert_eq!(sub(&long, "1 a"), [(4, why.to_owned())]);
+    assert_eq!(sub(&long, "1-2 a"), [(4, format!("{why} So also in 1 more bar."))]);
+    assert_eq!(sub(&long, "1 a\n2-3 .\n4-6 a"), [(4, format!("{why} So also in 3 more bars."))]);
+    // It may end where the key begins again, and another key cuts it.
+    assert_eq!(sub(&[(1, 0, "F1~36"), (7, 0, "F1")], "1-4 a"), []);
+    assert_eq!(sub(&[(1, 0, "F1~60"), (7, 0, "C2")], "1-4 a"), []);
+    // The delay of both counts, and a roll begins at its first hit.
+    let why = r#"Sub "F1~3+5" in bar 1 still sounds when F1 begins again in bar 1, row 02. 2 ticks are between them."#;
+    assert_eq!(sub(&[(1, 0, "F1~3+5"), (2, 0, "F1+2")], "1 a"), []);
+    assert_eq!(sub(&[(1, 0, "F1~3+5"), (2, 0, "F1+1")], "1 a"), [(4, why.to_owned())]);
+    let why = r#"Sub "F1~2+5" in bar 1 still sounds when F1 begins again in bar 1, row 02. 1 tick is between them."#;
+    assert_eq!(sub(&[(1, 0, "F1~2+5"), (2, 0, "F1*3")], "1 a"), [(4, why.to_owned())]);
+    // Over the line between two bars, and into another pattern. Bar 3 is empty.
+    let why = r#"Sub "F1~7" in bar 1 still sounds when F1 begins again in bar 2, row 01. 6 ticks are between them."#;
+    assert_eq!(sub(&[(1, 0, "F1"), (16, 0, "F1~7")], "1-2 a\n3 ."), [(19, why.to_owned())]);
+    let a = pattern("a lanes Break", 1, &[(16, 0, "S03~9")]);
+    let b = pattern("b", 8, &[(2, 3, "S03"), (2, 4, "F1")]);
+    let why = r#"Break "S03~13" in bar 2 still sounds when S03 begins again in bar 3, row 02. 12 ticks are between them."#;
+    assert_eq!(faults(&song(&[a.clone(), b.clone()], "1-2 a\n3 b")), []);
+    assert_eq!(faults(&song(&[a.replace("~9", "~13"), b], "1-2 a\n3 b")), [(19, why.to_owned())]);
+}
+
+#[test]
+fn a_song_that_is_too_big_or_empty_is_told_at_its_order() {
+    let cells: Vec<_> = (0..128).map(|n| (n / 8 + 1, n % 8, if n % 8 == 3 { "S01" } else { "C3" })).collect();
+    let full = |order| text::read(song(&[pattern("a", 8, &cells)], order).as_bytes());
+    let largest = full("1-16 a").unwrap().song;
+    assert_eq!((largest.events().len(), largest.too_big_for_atari()), (4096, None));
+    let why = "the song has 4352 events, and the Tracker holds 4096. Each strike is two.";
+    assert_eq!(full("1-17 a"), Err(vec![text::Fault { line: 20, why: why.to_owned() }]));
+
+    let one = pattern("a", 8, &[(1, 0, "C4")]);
+    let longest = text::read(song(std::slice::from_ref(&one), "1-128 a").as_bytes()).unwrap().song;
+    assert_eq!((longest.bars(), longest.too_big_for_atari()), (128, None));
+    let why = "the song has no note.".to_owned();
+    assert_eq!(faults(&song(&[one], "1-4 .")), [(20, why.clone())]);
+    assert_eq!(faults(&song(&[pattern("a", 8, &[])], "1-4 a")), [(20, why)]);
+}
+
+#[test]
+fn the_rules_of_the_whole_song_wait_until_every_line_is_understood() {
+    let cells = [(1, 0, "F1~37"), (7, 0, "F1"), (9, 0, "F1/0")];
+    let why = r#"Sub "F1/0": the velocity goes from 1 to 127."#.to_owned();
+    assert_eq!(faults(&song(&[pattern("a lanes Sub", 1, &cells)], "1 a")), [(12, why)]);
+    // Then each cell is told, by line and by lane.
+    let cells = [(1, 1, "F1~37"), (7, 1, "F1"), (15, 0, "S01~20"), (15, 1, "F1~90")];
+    assert_eq!(
+        faults(&song(&[pattern("a lanes Break Sub", 2, &cells)], "1 a")),
+        [
+            (4, r#"Sub "F1~37" in bar 1 still sounds when F1 begins again in bar 1, row 07. 36 ticks are between them."#),
+            (18, r#"Break "S01~20" in bar 1: the gate is 20 ticks, and 11 are left in the song there."#),
+            (18, r#"Sub "F1~90" in bar 1: the gate is 90 ticks, and 11 are left in the song there."#),
+        ]
+        .map(|(line, why)| (line, why.to_owned()))
+    );
+}
+
+/// Numbers that look drawn and are the same in every run.
+struct Dice(u64);
+
+/// Bar, row, lane, and what the page writes there.
+type Place = (u16, usize, usize, Step);
+
+impl Dice {
+    /// From 0 to one less than `sides`.
+    fn roll(&mut self, sides: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 33) as u32 % sides
+    }
+
+    fn step(&mut self, lane: usize) -> Step {
+        let keys: [u8; 3] = if lane == 3 { [60, 79, 48] } else { [60, 29, 121] };
+        let brush = Step { key: keys[self.roll(3) as usize], ..Step::brush(lane) };
+        let velocity = 1 + self.roll(127) as u8;
+        match self.roll(4) {
+            0 => Step { velocity, hits: 2 + self.roll(2) as u8, ..brush },
+            1 => brush,
+            _ => {
+                let longest = if self.roll(9) == 0 { 95 } else { 11 };
+                let gate = 1 + self.roll(longest) as u8;
+                Step { velocity, gate, delay: self.roll(12).saturating_sub(6) as u8, ..brush }
+            }
+        }
+    }
+
+    /// The cell of this step. What a step has anyway is sometimes written too.
+    fn cell(&mut self, step: Step, lane: usize) -> String {
+        let mut cell = match (lane, step.key) {
+            (3, key @ 60..=75) => format!("S{:02}", key - 59),
+            (3, key @ 76..=91) => format!("R{:02}", key - 75),
+            (_, key) => key_name(key),
+        };
+        let brush = Step::brush(lane);
+        let mut say = |sign, value, usual| {
+            if value != usual || self.roll(3) == 0 {
+                cell += &format!("{sign}{value}");
+            }
+        };
+        say('/', step.velocity, brush.velocity);
+        if step.hits > 1 {
+            say('*', step.hits, 1);
+        } else {
+            say('+', step.delay, brush.delay);
+            say('~', step.gate, brush.gate);
+        }
+        cell
+    }
+
+    /// A song of 1 to 3 bars, each with a pattern of its own: its text, its
+    /// bars, and its cells in the order of time.
+    fn song(&mut self) -> (String, u16, Vec<Place>) {
+        let bars = 1 + self.roll(3) as u16;
+        let (mut patterns, mut order, mut places) = (Vec::new(), Vec::new(), Vec::new());
+        for bar in 0..bars {
+            let mut cells = Vec::new();
+            for row in 0..16 {
+                for lane in [0, 3, 4] {
+                    if self.roll(3) == 0 || (bar, row, lane) == (0, 0, 0) {
+                        let step = self.step(lane);
+                        places.push((bar, row, lane, step));
+                        cells.push((row + 1, lane, self.cell(step, lane)));
+                    }
+                }
+            }
+            let cells: Vec<_> = cells.iter().map(|(row, lane, cell)| (*row, *lane, cell.as_str())).collect();
+            patterns.push(pattern(&format!("p{bar}"), 8, &cells));
+            order.push(format!("{} p{bar}", bar + 1));
+        }
+        (song(&patterns, &order.join("\n")), bars, places)
+    }
+}
+
+/// The song that the page makes of these cells, one after the other.
+fn by_the_page(bars: u16, places: &[Place]) -> Result<Song, String> {
+    let mut engine = Engine::new(16);
+    let mut change = |change| engine.command(Command::Song(change), Duration::ZERO).unwrap();
+    change(SongCommand::Bars { bars });
+    for (bar, row, lane, step) in places {
+        let song = engine.state().session.song.clone();
+        let step = edit(&song, *bar, *row, *lane, Some(*step))?;
+        engine.command(Command::Song(step), Duration::ZERO).unwrap();
+    }
+    Ok((*engine.state().session.song).clone())
+}
+
+#[test]
+fn the_text_and_the_page_take_the_same_songs() {
+    let (mut dice, mut taken, mut refused) = (Dice(1), 0, 0);
+    for _ in 0..400 {
+        let (text, bars, places) = dice.song();
+        match (text::read(text.as_bytes()), by_the_page(bars, &places)) {
+            (Ok(read), Ok(page)) => {
+                for lane in 0..8 {
+                    assert_eq!(notes(&read.song, lane), notes(&page, lane), "lane {lane}\n{text}");
+                }
+                taken += 1;
+            }
+            (Err(_), Err(_)) => refused += 1,
+            (read, page) => panic!("{text}\nthe text: {read:?}\nthe page: {page:?}"),
+        }
+    }
+    assert!(taken >= 50 && refused >= 50, "{taken} taken, {refused} refused");
 }
