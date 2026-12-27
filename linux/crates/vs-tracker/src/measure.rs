@@ -102,8 +102,8 @@ impl Lines {
 pub(crate) struct Bands(Lines);
 
 impl Bands {
-    /// Its lines are 5.4 Hz apart.
-    const WINDOW: usize = 8192;
+    /// Its lines are 1.3 Hz apart. The bass keys A#1 and B1 are 1.7 Hz from 60 Hz.
+    const WINDOW: usize = 32768;
 
     pub(crate) fn new() -> Self {
         Self(Lines::new(Self::WINDOW))
@@ -204,6 +204,12 @@ mod tests {
             [(0, 50.0), (1, 70.0), (1, 240.0), (2, 260.0), (2, 980.0), (3, 1020.0), (3, 3950.0), (4, 4050.0)]
         {
             let parts = bands(&sine(hz, 0.5, 44100));
+            let share = parts[band] / parts.iter().sum::<f64>();
+            assert!(share >= 0.98, "{hz} Hz has {share} in band {band}");
+        }
+        // The keys nearest to a border: A#1 and B1 beside 60 Hz, B3 below 250 Hz.
+        for (band, hz) in [(0, 58.27), (1, 61.74), (1, 246.94)] {
+            let parts = bands(&sine(hz, 0.5, 3 * 44100));
             let share = parts[band] / parts.iter().sum::<f64>();
             assert!(share >= 0.98, "{hz} Hz has {share} in band {band}");
         }
