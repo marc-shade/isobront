@@ -8,7 +8,9 @@ import re
 
 from rounds import Failed, all_at_once, ask, faults_of_order, folder, parts, wanted, write
 
-LINE = re.compile(r"[\s*#>_-]*(\d{1,2})\s*[.):]\s*\**\s*(?:[Ss]ong\s+)?([A-Z])\b(?!')[\s*_:.\u2013\u2014-]*(.*)")
+# Behind the letter a mark begins the reason: "1. A is loud" ranks nothing. The words of a line have one space between them.
+LINE = re.compile(r"[ *#>_-]*(\d{1,2}) ?[.):] ?\** ?(?:[Ss]ong )?([A-Z])[ *_]*"
+                  r"(?:(?:[:.,)\u2013\u2014]|-(?= ))(.*))?")
 REASON = 300
 REPAIRS = 3
 
@@ -21,7 +23,8 @@ measures how it sounds. The guide tells how to read both. Play each song in your
 mind from the first bar to the last: does it fit the brief, does the rhythm
 carry, do bass, chords and melody belong together, does it grow and surprise,
 would one want to hear it again? More notes or more bars are no merit by
-themselves.
+themselves. Everything that you need stands below: work without tools and without
+helpers.
 
 Answer with one line for each song and nothing else, the best song first:
 
@@ -34,7 +37,7 @@ MEND = "Your ranking has faults and does not count yet. Answer with the whole ra
 def read_ranking(text, letters):
     """The letters in their order and the reason for each, or None and what is
     wrong. Words around the ranking do not matter: its lines are the last ones."""
-    lines = [found.groups() for found in map(LINE.fullmatch, text.splitlines()) if found]
+    lines = [found.groups("") for found in (LINE.fullmatch(" ".join(line.split())) for line in text.splitlines()) if found]
     if not lines:
         return None, {}, ['no line has the form "1. B: reason".']
     numbers, order, reasons = zip(*lines[-len(letters):])
@@ -50,6 +53,7 @@ def read_ranking(text, letters):
 class Judge:
     def __init__(self, place, number, who, brief, letters, is_closed, say):
         self.place, self.number, self.who, self.brief = place, number, who, brief
+        self.done = place / "judges" / f"{number}.json"
         # Each judge begins with another song.
         first = (number - 1) % len(letters)
         self.letters, self.shown = letters, letters[first:] + letters[:first]
@@ -69,13 +73,12 @@ class Judge:
 
     def rank(self):
         """None, or why its program gave no answer."""
-        place = self.place / "judges"
-        done, faulty, order, reasons = place / f"{self.number}.json", None, None, {}
-        if done.exists():
+        if self.done.exists():
             return None
+        faulty, order, reasons = None, None, {}
         for attempt in range(1, REPAIRS + 2):
             try:
-                text = ask(self.who, place, f"{self.number}.{attempt}", self.prompt(faulty), self.is_closed,
+                text = ask(self.who, self.done.parent, f"{self.number}.{attempt}", self.prompt(faulty), self.is_closed,
                            lambda why: self.say(f"judge {self.number}: no answer: {why}"))
             except Failed as failed:
                 return str(failed)
@@ -84,7 +87,7 @@ class Judge:
                 break
             self.say(f"judge {self.number}: the ranking has faults ({len(faults)}).")
             faulty = (text, "".join(fault + "\n" for fault in faults))
-        write(done, json.dumps({"order": order, "why": reasons}))
+        write(self.done, json.dumps({"order": order, "why": reasons}))
         self.say(f"judge {self.number} has {'ranked the songs' if order else 'given no ranking'}.")
         return None
 
@@ -97,5 +100,7 @@ def judge(place, brief, contestants, is_closed=True, say=print):
         return {}
     folder(place / "judges")
     at_work = [Judge(place, number, who, brief, letters, is_closed, say) for number, who in enumerate(contestants, 1)]
+    if not all(one.done.exists() for one in at_work):
+        say(f"The judges read the songs now, and that can take many minutes. You can listen meanwhile: {place / 'results.html'}")
     whys = all_at_once([one.rank for one in at_work])
     return {number: why for number, why in enumerate(whys, 1) if why is not None}

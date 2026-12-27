@@ -8,25 +8,32 @@
                 "--model", "claude-opus-5-6", "--effort", "high"],
     "reads": ["~/.local/bin/claude", "~/.local/share/claude"],
     "keeps": ["~/.claude", "~/.claude.json"],
-    "covers": ["~/.claude/CLAUDE.md", "~/.claude/rules", "~/.claude/skills", "~/.claude/projects"]
+    "covers": ["~/.claude/CLAUDE.md", "~/.claude/rules", "~/.claude/skills", "~/.claude/projects"],
+    "tools": "none"
   },
   {
     "name": "Codex",
     "kind": "codex",
     "command": ["~/.local/bin/codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--sandbox", "read-only", "--web-search", "disabled",
+                "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
                 "--no-read-memories", "--no-subagents", "--model", "gpt-6.3-astra", "--effort", "high", "-"],
     "reads": ["~/.local/bin/codex"],
     "keeps": ["~/.codex"],
-    "covers": ["~/.codex/AGENTS.md", "~/.codex/memories_v2", "~/.codex/skills", "~/.codex/sessions"]
+    "covers": ["~/.codex/AGENTS.md", "~/.codex/memories_v2", "~/.codex/skills", "~/.codex/sessions"],
+    "tools": "small calculations in JavaScript"
   },
   {
     "name": "Antigravity",
     "kind": "agy",
     "command": ["~/.local/bin/agy", "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
-                "--disable-slash-commands", "--no-server", "--new-project", "--model", "gemini-4-neon-high"],
+                "--disable-slash-commands", "--no-server", "--new-project", "--settings",
+                "{\"permissions\": {\"deny\": [\"command(*)\", \"read_file(*)\", \"write_file(*)\", \"read_url(*)\", \"execute_url(*)\", \"mcp(*)\"]}}",
+                "--model", "gemini-4-neon-high"],
     "reads": ["~/.local/bin/agy"],
     "keeps": ["~/.gemini", "~/.config/antigravity"],
-    "covers": ["~/.gemini/GEMINI.md", "~/.gemini/antigravity-cli/brain", "~/.gemini/antigravity-cli/conversations"]
+    "covers": ["~/.gemini/GEMINI.md", "~/.gemini/antigravity-cli/brain", "~/.gemini/antigravity-cli/conversations"],
+    "keyring": {"service": "gemini", "username": "antigravity-unified"},
+    "tools": "search in the web, sub-agents and pictures"
   }
 ]

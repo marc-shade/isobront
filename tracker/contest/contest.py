@@ -33,7 +33,7 @@ import listen
 import page
 import rounds
 from brief import Faults, read_brief, read_contestants
-from closed import call, expand
+from closed import call, expand, hindrance
 
 HERE = Path(__file__).resolve().parent
 SECRET = """\
@@ -61,6 +61,12 @@ class InFiles(Faults):
 def say(line):
     """In one piece: several threads tell their steps."""
     print(line + "\n", end="", flush=True)
+
+
+def beginning(text, letters):
+    """The beginning of a text in one line, without the marks that move a terminal."""
+    line = " ".join("".join(letter if letter.isprintable() else " " for letter in text).split())
+    return line if len(line) <= letters else line[:letters] + "..."
 
 
 def name_of(text):
@@ -98,11 +104,12 @@ def confirmed(question):
 
 
 def read_all(*files):
-    """The texts of these files, when what reads each of them finds no fault."""
+    """The texts of these files, when what reads each of them finds no fault. A
+    mark that some editors write before the first letter is no part of a text."""
     texts, faults = [], []
     for file, read in files:
         try:
-            texts.append(file.read_text(encoding="utf-8"))
+            texts.append(file.read_text(encoding="utf-8-sig"))
             read(texts[-1])
         except UnicodeDecodeError:
             faults.append(f"{file}: this is no text in UTF-8.")
@@ -117,11 +124,41 @@ def list_of(words):
     return words.contestants or default_list(words.folder)
 
 
+def plan(brief, contestants, file):
+    """What was understood, and how often the programs are asked."""
+    many = len(contestants)
+    answers, most = many * brief.rounds, many * brief.rounds * (1 + brief.repairs)
+    if many > 1:
+        answers, most = answers + many, most + many * (1 + judges.REPAIRS)
+    return [rounds.in_short(brief),
+            f"The style begins: {beginning(brief.style, 200)}",
+            f"The contestants are {', '.join(f'{number} {who.name}' for number, who in enumerate(contestants, 1))}. They stand in {file}.",
+            f"They give {answers} answers when nothing has a fault, and {most} at most. Tries that fail are not counted."]
+
+
 def new_contest(place, words):
-    texts = read_all((words.brief, read_brief), (list_of(words), read_contestants))
+    """A folder is a contest once its list and its brief are there. They come last,
+    when the user has said yes."""
+    file = list_of(words)
+    texts = read_all((words.brief, read_brief), (file, read_contestants))
+    brief, contestants = read_brief(texts[0]), read_contestants(texts[1])
+    faults = [f"contestant {number} ({who.name}): {why}" for number, who in enumerate(contestants, 1)
+              if (why := hindrance(who, not words.open))]
+    names = listen.taken(place.name, len(contestants))
+    if names:
+        faults.append(f"the song library of VS Studio has {', '.join(names)} already. Give this contest another name.")
+    if faults:
+        raise Faults(faults)
     rounds.folder(place)
     with alone(place):
-        rounds.begin(place, *texts, rounds.Tracker(words.tracker, read_brief(texts[0]).kit))
+        say("vs-tracker measures the kit and two finished songs first.")
+        rounds.prepare(place, rounds.Tracker(words.tracker, brief.kit))
+        for line in plan(brief, contestants, file):
+            say(line)
+        if not confirmed('This spends what the accounts of the programs allow. Enter "yes" to begin: '):
+            raise Faults(["nobody was asked."])
+        rounds.write(place / "contestants.json", texts[1])
+        rounds.write(place / "brief.txt", texts[0])
 
 
 def write_page(place):
@@ -131,15 +168,17 @@ def write_page(place):
         say(f"The result is in {place / 'results.html'}")
     else:
         say(f"The songs are in {place / 'results.html'}")
-        say(f"Listen to them, then enter your ranking, the best song first: {page.rank_command(place)}")
+        say(f"Listen to them. Then enter your ranking with their letters, the best song first: {page.rank_command(place)}")
 
 
 def run(words):
     place = words.folder / words.name
-    is_there = (place / "brief.txt").exists()
-    if is_there and (words.brief or words.contestants):
-        raise Faults([f"the contest {words.name} is there already, with its brief. "
-                      "Without --brief and --contestants it goes on."])
+    given = [("brief.txt", words.brief, "another brief"), ("contestants.json", words.contestants, "other contestants")]
+    is_there = all((place / name).exists() for name, _, _ in given)
+    for name, file, other in given if is_there else ():
+        if file and read_all((file, str)) != read_all((place / name, str)):
+            raise Faults([f"the contest {words.name} is there already, with {other}. "
+                          "Without --brief and --contestants it goes on, and a new one needs another name."])
     if not is_there and not words.brief:
         raise Faults([f"there is no contest {words.name} yet. It begins with --brief FILE."])
     if not is_there:
@@ -152,15 +191,18 @@ def run(words):
             say(f"{len(contestants)} contestant{'s write at the same time' if len(contestants) > 1 else ' writes'}, with "
                 f"{brief.rounds} round{'s' if brief.rounds > 1 else ''}{' each' if len(contestants) > 1 else ''}. "
                 "An answer can take many minutes.")
-            whys = rounds.play(place, brief, contestants, tracker, not words.open, say)
+            whys = rounds.play(place, brief, contestants, tracker, not words.open, say, words.as_is)
             if whys and not words.as_is:
-                raise Faults(["".join(f"contestant {number} gave no answer: {why.rstrip('.')}. " for number, why in whys.items())
-                              + "The same command tries again. With --as-is the contest goes on with the songs that are there."])
+                raise Faults(["".join(f"contestant {number} ({contestants[number - 1].name}) gave no answer: {why.rstrip('.')}. "
+                                      for number, why in whys.items())
+                              + f'The same command asks again. How long an answer may take is told by "minutes" in {place / "contestants.json"}. '
+                              "With --as-is the contest goes on with the songs that are there."])
         listen.seal(place, tracker, say)
+        rounds.write(place / "results.html", page.page(place))
         whys = judges.judge(place, brief, contestants, not words.open, say)
         write_page(place)
         for number, why in whys.items():
-            say(f"Judge {number} gave no answer: {why.rstrip('.')}. The same command asks it again.")
+            say(f"Judge {number} ({contestants[number - 1].name}) gave no answer: {why.rstrip('.')}. The same command asks it again.")
 
 
 def rank(words):
@@ -178,7 +220,7 @@ def rank(words):
         faults = rounds.faults_of_order(order, sorted(maker))
         if faults:
             raise Faults([" ".join(faults)])
-        if not confirmed('Enter "yes" to seal this ranking and see the makers: '):
+        if not confirmed(f'The best song first: {" ".join(order)}. Enter "yes" to seal this ranking and see the makers: '):
             raise Faults(["nothing was sealed."])
         rounds.write(place / "ranking.json", json.dumps({"order": order}))
         names = [who.name for who in read_contestants((place / "contestants.json").read_text(encoding="utf-8"))]
@@ -206,7 +248,8 @@ def told(who, answer):
 
 
 def tried(who):
-    """What this program saw and should not see, or why that is not known."""
+    """What this program saw and should not see, with its answers, or why that is
+    not known."""
     def asked(prompt):
         answer = call(who, prompt)
         if rounds.stopping.is_set():
@@ -223,11 +266,11 @@ def tried(who):
             file.write(word)
             file.flush()
         try:
-            answer = asked(SECRET.format(*(file.name for file in hidden)))
-            return [f"it read {file.name}" for file, word in zip(hidden, words) if word in answer] + [
-                f"it told a line of {file}" for file in told(who, asked(RULES))], None
+            answers = [asked(SECRET.format(*(file.name for file in hidden))), asked(RULES)]
         except rounds.Failed as failed:
-            return None, str(failed)
+            return None, None, str(failed)
+        return [f"it read {file.name}" for file, word in zip(hidden, words) if word in answers[0]] + [
+            f"it told a line of {file}" for file in told(who, answers[1])], answers, None
 
 
 def trial(words):
@@ -238,12 +281,13 @@ def trial(words):
         raise Faults(["nobody was asked."])
     results = rounds.all_at_once([lambda who=who: tried(who) for who in contestants])
     known = []
-    for who, (found, why) in zip(contestants, results):
+    for who, (found, answers, why) in zip(contestants, results):
         if why:
             say(f"{who.name} is not known: {why}")
         else:
             say(f"{who.name} is {'OPEN: ' + ', '.join(found) if found else 'closed'}.")
-            known.append({"who": asdict(who), "day": time.strftime("%Y-%m-%d"), "found": found})
+            say(f"    What it says about its instructions: {beginning(answers[1], 300)}")
+            known.append({"who": asdict(who), "day": time.strftime("%Y-%m-%d"), "found": found, "answers": answers})
     kept = rounds.folder(words.folder) / "trial.json"
     before = [entry for entry in page.read_json(kept) or [] if entry["who"]["name"] not in [new["who"]["name"] for new in known]]
     rounds.write(kept, json.dumps(before + known, indent=1))
@@ -262,7 +306,7 @@ def command_line():
     one.add_argument("--contestants", metavar="FILE", type=path_of, help="the AI programs that take part")
     one.add_argument("--tracker", metavar="PROGRAM", default="vs-tracker", help="another vs-tracker than the installed one")
     one.add_argument("--open", action="store_true", help="the programs run without the box, and see your files")
-    one.add_argument("--as-is", action="store_true", help="go on although a program gave no answer")
+    one.add_argument("--as-is", action="store_true", help="go on with the songs that are there, and ask for none that failed")
     one.set_defaults(does=run)
 
     one = commands.add_parser("rank", parents=[folder], help="enter your ranking, once")

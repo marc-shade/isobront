@@ -1,7 +1,8 @@
 //! The tests of `tracker/contest`, run with the `vs-tracker` of this build.
 //!
-//! Gaps / not covered: they call no AI program. They need `python3` and
-//! bubblewrap (`bwrap`), and fail without them.
+//! Gaps / not covered: they call no AI program. They need `python3` with
+//! PyGObject, bubblewrap (`bwrap`), `dbus-daemon` and `xdg-dbus-proxy`, and fail
+//! without them.
 use std::{fs, path::PathBuf, process::Command};
 
 fn script() -> PathBuf {
@@ -34,6 +35,7 @@ classes! {
     the_brief: "TheBrief",
     the_contestants: "TheContestants",
     one_call: "OneCall",
+    the_keyring: "TheKeyring",
     the_rounds: "TheRounds",
     the_listening: "TheListening",
     the_judges: "TheJudges",

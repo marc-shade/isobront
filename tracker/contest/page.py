@@ -15,7 +15,8 @@ from html import escape
 from pathlib import Path
 
 from brief import read_brief, read_contestants
-from rounds import between
+from listen import library_name
+from rounds import in_short
 
 STYLE = """
 :root { color-scheme: light dark; --page: light-dark(#f4f3f0, #14161a); --card: light-dark(#fff, #1d2026);
@@ -48,8 +49,9 @@ def home():
 
 
 def rank_command(place):
-    """The command that enters a ranking, with the letters in their own order."""
-    letters = sorted(read_json(place / "sealed.json"))
+    """The command that enters a ranking. Words stand in the place of the letters:
+    who copies it as it is seals nothing."""
+    letters = ["BEST", *["NEXT"] * (len(read_json(place / "sealed.json")) - 1)]
     folder = [] if place.parent == home() else ["--folder", str(place.parent)]
     return shlex.join([str(Path(__file__).resolve().with_name("contest.py")), "rank", place.name, *letters, *folder])
 
@@ -118,22 +120,21 @@ class Page:
         for letter in self.ranking or sorted(self.maker):
             report = self.text(f"songs/{letter}-report.txt")
             maker = f"<p><strong>{self.name(self.maker[letter])}</strong></p>" if self.ranking else ""
-            library = f"<p class=quiet>In VS Studio: Tracker page, song list, \"{escape(f'Contest {self.place.name} {letter}')}\".</p>"
+            name, why = library_name(self.place.name, letter), self.library.get(letter)
+            library = f"This song is not in VS Studio: {why}" if why else f'In VS Studio: Tracker page, song list, "{name}".'
             yield (f"<section class=song><h3>{letter}</h3>{maker}<p>{escape(report.splitlines()[0])}</p>"
                    f'<audio controls preload=metadata src="songs/{letter}.wav"></audio>'
-                   f"{library if letter in self.library and not self.library[letter] else ''}"
+                   f"{f'<p class=quiet>{escape(library)}</p>' if letter in self.library else ''}"
                    f"<details><summary>What its sounds measure</summary><pre>{escape(report)}</pre></details>"
                    f"<details><summary>Its notes</summary><pre>{escape(self.text(f'songs/{letter}.txt'))}</pre></details></section>")
 
     def the_brief(self):
-        brief = self.brief
-        return (f"<h2>The brief</h2><p class=quiet>{between(brief.tempo)} beats per minute, {between(brief.bars)} bars, "
-                f"kit {escape(brief.kit)}. Rounds: {brief.rounds}. Repairs in each: at most {brief.repairs}.</p>"
-                f"<p class=brief>{escape(brief.style)}</p>")
+        return f"<h2>The brief</h2><p class=quiet>{escape(in_short(self.brief))}</p><p class=brief>{escape(self.brief.style)}</p>"
 
     def how_to_rank(self):
         return ("<h2>Your ranking</h2><p>All songs on this page are equally loud. In VS Studio each plays as loud as "
-                "it was written. Listen as often as you want. Then enter the letters, the best song first, for example:</p>"
+                "it was written. Listen as often as you want. Then enter this command with the letters of the songs in the "
+                "place of BEST and NEXT, the best song first:</p>"
                 f"<code class=command>{escape(rank_command(self.place))}</code>"
                 "<p>After that this page shows who made which song, and how the makers ranked all of them. "
                 "So the ranking counts once and cannot be changed.</p>")
@@ -152,7 +153,10 @@ class Page:
         own = {number: f"{ranking.index(letters[number]) + 1} of {len(ranking)}"
                for number, ranking in order.items() if number in letters}
         rows.append(["Place of its own song", "", "", *(own.get(number, "-") for number in self.contestants), ""])
-        return table("ranks", rows)
+        return table("ranks", rows) + (
+            "<p class=quiet>Below a maker stands the place that it gave to each song as a judge. The mean is that of all judges, and "
+            'each of them ranked its own song too. Two songs are a pair. "1 of 3" says that a judge put one of three pairs in the '
+            "same order as you.</p>")
 
     def reasons(self):
         for letter in self.ranking:
@@ -161,6 +165,12 @@ class Page:
                     for number, judged in self.judged.items() if judged and judged["order"]]
             if said:
                 yield f"<h3>{letter}</h3><ul>{''.join(said)}</ul>"
+        for number, judged in self.judged.items() if len(self.maker) > 1 else ():
+            if judged and judged["order"]:
+                continue
+            failed = Calls(self.place / "judges", number).failed
+            why = "none of its answers was one." if judged else failed[-1] if failed else "it has not answered yet."
+            yield f"<p>{self.name(number)} gave no ranking: {escape(why)}</p>"
 
     def closed(self, who, calls):
         """Whether the program saw nothing but its prompt, as far as it is known."""
@@ -174,7 +184,7 @@ class Page:
 
     def work(self):
         rows = [["Maker", "Model", "Song", "Rounds with a song", "Answers with faults", "Failed calls", "Time", "Tokens in", "Tokens out",
-                 "Time as judge", "Closed"]]
+                 "Time as judge", "Closed", "Own tools"]]
         letters = {number: letter for letter, number in self.maker.items()}
         for number, who in self.contestants.items():
             work = self.place / "work" / str(number)
@@ -184,19 +194,22 @@ class Page:
             rows.append([self.name(number), escape(model(who, calls)), letters.get(number) or f"none: {escape(why)}",
                          f"{len(list(work.glob('[0-9]-song.txt')))} of {self.brief.rounds}", f"{faulty} of {len(calls.answers)}",
                          len(calls.failed), calls.time(), calls.tokens("in"), calls.tokens("out"), judge.time(),
-                         self.closed(who, calls.kept + judge.kept)])
+                         self.closed(who, calls.kept + judge.kept), escape(who.tools) or "not told"])
         return table("work", rows)
 
     def whole(self):
         title = escape(f"Contest {self.place.name}")
         listen = "<h2>The songs</h2>" + "".join(self.songs())
         if self.ranking:
-            body = ["<h2>The result</h2>", self.ranks(), "<h2>What the judges say</h2>", *self.reasons(), listen,
+            said = list(self.reasons())
+            body = ["<h2>The result</h2>", self.ranks(), *(["<h2>What the judges say</h2>"] if said else []), *said, listen,
                     "<h2>How the songs were made</h2>", self.work(), self.the_brief(),
                     "<h2>What this page cannot tell</h2><p>One contest is one song of each maker: "
                     "another try can end in another order. The makers judged from notes and measured numbers, and heard nothing. "
                     "Closed means that a program got its prompt and saw none of your files. "
-                    "The command \"contest.py trial\" tries whether that is so.</p>"]
+                    "The command \"contest.py trial\" tries whether that is so. "
+                    "Own tools are what a program can use beside its model, and no switch turns those off. "
+                    "It was asked to work without them.</p>"]
         else:
             body = [self.the_brief(), listen, self.how_to_rank()]
         return ("<!DOCTYPE html>\n<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"

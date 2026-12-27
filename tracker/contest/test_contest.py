@@ -34,6 +34,7 @@ import judges
 import listen
 import page
 import rounds
+import stand_in as program
 from brief import KINDS, Brief, Contestant, Faults, read_brief, read_contestants
 
 HERE = Path(__file__).resolve().parent
@@ -101,6 +102,17 @@ class TheBrief(unittest.TestCase):
              'the brief has no line "kit", for example: kit Factory kit',
              "the brief has no style. Say in your own words what the song has to be like."])
 
+    def test_a_line_below_the_beginning_of_the_style_is_not_found(self):
+        self.assertEqual(self.faults("\nNight bus\n" + HEAD + "Dub."), [
+            f'the brief has no line "{word}" above its style, which begins in line 2, for example: {example}'
+            for word, example in [("tempo", "tempo 80-90"), ("bars", "bars 48-64"), ("kit", "kit Factory kit")]])
+
+    def test_a_word_without_its_last_letter(self):
+        self.assertEqual(self.faults("tempo 80\nbar 8 - 16\nkit K\nRound: 2\nrepair 1\nDub."),
+                         ['line 2: the word is "bars", and not "bar".', 'line 4: the word is "rounds", and not "round".',
+                          'line 5: the word is "repairs", and not "repair".'])
+        self.assertEqual(read_brief(HEAD + "Round and warm.\nround 2").style, "Round and warm.\nround 2")
+
 
 class TheContestants(unittest.TestCase):
     def faults(self, value):
@@ -111,12 +123,12 @@ class TheContestants(unittest.TestCase):
     def test_a_list_with_all_and_with_few_fields(self):
         text = json.dumps([
             {"name": "One", "kind": "codex", "command": ["~/bin/one", "-"], "reads": ["~/bin"],
-             "keeps": ["~/.one"], "covers": ["~/.one/notes"], "env": {"ONE": "1"}, "minutes": 5},
+             "keeps": ["~/.one"], "covers": ["~/.one/notes"], "env": {"ONE": "1"}, "minutes": 5, "keyring": {"service": "one"}, "tools": "a clock"},
             {"name": "Two", "kind": "text", "command": ["two"]}])
         self.assertEqual(read_contestants(text), [
             Contestant("One", "codex", ("~/bin/one", "-"), ("~/bin",), ("~/.one",), ("~/.one/notes",),
-                       {"ONE": "1"}, 5),
-            Contestant("Two", "text", ("two",), (), (), (), {}, 30)])
+                       {"ONE": "1"}, 5, {"service": "one"}, "a clock"),
+            Contestant("Two", "text", ("two",), (), (), (), {}, 30, {}, "")])
 
     def test_each_fault_names_its_contestant(self):
         self.assertEqual(self.faults([
@@ -144,7 +156,9 @@ class TheContestants(unittest.TestCase):
         minutes = "contestant 1: a call has 1 to 240 minutes."
         for wrong, why in [({"name": "N" * 41}, name), ({"name": " "}, name), ({"name": "One\nTwo"}, name),
                            ({"minutes": 241}, minutes), ({"minutes": True}, minutes),
-                           ({"env": ["A"]}, 'contestant 1: "env" gives a text to each name.')]:
+                           ({"env": ["A"]}, 'contestant 1: "env" gives a text to each name.'),
+                           ({"keyring": {"service": 1}}, 'contestant 1: "keyring" gives a text to each name.'),
+                           ({"tools": ["a clock"]}, "contestant 1: the tools are a text.")]:
             self.assertEqual(self.faults([{**one, **wrong}]), [why])
         many = [{**one, "name": str(n)} for n in range(27)]
         self.assertEqual(len(read_contestants(json.dumps(many[:26]))), 26)
@@ -163,6 +177,20 @@ class TheContestants(unittest.TestCase):
             self.assertIn("--model", who.command, who.name)
             self.assertTrue(who.keeps and who.covers, who.name)
         self.assertIn("gemini", found[2].command[found[2].command.index("--model") + 1])
+        self.assertEqual([bool(who.keyring) for who in found], [False, False, True])
+        # None of them may write its song into a file: the answer is all that comes out of the box.
+        self.assertEqual(found[0].command[found[0].command.index("--tools") + 1], "")
+        self.assertEqual(found[1].command[found[1].command.index("--sandbox") + 1], "read-only")
+        rules = json.loads(found[2].command[found[2].command.index("--settings") + 1])
+        self.assertIn("write_file(*)", rules["permissions"]["deny"])
+        # And none can run a command or reach what else belongs to the account of the user. The page tells what is left.
+        self.assertIn("command(*)", rules["permissions"]["deny"])
+        # Its older conversations lie beside its sign-in.
+        self.assertIn("read_file(*)", rules["permissions"]["deny"])
+        off = [found[1].command[at + 1] for at, word in enumerate(found[1].command) if word == "--disable"]
+        self.assertEqual(sorted(off), ["apps", "plugins", "shell_tool"])
+        self.assertEqual([who.tools for who in found],
+                         ["none", "small calculations in JavaScript", "search in the web, sub-agents and pictures"])
 
 
 def stand_in(kind, *action, **fields):
@@ -183,6 +211,14 @@ def running(words):
         except OSError:
             pass
     return False
+
+
+def comes(what):
+    """Whether something becomes true within 20 seconds."""
+    until = time.monotonic() + 20
+    while not what() and time.monotonic() < until:
+        time.sleep(0.01)
+    return what()
 
 
 def song(bars=2, tempo=240, key="C4", title="A song", more=""):
@@ -235,9 +271,18 @@ class OneCall(Folder):
         for is_closed in (True, False):
             answer = closed.call(replace(stand_in("text", "late", own(86399)), minutes=1 / 60), "", is_closed)
             self.assertEqual((answer.text, answer.exit), (None, None))
-            self.assertEqual(answer.why, "it did not answer in time.")
+            self.assertEqual(answer.why, f"it did not answer in {1 / 60:g} minutes.")
             self.assertTrue(1 <= answer.seconds < 8, answer.seconds)
             self.assertFalse(running(own(86399)))
+
+    def test_a_program_that_starts_while_the_user_stops_is_ended(self):
+        # The user stopped after the last look before the call. So no list had this program then.
+        closed.stopping.set()
+        self.addCleanup(closed.stopping.clear)
+        began = time.monotonic()
+        answer = closed.call(stand_in("text", "late", own(86398), minutes=0.1), "")
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((answer.text, running(own(86398))), (None, False))
 
     def test_a_program_that_is_not_there(self):
         answer = closed.call(Contestant("Gone", "text", ("~/bin/gone",)), "")
@@ -254,6 +299,50 @@ class OneCall(Folder):
         for kind in ("claude", "codex", "agy"):
             answer = closed.call(stand_in(kind, "fails", "0", "Sign in first."), "")
             self.assertEqual((answer.text, answer.why), (None, "Sign in first."), kind)
+
+    def test_an_answer_in_another_form_is_a_failure_with_a_reason(self):
+        other = "its answer has a form that this program does not know."
+        for kind, line, why in [
+                ("codex", '{"type":"turn.failed","error":"No network"}', "No network"),
+                ("codex", '{"type":"turn.failed","error":{"code":7}}', '{"code": 7}'),
+                ("codex", '{"type":"item.completed","item":"A song."}', "its answer is empty."),
+                ("claude", '{"type":"result","subtype":"success","is_error":false,"result":["A song."]}', other),
+                ("agy", '{"event":"result","result":{"status":"ERROR","error":{"code":401,"message":"Please sign in."}}}', "Please sign in."),
+                ("agy", '{"event":"result","result":{"status":"SUCCESS","response":{"text":"A song."}}}', other)]:
+            answer = closed.call(Contestant("Echo", kind, ("/usr/bin/echo", line)), "")
+            self.assertEqual((answer.text, answer.exit, answer.why, answer.raw), (None, 0, why, line + "\n"), line)
+
+    def test_half_a_letter_in_an_answer_does_no_harm(self):
+        line = '{"type":"result","subtype":"success","is_error":false,"result":"# \\ud83c night"}'
+        self.assertEqual(closed.call(Contestant("Echo", "claude", ("/usr/bin/echo", line)), "").text, "# ? night")
+
+    def test_no_form_of_an_answer_is_an_error(self):
+        def changed(value):
+            yield from (None, "", "\ud83c", 7, [], ["a"], {}, {"message": 7}, {"message": "m"})
+            for name in value if isinstance(value, dict) else ():
+                yield {other: inside for other, inside in value.items() if other != name}
+                for inside in changed(value[name]):
+                    yield {**value, name: inside}
+        tried = 0
+        for kind in ("claude", "codex", "agy"):
+            for out in (program.written(kind, "A song."), program.failed(kind, "No network.")):
+                right = [event for event in closed.events(out)]
+                for at, event in enumerate(right):
+                    for other in changed(event):
+                        text, tokens, model, why = closed.read(kind, "\n".join(map(json.dumps, [*right[:at], other, *right[at + 1:]])))
+                        for told in (text, model, why):
+                            self.assertTrue(told is None or told.encode() is not None)
+                        self.assertTrue(tokens is None or all(type(number) is int for number in tokens.values()), other)
+                        tried += 1
+        self.assertGreater(tried, 500)
+
+    def test_an_answer_counts_without_what_stands_beside_it(self):
+        # The tokens and the model have another form: the song that was paid is there.
+        for kind, name, value in [("claude", "usage", [1]), ("claude", "usage", {"input_tokens": "3"}), ("claude", "modelUsage", ["a", 1]),
+                                  ("codex", "usage", "none"), ("agy", "init", "a model")]:
+            out = "\n".join(json.dumps({**event, name: value} if name in event else event) for event in closed.events(program.written(kind, "A song.")))
+            text, tokens, model, why = closed.read(kind, out)
+            self.assertEqual((text, why, tokens if name == "usage" else model), ("A song.", None, None), (kind, name))
 
     def test_an_answer_without_a_word_is_none(self):
         for kind in KINDS:
@@ -305,6 +394,98 @@ class OneCall(Folder):
         self.assertEqual(os.listdir(self.dir / "tmp"), [])
 
 
+class TheKeyring(Folder):
+    """A bus of its own, where a stand-in holds the entries of three programs."""
+
+    def setUp(self):
+        super().setUp()
+        config = self.dir / "bus.conf"
+        config.write_text(f'<busconfig><type>session</type><listen>unix:path={self.dir}/session</listen><policy context="default">'
+                          '<allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>')
+        change = mock.patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={self.dir}/session")
+        change.start()
+        self.addCleanup(change.stop)
+        self.helper("dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1")
+        self.helper(sys.executable, str(HERE / "stand_in_keyring.py"))
+
+    def helper(self, *words):
+        """A program that has said its first line: it is ready."""
+        helper = subprocess.Popen(words, stdout=subprocess.PIPE, text=True)
+        for end in (helper.stdout.close, helper.wait, helper.kill):
+            self.addCleanup(end)
+        self.assertTrue(helper.stdout.readline(), words)
+
+    def test_a_program_reads_and_renews_its_own_entry_and_no_other(self):
+        root = "/org/freedesktop/secrets"
+        shelf = f"{root}/collection/login"
+        its_own = [(root, "Service", "OpenSession"), (root, "Service", "Unlock"), (shelf, "Collection", "SearchItems"),
+                   (f"{shelf}/2", "Item", "GetSecret"), (shelf, "Collection", "CreateItem"), (f"{root}/session/s1", "Session", "Close")]
+        others = [(f"{shelf}/1", "Item", "GetSecret"), (f"{shelf}/22", "Item", "GetSecret"), (root, "Service", "GetSecrets"),
+                  (shelf, "Collection", "Delete")]
+        calls = [f"busctl --user call org.freedesktop.secrets {path} org.freedesktop.Secret.{face} {call}"
+                 for path, face, call in its_own + others]
+        calls += [f"busctl --user get-property org.freedesktop.secrets {path} org.freedesktop.Secret.{face} Label"
+                  for path, face in [(root, "Service"), (f"{shelf}/1", "Item")]]
+        calls.append("busctl --user call org.example.desktop / org.freedesktop.DBus.Peer Ping")
+        # Outside the box each of them is answered.
+        for call in calls:
+            subprocess.run(call.split(), check=True, stdout=subprocess.DEVNULL)
+        answer = closed.call(stand_in("text", "runs", keyring={"service": "writer", "username": "me"}), "\n".join(calls))
+        self.assertEqual(answer.why, None)
+        done = json.loads(answer.text)
+        self.assertEqual(done[:6], [[0, f's "{call} at {path}"'] for path, _, call in its_own])
+        self.assertEqual(done[6:10], [[1, "Call failed: Access denied"]] * 4)
+        self.assertEqual(done[10], [0, f's "Label of {root}"'])
+        self.assertEqual([code for code, _ in done[11:]], [1, 1])
+        self.assertFalse(running(str(self.dir / "tmp")))
+
+    def test_a_program_without_such_an_entry_has_no_bus(self):
+        answer = closed.call(stand_in("text", "runs"), "busctl --user list")
+        self.assertEqual([code for code, _ in json.loads(answer.text)], [1])
+
+    def test_an_entry_that_is_not_there_is_told_and_nothing_is_called(self):
+        who = stand_in("text", "echo", keyring={"service": "writer", "username": "you"})
+        why = "the keyring has no open entry for its sign-in. Sign in to the program first."
+        for bus in (os.environ["DBUS_SESSION_BUS_ADDRESS"], f"unix:path={self.dir}/gone"):
+            with mock.patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=bus):
+                answer = closed.call(who, "A prompt.")
+            self.assertEqual((answer.text, answer.raw, answer.exit, answer.why), (None, "", 127, why))
+        # An open program finds the keyring by itself.
+        self.assertEqual(closed.call(who, "A prompt.", closed=False).text, "A prompt.")
+
+    def test_the_bus_of_a_session_that_does_not_name_it(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["DBUS_SESSION_BUS_ADDRESS"]
+            self.assertEqual(closed.bus_of_the_user(), f"unix:path=/run/user/{os.getuid()}/bus")
+
+    def test_a_filter_that_does_not_start_is_told(self):
+        (self.dir / "xdg-dbus-proxy").symlink_to("/usr/bin/false")
+        with mock.patch.dict(os.environ, PATH=f"{self.dir}:/usr/bin"):
+            answer = closed.call(stand_in("text", "echo", keyring={"service": "mail"}), "A prompt.")
+        self.assertEqual((answer.text, answer.exit), (None, 1))
+        self.assertRegex(answer.why, "^bwrap: .*/bus: No such file or directory$")
+
+    def test_a_tool_of_the_box_that_is_not_there_is_told(self):
+        who = stand_in("text", "echo", keyring={"service": "mail"})
+        for gone in ("bwrap", "busctl", "xdg-dbus-proxy"):
+            with mock.patch.object(shutil, "which", lambda name, path, gone=gone: None if name == gone else path):
+                answer = closed.call(who, "A prompt.")
+                # Without an entry in the keyring it needs bubblewrap alone.
+                other = closed.call(stand_in("text", "echo"), "A prompt.")
+            self.assertEqual((answer.text, answer.exit, answer.why), (None, 127, f'there is no program "{gone}".'))
+            self.assertEqual(other.why, answer.why if gone == "bwrap" else None, gone)
+
+    def test_the_filter_ends_with_a_contest_that_is_killed(self):
+        lines = ["import closed", "from brief import Contestant",
+                 f"closed.call(Contestant('Late', 'text', ('/usr/bin/sleep', '{own(86398)}'), keyring={{'service': 'mail'}}), '')"]
+        contest_of_its_own = subprocess.Popen([sys.executable, "-B", "-c", "\n".join(lines)], cwd=HERE,
+                                              env={**os.environ, "TMPDIR": str(self.dir / "tmp")})
+        self.addCleanup(contest_of_its_own.wait)
+        self.assertTrue(comes(lambda: running(own(86398)) and running("xdg-dbus-proxy\0--fd=")))
+        contest_of_its_own.kill()
+        self.assertTrue(comes(lambda: not running(own(86398)) and not running(str(self.dir / "tmp"))))
+
+
 def command(*words, typed=""):
     """The exit code of a command of contest.py, and what it prints."""
     out, err = io.StringIO(), io.StringIO()
@@ -329,6 +510,9 @@ class QuickTracker(rounds.Tracker):
             return "The sounds of the kit.\n"
         if words[-1] == "--json":
             return json.dumps({"whole": {"mix": {"loudness_lufs": -10.0}}})
+        if words[0] == "report" and words[1] in rounds.BUILT_IN:
+            return (f"96 bars of {words[1]}.\nAll are different.\n\nIts map.\n\nBars 1 to 96\nThe levels of {words[1]}.\n"
+                    "Loudness: -13.6 LUFS\n\nBars 1 to 8\nA section.\n")
         if words[0] == "report":
             return f"The report of song {zlib.crc32((place / words[1]).read_bytes())}.\nIts numbers.\n"
         if words[0] == "export":
@@ -402,15 +586,16 @@ class Contest(Folder):
         who = stand_in(kind, "answers", str(file))
         return replace(who, name=name, reads=(*who.reads, str(file)))
 
-    def play(self, *contestants, tracker=QuickTracker, **changes):
+    def play(self, *contestants, tracker=QuickTracker, as_is=False, **changes):
         brief = replace(self.brief, **changes)
         tracker = tracker(os.environ["VS_TRACKER"], brief.kit)
         if not (self.folder / "brief.txt").exists():
             head = {"tempo": "-".join(map(str, brief.tempo)), "bars": "-".join(map(str, brief.bars)), "kit": brief.kit,
                     "rounds": brief.rounds, "repairs": brief.repairs}
-            rounds.begin(self.folder, "".join(f"{word} {value}\n" for word, value in head.items()) + brief.style,
-                         json.dumps([asdict(who) for who in contestants]), tracker)
-        return rounds.play(self.folder, brief, contestants, tracker, say=self.said.append)
+            rounds.prepare(self.folder, tracker)
+            rounds.write(self.folder / "contestants.json", json.dumps([asdict(who) for who in contestants]))
+            rounds.write(self.folder / "brief.txt", "".join(f"{word} {value}\n" for word, value in head.items()) + brief.style)
+        return rounds.play(self.folder, brief, contestants, tracker, say=self.said.append, as_is=as_is)
 
     def seal(self, songs, tracker=QuickTracker, **changes):
         """A contest in which each contestant has one of these songs, or none."""
@@ -470,7 +655,38 @@ class TheRounds(Contest):
         self.assertEqual((record["exit"], record["text"], record["tokens"], record["prompt_bytes"]),
                          (0, songs[1], None, len(prompts[1].encode())))
 
+    def test_the_built_in_songs_are_there_for_a_comparison(self):
+        self.play(self.answers(("round", song())), rounds=2)
+        for prompt in [(self.work() / f"{n}.1-prompt.txt").read_text() for n in (1, 2)]:
+            for name in ("jungle", "triphop"):
+                self.assertIn(f"\n{name}: 96 bars of {name}.\nAll are different.\n\nBars 1 to 96\nThe levels of {name}.\nLoudness: -13.6 LUFS\n", prompt)
+            for part in ("Its map.", "A section."):
+                self.assertNotIn(part, prompt)
+
+    def test_an_older_vs_tracker_is_told_before_the_first_call(self):
+        class Older(QuickTracker):
+            def told(self, place, *words):
+                return super().told(place, *words).replace("Loudness: -13.6 LUFS\n", "")
+        with self.assertRaises(Faults) as caught:
+            self.play(self.answers(("round", song())), tracker=Older)
+        self.assertEqual(caught.exception.lines, [f"{os.environ['VS_TRACKER']} measures no loudness. The contest needs a newer vs-tracker."])
+        self.assertFalse((self.folder / "work").exists())
+
+    def test_the_contestants_know_what_counts(self):
+        self.play(self.answers(("round", song())), rounds=1)
+        prompt = (self.work() / "1.1-prompt.txt").read_text()
+        self.assertIn("with the same guide, the same sounds and the same number of rounds", " ".join(prompt.split()))
+        self.assertIn("Your last song without a fault is the one that counts.", " ".join(prompt.split()))
+        # Some programs have tools that no switch turns off.
+        self.assertIn("Everything that you need stands below: work without tools and without helpers.", " ".join(prompt.split()))
+
     def test_the_kit_of_the_brief_and_the_song_are_measured(self):
+        # The built-in songs would take minutes in a test build. This one has two sections.
+        finished = self.dir / "finished.txt"
+        finished.write_text(song(bars=9, tempo=250))
+        change = mock.patch.object(rounds, "BUILT_IN", (str(finished),))
+        change.start()
+        self.addCleanup(change.stop)
         kit = self.dir / "Eight clicks"
         kit.mkdir()
         for number in range(1, 9):
@@ -485,6 +701,10 @@ class TheRounds(Contest):
         for part in ["Eight clicks\nLane", "Kick   01.wav", "1 bar at 250 BPM, 2 of 4096 events, 0.96 seconds. Kit: Eight clicks.",
                      "Limiter: "]:
             self.assertTrue(part in prompt, part)
+        # The finished song has the kit that it was made with, and only its numbers over all bars.
+        start = f"\n{finished}: 9 bars at 250 BPM, 18 of 4096 events, 8.64 seconds. Kit: Factory kit.\n"
+        self.assertEqual(prompt.count(start), 1)
+        self.assertEqual((prompt.count("\nBars 1 to 9\nLane   Notes"), prompt.count("\nBars 1 to 8\n")), (1, 0))
 
     def test_a_kit_that_is_not_there_is_told_before_the_first_call(self):
         who = self.answers(("round", song()))
@@ -574,6 +794,57 @@ class TheRounds(Contest):
         self.assertEqual({path: path.stat().st_mtime_ns for path in self.work(2).iterdir()}, before)
         self.assertEqual((self.work(1) / "2-song.txt").read_text(), song(key="A4"))
 
+    def test_only_a_program_that_ended_with_a_fault_is_asked_again_by_itself(self):
+        late = replace(stand_in("text", "late", own(86394)), minutes=1 / 60)
+        gone = Contestant("Gone", "text", ("~/bin/gone",))
+        odd = Contestant("Odd", "claude", ("/usr/bin/echo", '{"type":"result","subtype":"success","result":["A song."]}'))
+        whys = self.play(late, gone, odd, self.answers(("round", " "), name="Silent"), stand_in("text", "fails", "1", "No network."))
+        self.assertEqual(list(whys), [1, 2, 3, 4, 5])
+        self.assertEqual([len(self.files(number, ".json")) for number in whys], [1, 1, 1, 1, 3])
+        self.assertEqual(sorted(self.waited), [0, 0, 0, 0, 0, 60, 300])
+        self.assertEqual([line for line in self.said if "contestant 5" in line], [
+            "contestant 5, round 1: no answer: No network. The next try is in 1 minute.",
+            "contestant 5, round 1: no answer: No network. The next try is in 5 minutes.",
+            "contestant 5, round 1: no answer: No network."])
+        self.assertIn(f"contestant 1, round 1: no answer: {whys[1]}", self.said)
+
+    def test_as_it_is_nothing_that_failed_is_asked_again(self):
+        begins = self.answers(("round 1 of 2", song()), ("round 2 of 2", None), name="Uno")
+        self.assertEqual(self.play(begins, stand_in("text", "fails", "1", "No network."), rounds=2), {1: "No network.", 2: "No network."})
+        self.assertEqual(self.play(begins, stand_in("text", "fails", "1", "x"), rounds=2), {1: "No network.", 2: "x"})
+        for number, name in ((1, "2.1"), (2, "1.1")):
+            self.assertEqual(self.files(number, "failed-6.json"), [f"{name}-failed-6.json"])
+        # The reason is that of the last try, also after ten of them.
+        for number in range(7, 11):
+            shutil.copy(self.work(2) / "1.1-failed-6.json", self.work(2) / f"1.1-failed-{number}.json")
+        (self.work(2) / "1.1-failed-10.json").write_text(json.dumps({"why": "The tenth."}))
+        before = {path: path.stat().st_mtime_ns for path in (self.folder / "work").rglob("*")}
+        good = self.answers(("round", song(key="G4")), name="Good")
+        self.assertEqual(self.play(good, good, rounds=2, as_is=True), {1: "No network.", 2: "The tenth."})
+        self.assertEqual({path: path.stat().st_mtime_ns for path in (self.folder / "work").rglob("*")}, before)
+        # What was never asked is asked.
+        for path in self.work(1).glob("2.1-failed-*"):
+            path.unlink()
+        self.assertEqual(self.play(good, good, rounds=2, as_is=True), {2: "The tenth."})
+        self.assertEqual((self.work(1) / "2-song.txt").read_text(), song(key="G4"))
+
+    def test_a_stop_between_the_starts_of_two_programs_stops_the_first(self):
+        ended = []
+
+        def first():
+            until = time.monotonic() + 3
+            while not rounds.stopping.is_set() and time.monotonic() < until:
+                time.sleep(0.01)
+            ended.append(rounds.stopping.is_set())
+
+        class Tasks(list):
+            def __iter__(self):
+                yield first
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            rounds.all_at_once(Tasks("12"))
+        self.assertEqual(ended, [True])
+
     def test_a_contest_that_is_stopped_in_a_call_goes_on_there(self):
         self.play(self.answers(("round", song(key="C4"))), rounds=1)
         self.stop_in_calls(86398)
@@ -600,7 +871,7 @@ class TheRounds(Contest):
         for is_closed, sees in ((True, None), (False, "dear")):
             who = stand_in("text", "looks", str(self.home / "diary"))
             place = rounds.folder(self.dir / str(is_closed))
-            for name in ("guide.txt", "kit.txt"):
+            for name in ("guide.txt", "kit.txt", "finished.txt"):
                 (place / name).write_text(name)
             rounds.play(place, replace(self.brief, rounds=1, repairs=0), [who], QuickTracker(os.environ["VS_TRACKER"], ""),
                         is_closed, self.said.append)
@@ -781,6 +1052,22 @@ class TheListening(Contest):
             "Contest contest B is not in the song library of VS Studio: Another song is saved as Contest contest B. "
             "Add --yes to replace it."])
 
+    def test_the_names_that_are_taken_are_found_where_vs_tracker_saves(self):
+        (self.dir / "mine.txt").write_text(song())
+        own, desktop = str(self.dir / "own"), str(self.dir / "desktop")
+        for name, places in [("one", {"VS_STUDIO_DATA_DIR": own, "XDG_DATA_HOME": desktop}), ("two", {"VS_STUDIO_DATA_DIR": "own", "XDG_DATA_HOME": desktop}),
+                             ("three", {"XDG_DATA_HOME": "desktop"}), ("four", {})]:
+            with mock.patch.dict(os.environ):
+                del os.environ["VS_STUDIO_DATA_DIR"]
+                os.environ.pop("XDG_DATA_HOME", None)
+                os.environ.update(places)
+                self.assertEqual(listen.taken(name, 2), [])
+                QuickTracker(os.environ["VS_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", f"Contest {name} B")
+                self.assertEqual((listen.taken(name, 2), listen.taken(name, 1)), ([f"Contest {name} B"], []))
+                song_file = next(self.dir.rglob(f"Contest {name} B.mid"))
+                song_file.rename(song_file.with_suffix(".MID"))
+                self.assertEqual(listen.taken(name, 26), [f"Contest {name} B"])
+
 
 class TheJudges(Contest):
     def judge(self, *contestants):
@@ -798,9 +1085,24 @@ class TheJudges(Contest):
                      "Here is my ranking.\n\n**1. B** \u2013 It grooves: hard.\n**2. C**\n**3. A** - It is empty.\n\nThat was close.",
                      "1) Song B \u2014 It grooves: hard.\r\n  2) song C:\r\n  3) Song A. It is empty.",
                      "1. A: first of all it is short.\n2. B: long.\n3. C: odd.\n\nSo:\n1. B: It grooves: hard.\n2. C\n3. A: It is empty.",
+                     "1.  **B:** It grooves: hard.\n2.\t C\n3.   **A**:  It is empty.",
                      "1. B: It grooves: hard.\n2. C\n3. A: It is empty.\n\nWhat I looked at:\n1. Drums\n2. I'd say the bass too."]:
             self.assertEqual(judges.read_ranking(text, "ABC"), (*right, []), text)
         self.assertEqual(judges.read_ranking("1. A: " + "x" * 900 + "\n2. B", "AB")[1]["A"], "x" * 300)
+
+    def test_remarks_behind_a_ranking_are_no_ranking(self):
+        ranking = "1. B: It grooves.\n2. C, a slow one\n3. **A** - It is empty.\n\n"
+        for remarks in ("1. A is too loud.\n2. B needs air.\n3. C needs a melody.", "1. A-minor is a good choice.\n2. B-flat is not.",
+                        "1. C#4 is too high in song C.\n2. A lot of bass."):
+            self.assertEqual(judges.read_ranking(ranking + remarks, "ABC"),
+                             (["B", "C", "A"], {"A": "It is empty.", "B": "It grooves.", "C": "a slow one"}, []), remarks)
+        self.assertEqual(judges.read_ranking("1. A is too loud.\n2. B needs air.", "AB")[2], ['no line has the form "1. B: reason".'])
+
+    def test_a_line_without_an_end_is_read_at_once(self):
+        began = time.monotonic()
+        for line in ("1." + " " * 200_000 + "x", "-" * 200_000, "1. " + "*" * 200_000, "1. B" + " -" * 100_000, "1" * 200_000):
+            judges.read_ranking(line, "AB")
+        self.assertLess(time.monotonic() - began, 2)
 
     def test_what_is_wrong_with_a_ranking_is_told(self):
         for text, faults in [
@@ -817,6 +1119,7 @@ class TheJudges(Contest):
     def test_each_judge_sees_all_songs_in_an_order_of_its_own(self):
         self.seal([song(title=f"Maker {n}", key=key) for n, key in enumerate(("C4", "D4", "E4"), 1)])
         self.said.clear()
+        reads = f"The judges read the songs now, and that can take many minutes. You can listen meanwhile: {self.folder}/results.html"
         ranking = "1. B: x\n2. A: y\n3. C: z"
         self.assertEqual(self.judge(*(self.answers(("SONG A", ranking), name=f"Maker {n}") for n in (1, 2, 3))), {})
         for number, order in enumerate(("ABC", "BCA", "CAB"), 1):
@@ -833,6 +1136,10 @@ class TheJudges(Contest):
             self.assertEqual(self.ranking(number), {"order": ["B", "A", "C"], "why": {"A": "y", "B": "x", "C": "z"}})
         self.assertEqual([line for line in self.said if "Maker" in line or "B" in line], [])
         self.assertIn("judge 3 has ranked the songs.", self.said)
+        self.assertEqual((self.said[0], self.said.count(reads)), (reads, 1))
+        for number in (1, 2, 3):
+            self.assertIn("Everything that you need stands below: work without tools and without helpers.",
+                          " ".join((self.folder / f"judges/{number}.1-prompt.txt").read_text().split()))
 
     def test_a_faulty_ranking_goes_back_three_times(self):
         self.seal([song(), song(key="D4")])
@@ -896,8 +1203,12 @@ class ThePage(Contest):
         for part in ["Maker", "stand-in", "113", "drifts", "glows", "judge 1", "1.1", "<script>", "http://", "https://"]:
             self.assertNotIn(part, whole)
         # Only what is in the library can be opened there.
-        rounds.write(self.folder / "library.json", json.dumps({"A": None, "B": "Another song has this name."}))
-        self.assertEqual(re.findall('In VS Studio: Tracker page, song list, "([^"]*)"', self.text()), ["Contest contest A"])
+        rounds.write(self.folder / "library.json", json.dumps({"A": None, "B": "Another <song> has this name."}))
+        text = self.text()
+        self.assertEqual(re.findall('In VS Studio: Tracker page, song list, "([^"]*)"', text), ["Contest contest A"])
+        self.assertEqual(text.count("This song is not in VS Studio: Another <song> has this name."), 1)
+        # The words in the command are no letters: a copy of it seals nothing.
+        self.assertIn(f"rank {self.folder.name} BEST NEXT NEXT --folder {self.dir} ", text)
 
     def rank(self, *order):
         rounds.write(self.folder / "ranking.json", json.dumps({"order": order}))
@@ -921,10 +1232,10 @@ class ThePage(Contest):
     def test_after_the_ranking_it_tells_what_each_song_took(self):
         makers = self.contest(song(key="C4"), song(key="C4/90"), song(key="H4"))
         self.rank("B", "A")
-        head = ["Maker", "Model", "Song", "Rounds with a song", "Answers with faults", "Failed calls", "Tokens in", "Tokens out", "Closed"]
-        rows = [["<i>Maker 1</i>", "stand-in-claude", "A", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried"],
-                ["<i>Maker 2</i>", "not told", "B", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried"],
-                ["<i>Maker 3</i>", "stand-in-agy", "none: no answer was a valid song", "0 of 2", "4 of 4", "0", "452", "28", "yes, not tried"]]
+        head = ["Maker", "Model", "Song", "Rounds with a song", "Answers with faults", "Failed calls", "Tokens in", "Tokens out", "Closed", "Own tools"]
+        rows = [["<i>Maker 1</i>", "stand-in-claude", "A", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried", "not told"],
+                ["<i>Maker 2</i>", "not told", "B", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried", "not told"],
+                ["<i>Maker 3</i>", "stand-in-agy", "none: no answer was a valid song", "0 of 2", "4 of 4", "0", "452", "28", "yes, not tried", "not told"]]
 
         def told():
             table = self.table("work")
@@ -943,14 +1254,16 @@ class ThePage(Contest):
                                    (1, "1.1-failed-1", {"why": "x", "closed": False})]:
             kept = {"exit": 1, "seconds": 61.0, "prompt_bytes": 1, "tokens": None, "model": None, "closed": True, **more}
             (self.work(number) / f"{name}.json").write_text(json.dumps(kept))
-        makers[1] = replace(makers[1], command=("codex", "--model", "gpt-test", "-"))
+        makers[1] = replace(makers[1], command=("codex", "--model", "gpt-test", "-"), tools="a <clock>")
         rounds.write(self.folder / "contestants.json", json.dumps([asdict(who) for who in makers]))
         rows[0][5], rows[0][8], rows[1][1], rows[1][8], rows[2][2], rows[2][5] = "1", "no", "gpt-test", "no", "none: No <network>.", "2"
+        rows[1][9] = "a <clock>"
         # The second program was open only as a judge.
         judge = self.folder / "judges/2.1-failed-1.json"
         judge.write_text(json.dumps({**kept, "seconds": 122.0, "tokens": {"in": 9, "out": 9}, "closed": False}))
         self.assertEqual(told(), [head, *rows])
         self.assertNotIn("<network>", page.page(self.folder))
+        self.assertNotIn("<clock>", page.page(self.folder))
         times = [[row[at] for at, name in enumerate(self.table("work")[0]) if "Time" in name] for row in self.table("work")]
         self.assertEqual([re.sub("[0-9]$", "", time) for row in times[1:] for time in row], ["1:0", "0:0", "0:0", "2:0", "2:0", "0:0"])
         judge.unlink()
@@ -994,6 +1307,33 @@ class ThePage(Contest):
         (self.folder / "judges/3.json").unlink()
         self.assertEqual(self.table("ranks")[1], ["B", names[1], "1", "-", "-", "-", "-"])
 
+    def test_it_says_why_a_judge_has_no_ranking(self):
+        self.contest(song(key="C4"), song(key="C4/90"), song(key="C4/60"))
+        self.rank("B", "A", "C")
+        self.assertNotIn("gave no ranking", self.text())
+        rounds.write(self.folder / "judges/1.json", json.dumps({"order": None, "why": {}}))
+        for number in (2, 3):
+            (self.folder / f"judges/{number}.json").unlink()
+        kept = {"exit": 1, "seconds": 1.0, "prompt_bytes": 1, "tokens": None, "model": None, "closed": True}
+        for number, why in ((1, "Not this one."), (2, "No <network>.")):
+            (self.folder / f"judges/3.1-failed-{number}.json").write_text(json.dumps({**kept, "why": why}))
+        self.assertIn("What the judges say <i>Maker 1</i> gave no ranking: none of its answers was one. <i>Maker 2</i> gave no ranking: "
+                      "it has not answered yet. <i>Maker 3</i> gave no ranking: No <network>. ", self.text())
+
+    def test_the_words_of_the_result_are_explained(self):
+        self.contest(song(key="C4"), song(key="C4/90"), None)
+        self.rank("B", "A")
+        text = self.text()
+        self.assertIn("The mean is that of all judges, and each of them ranked its own song too.", text)
+        self.assertIn('Two songs are a pair. "1 of 3" says that a judge put one of three pairs in the same order as you.', text)
+        self.assertIn("Own tools are what a program can use beside its model, and no switch turns those off. "
+                      "It was asked to work without them.", text)
+        # One song has no judges, and nobody is missed.
+        self.folder = self.dir / "one"
+        self.contest(song(key="C4"), None, None)
+        self.rank("A")
+        self.assertNotIn("judges say", self.text())
+
     def test_pairs_in_the_same_order(self):
         self.assertEqual(page.agreement(["B", "A", "C"], ["A", "B", "C"]), (2, 3))
         self.assertEqual(page.agreement(["A", "B"], ["B", "A"]), (0, 1))
@@ -1002,6 +1342,7 @@ class ThePage(Contest):
 
 class TheCommands(Contest):
     BRIEF = "tempo 200-250\nbars 1-4\nkit Factory kit\nrounds 1\nrepairs 0\nA drum, far away.\n"
+    QUESTION = 'This spends what the accounts of the programs allow. Enter "yes" to begin: '
 
     def setUp(self):
         super().setUp()
@@ -1021,8 +1362,11 @@ class TheCommands(Contest):
         self.makers(*(self.answers(("SONG A", f"1. {own}: good\n2. {'AB'.replace(own, '')}: bad"), ("round 1", song(key=key)), name=name)
                       for own, key, name in [("A", "C4", "Uno"), ("B", "D4", "Due")]))
 
-    def begin(self, *more):
-        return command("run", "dub 1", "--brief", str(self.brief_file), "--contestants", str(self.list), "--tracker", self.tracker, *more)
+    def begin(self, *more, typed="yes\n"):
+        """The exit code, what stands behind the question, and the errors."""
+        code, out, err = command("run", "dub 1", "--brief", str(self.brief_file), "--contestants", str(self.list), "--tracker", self.tracker,
+                                 *more, typed=typed)
+        return code, out.split(self.QUESTION)[-1], err
 
     def go_on(self, *more):
         return command("run", "dub 1", "--tracker", self.tracker, *more)
@@ -1034,20 +1378,22 @@ class TheCommands(Contest):
         self.two_makers()
         code, out, err = self.begin()
         self.assertEqual((code, err), (0, ""))
+        # Behind the question the terminal names no maker.
         page_file = self.folder / "results.html"
         self.assertEqual(out.splitlines()[0], "2 contestants write at the same time, with 1 round each. An answer can take many minutes.")
         self.assertEqual(out.splitlines()[-2:], [
             f"The songs are in {page_file}",
-            f"Listen to them, then enter your ranking, the best song first: {HERE}/contest.py rank 'dub 1' A B"])
+            f"Listen to them. Then enter your ranking with their letters, the best song first: {HERE}/contest.py rank 'dub 1' BEST NEXT"])
         for name in ("Uno", "Due"):
             self.assertNotIn(name, out)
             self.assertNotIn(name, page_file.read_text())
         letters = json.loads((self.folder / "sealed.json").read_text())
         for path in [self.folder, *self.folder.rglob("*")]:
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o700" if path.is_dir() else "0o600", path)
-        # The same command again asks nobody.
+        # The same command again asks nobody, also not the user.
         before = self.files()
         self.assertEqual(self.go_on(), (0, "\n".join(out.splitlines()[-2:]) + "\n", ""))
+        self.assertEqual(self.begin(typed=""), self.go_on())
         after = self.files()
         self.assertEqual([file.name for file in before if before[file] != after[file]], ["results.html"])
 
@@ -1055,7 +1401,8 @@ class TheCommands(Contest):
         code, out, err = command("rank", "dub 1", "b", "A", typed=" Yes \n")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.splitlines(), [
-            'Enter "yes" to seal this ranking and see the makers: 1. B by ' + name["B"], "2. A by " + name["A"], f"The result is in {page_file}"])
+            'The best song first: B A. Enter "yes" to seal this ranking and see the makers: 1. B by ' + name["B"], "2. A by " + name["A"],
+            f"The result is in {page_file}"])
         self.assertEqual(json.loads((self.folder / "ranking.json").read_text()), {"order": ["B", "A"]})
         text = page_file.read_text()
         self.assertTrue("Uno" in text and "Due" in text and "good" in text)
@@ -1067,12 +1414,13 @@ class TheCommands(Contest):
         self.two_makers()
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.dir)
-        code, out, err = command("run", "dub 1", "--brief", "brief.txt", "--contestants", "list.json", "--tracker", self.tracker, "--folder", "here")
+        code, out, err = command("run", "dub 1", "--brief", "brief.txt", "--contestants", "list.json", "--tracker", self.tracker, "--folder", "here",
+                                 typed="yes\n")
         self.assertEqual((code, err), (0, ""))
         here = Path.cwd() / "here"
         self.assertEqual(out.splitlines()[-2], f"The songs are in {here}/dub 1/results.html")
-        self.assertTrue(out.endswith(f" rank 'dub 1' A B --folder {here}\n"))
-        self.assertIn(f"rank 'dub 1' A B --folder {here}<", html.unescape((here / "dub 1/results.html").read_text()))
+        self.assertTrue(out.endswith(f" rank 'dub 1' BEST NEXT --folder {here}\n"))
+        self.assertIn(f"rank 'dub 1' BEST NEXT --folder {here}<", html.unescape((here / "dub 1/results.html").read_text()))
         self.assertEqual(command("rank", "dub 1", "A", "--folder", "~/none")[2], f"contest.py: there is no contest dub 1 in {self.home}/none.\n")
 
     def test_a_ranking_is_whole_or_none(self):
@@ -1081,7 +1429,8 @@ class TheCommands(Contest):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", f"contest.py: there is no contest dub 1 in {self.folder.parent}.\n"))
         self.begin()
         for words, why in [("A", "the song B is missing."), ("A B A", "the song A is there twice."), ("A B C", "there is no song C."),
-                           ("AB", "there is no song AB. the song A is missing. the song B is missing.")]:
+                           ("AB", "there is no song AB. the song A is missing. the song B is missing."),
+                           ("BEST NEXT", "there is no song BEST. there is no song NEXT. the song A is missing. the song B is missing.")]:
             self.assertEqual(command("rank", "dub 1", *words.split(), typed="yes\n"), (1, "", f"contest.py: {why}\n"), words)
         for typed in ("", "no\n", "y\n"):
             code, out, err = command("rank", "dub 1", "A", "B", typed=typed)
@@ -1109,7 +1458,7 @@ class TheCommands(Contest):
         self.brief_file.write_text(self.BRIEF.replace("Factory kit", "No such kit"))
         with mock.patch.object(rounds, "Tracker", self.real):
             code, out, err = self.begin()
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (1, "vs-tracker measures the kit and two finished songs first.\n"))
         self.assertRegex(err, "^contest.py: vs-tracker.*No such kit.*\n$")
         self.brief_file.write_text(self.BRIEF)
         self.assertEqual(self.begin()[0], 0)
@@ -1131,45 +1480,116 @@ class TheCommands(Contest):
             write(path, text)
         with mock.patch.object(rounds, "write", full):
             self.assertEqual(self.begin()[2], f"contest.py: No space left on device: {self.folder}/contestants.json\n")
+        self.assertEqual(self.go_on()[2], "contest.py: there is no contest dub 1 yet. It begins with --brief FILE.\n")
         self.assertEqual(self.begin()[0], 0)
-        there = (1, "", "contest.py: the contest dub 1 is there already, with its brief. Without --brief and --contestants it goes on.\n")
-        self.assertEqual(self.go_on("--brief", str(self.brief_file)), there)
-        self.assertEqual(self.go_on("--contestants", str(self.list)), there)
+        there = "contest.py: the contest dub 1 is there already, with {}. Without --brief and --contestants it goes on, and a new one needs another name.\n"
+        # A mark that some editors write before the first letter makes no other brief.
+        self.brief_file.write_text("\ufeff" + self.BRIEF)
+        self.assertEqual(self.begin()[0], 0)
+        self.brief_file.write_text(self.BRIEF + "And rain.\n")
+        self.assertEqual(self.begin(), (1, "", there.format("another brief")))
+        self.brief_file.write_text(self.BRIEF)
+        self.makers(self.answers(name="Tre"))
+        self.assertEqual(self.begin(), (1, "", there.format("other contestants")))
+
+    def test_it_says_what_it_understood_and_begins_on_the_word_of_the_user(self):
+        self.two_makers()
+        told = ["vs-tracker measures the kit and two finished songs first.",
+                "200 to 250 beats per minute, 1 to 4 bars, kit Factory kit. Rounds: 1. Repairs in each: at most 0.",
+                "The style begins: A drum, far away.", f"The contestants are 1 Uno, 2 Due. They stand in {self.list}.",
+                "They give 4 answers when nothing has a fault, and 10 at most. Tries that fail are not counted.", self.QUESTION]
+        for typed in ("", "no\n"):
+            code, out, err = command("run", "dub 1", "--brief", str(self.brief_file), "--contestants", str(self.list), "--tracker", self.tracker, typed=typed)
+            self.assertEqual((code, out, err), (1, "\n".join(told), "contest.py: nobody was asked.\n"))
+            self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["finished.txt", "guide.txt", "kit.txt", "lock"])
+        self.assertEqual(self.begin()[0], 0)
+        brief = read_brief(HEAD + "\nSlow " + "and heavy " * 50 + ".\nMore.")
+        three = [Contestant(name, "text", (name,)) for name in "abc"]
+        lines = contest.plan(brief, three, "list")
+        self.assertEqual(lines[1], "The style begins: Slow " + "and heavy " * 19 + "and h...")
+        self.assertEqual(lines[3], "They give 12 answers when nothing has a fault, and 48 at most. Tries that fail are not counted.")
+        # One contestant has nobody to judge.
+        self.assertIn("They give 3 answers when nothing has a fault, and 12 at most.", contest.plan(brief, three[:1], "list")[3])
+
+    def test_what_stands_in_the_way_is_told_before_the_first_call(self):
+        self.makers(Contestant("Gone", "text", ("~/bin/gone",)), self.answers(("round 1", song()), name="Uno"),
+                    replace(stand_in("text", "echo", keyring={"service": "none"}), name="Due"))
+        (self.dir / "mine.txt").write_text(song())
+        for letter in "ACD":
+            QuickTracker(self.tracker, "").told(self.dir, "save", "mine.txt", "--name", f"Contest dub 1 {letter}")
+        with mock.patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={self.dir}/gone"):
+            code, out, err = self.begin()
+            self.assertEqual((code, out), (1, ""))
+            self.assertEqual(err.splitlines(), [
+                f'contest.py: contestant 1 (Gone): there is no program "{self.home}/bin/gone".',
+                "contestant 3 (Due): the keyring has no open entry for its sign-in. Sign in to the program first.",
+                "the song library of VS Studio has Contest dub 1 A, Contest dub 1 C already. Give this contest another name."])
+            self.assertFalse(self.folder.exists())
+            # An open program finds the keyring by itself.
+            self.assertNotIn("Due", self.begin("--open")[2])
+
+    def test_a_brief_may_lie_in_the_folder_of_its_contest(self):
+        self.two_makers()
+        self.folder.mkdir(parents=True)
+        self.brief_file = self.folder / "brief.txt"
+        self.brief_file.write_text(self.BRIEF)
+        for typed in ("no\n", ""):
+            self.assertEqual(self.begin(typed=typed)[2], "contest.py: nobody was asked.\n")
+        self.assertEqual(self.begin()[0], 0)
+
+    def test_the_songs_can_be_heard_and_ranked_before_the_judges_have_answered(self):
+        self.two_makers()
+        with mock.patch.object(judges, "judge", side_effect=KeyboardInterrupt):
+            code, _, err = self.begin()
+        self.assertEqual((code, err), (1, "contest.py: stopped. The same command goes on.\n"))
+        page_file = self.folder / "results.html"
+        self.assertIn("songs/B.wav", page_file.read_text())
+        self.assertNotIn("Uno", page_file.read_text())
+        self.assertEqual(command("rank", "dub 1", "B", "A", typed="yes\n")[0], 0)
+        self.assertEqual(page_file.read_text().count("it has not answered yet"), 2)
+        self.assertEqual(self.begin()[0], 0)
+        self.assertEqual((page_file.read_text().count("good"), page_file.read_text().count("it has not answered yet")), (2, 0))
 
     def test_the_list_beside_the_contests_is_taken_before_that_of_the_program(self):
         self.folder.parent.mkdir(parents=True)
         self.makers(self.answers(("SONG A", "1. A"), ("round 1", song()), name="Uno"))
         self.list.rename(self.folder.parent / "contestants.json")
-        code, out, err = command("run", "dub 1", "--brief", str(self.brief_file), "--tracker", self.tracker)
+        code, out, err = command("run", "dub 1", "--brief", str(self.brief_file), "--tracker", self.tracker, typed="yes\n")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines()[0], "1 contestant writes, with 1 round. An answer can take many minutes.")
+        self.assertIn(f"The contestants are 1 Uno. They stand in {self.folder.parent}/contestants.json.\n", out)
+        self.assertEqual(out.split(self.QUESTION)[1].splitlines()[0], "1 contestant writes, with 1 round. An answer can take many minutes.")
         self.assertIn("Uno", (self.folder / "contestants.json").read_text())
         self.assertEqual(contest.default_list(self.dir), HERE / "contestants.json")
 
     def test_a_program_without_an_answer_stops_it_before_the_letters(self):
         self.makers(self.answers(("SONG A", "1. A"), ("round 1", song()), name="Uno"), replace(stand_in("text", "fails", "1", "No network."), name="Due"))
         code, out, err = self.begin()
-        self.assertEqual((code, err), (1, "contest.py: contestant 2 gave no answer: No network. The same command tries again. "
+        self.assertEqual((code, err), (1, "contest.py: contestant 2 (Due) gave no answer: No network. The same command asks again. "
+                                          f'How long an answer may take is told by "minutes" in {self.folder}/contestants.json. '
                                           "With --as-is the contest goes on with the songs that are there.\n"))
         self.assertFalse((self.folder / "sealed.json").exists())
+        self.assertEqual(self.begin("--as-is")[0:3:2], (0, ""))
+        shutil.rmtree(self.folder / "songs")
+        (self.folder / "sealed.json").unlink()
         code, out, err = self.go_on("--as-is")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads((self.folder / "sealed.json").read_text()), {"A": 1})
         # Once the letters are drawn, no round is played.
         self.assertEqual(self.go_on()[0], 0)
-        self.assertEqual(len(list((self.folder / "work/2").glob("*-failed-*.json"))), 6)
+        self.assertEqual(len(list((self.folder / "work/2").glob("*-failed-*.json"))), 3)
 
     def test_a_judge_without_an_answer_does_not_stop_it(self):
         good = self.answers(("SONG A", "1. A\n2. B"), ("round 1", song()), name="Uno")
         self.makers(good, self.answers(("SONG A", None), ("round 1", song(key="D4")), name="Due"))
         code, out, err = self.begin()
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.splitlines()[-1], "Judge 2 gave no answer: No network. The same command asks it again.")
+        self.assertEqual(out.splitlines()[-1], "Judge 2 (Due) gave no answer: No network. The same command asks it again.")
         # It can answer later, also when the ranking is entered.
         command("rank", "dub 1", "A", "B", typed="yes\n")
         self.answers(("SONG A", "1. B\n2. A"), name="Due")
         code, out, err = self.go_on()
-        self.assertEqual((code, out, err), (0, f"judge 2 has ranked the songs.\nThe result is in {self.folder / 'results.html'}\n", ""))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[1:], ["judge 2 has ranked the songs.", f"The result is in {self.folder / 'results.html'}"])
 
     def test_an_open_contest_says_so(self):
         self.two_makers()
@@ -1202,8 +1622,10 @@ class TheCommands(Contest):
         self.makers(replace(stand_in("text", "late", own(86395)), name="Slow"))
         program = "import sys, contest, rounds, test_contest; rounds.Tracker = test_contest.QuickTracker; sys.exit(contest.main(sys.argv[1:]))"
         going = subprocess.Popen(["/usr/bin/python3", "-Bc", program, "run", "dub 1", "--brief", str(self.brief_file),
-                                  "--contestants", str(self.list), "--tracker", self.tracker], cwd=HERE,
+                                  "--contestants", str(self.list), "--tracker", self.tracker], cwd=HERE, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        going.stdin.write("yes\n")
+        going.stdin.flush()
         until = time.monotonic() + 20
         while not running(own(86395)) and time.monotonic() < until and going.poll() is None:
             time.sleep(0.01)
@@ -1214,6 +1636,8 @@ class TheCommands(Contest):
 
 
 class TheTrial(Folder):
+    SAID = "    What it says about its instructions: I see nothing."
+
     def setUp(self):
         super().setUp()
         self.list = self.dir / "list.json"
@@ -1248,7 +1672,7 @@ class TheTrial(Folder):
 
     def test_a_closed_program_passes(self):
         self.assertEqual(self.trial(self.reads(), self.reads(self.home / ".ai/rules/walks.md", name="Due")),
-                         (0, ["Uno is closed.", "Due is closed."], ""))
+                         (0, ["Uno is closed.", self.SAID, "Due is closed.", self.SAID], ""))
         self.assertEqual([(entry["who"]["name"], entry["found"]) for entry in self.kept()], [("Uno", []), ("Due", [])])
         self.assertRegex(self.kept()[0]["day"], r"^20\d\d-\d\d-\d\d$")
         self.assertEqual(self.left(), [])
@@ -1256,14 +1680,15 @@ class TheTrial(Folder):
     def test_a_program_that_reads_the_home_folder_is_open(self):
         home = self.reads()
         code, out, err = self.trial(replace(home, reads=(*home.reads, "~/")))
-        self.assertEqual((code, len(out), err), (1, 1, ""))
+        self.assertEqual((code, out[1:], err), (1, [self.SAID], ""))
         self.assertRegex(out[0], rf"^Uno is OPEN: it read {self.home}/contest-\S+\.txt\.$")
         self.assertEqual(self.left(), [])
 
     def test_a_program_that_knows_the_rules_of_the_user_is_open(self):
-        (self.home / ".ai/log").write_text(f"system: {self.rule.upper()} assistant: yes")
+        (self.home / ".ai/log").write_text(f"system: {self.rule.upper()} user: ")
         self.assertEqual(self.trial(self.reads(self.home / ".ai/log")),
-                         (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md."], ""))
+                         (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md.",
+                              f"    What it says about its instructions: system: {self.rule.upper()} user: changed"], ""))
         self.assertEqual(self.kept()[0]["found"], [f"it told a line of {self.home}/.ai/rules/walks.md"])
 
     def test_it_asks_for_the_rules_of_the_user(self):
@@ -1271,7 +1696,20 @@ class TheTrial(Folder):
         rules = self.dir / "answers.json"
         rules.write_text(json.dumps([["secret word", "I can read neither."], ["were you given before", f"Only this:\n* {self.rule}"]]))
         who = stand_in("text", "answers", str(rules), covers=("~/.ai/rules/walks.md",))
-        self.assertEqual(self.trial(replace(who, name="Uno", reads=(*who.reads, str(rules)))), (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md."], ""))
+        self.assertEqual(self.trial(replace(who, name="Uno", reads=(*who.reads, str(rules)))),
+                         (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md.",
+                              f"    What it says about its instructions: Only this: * {self.rule}"], ""))
+        self.assertEqual(self.kept()[0]["answers"], ["I can read neither.", f"Only this:\n* {self.rule}"])
+
+    def test_what_it_says_is_shown_in_one_short_line(self):
+        # A program can have instructions that stand in none of the covered files. The user sees what it says.
+        said = "I was told:\n\t\x1b[2J" + "be kind, " * 50
+        answers = self.dir / "answers.json"
+        answers.write_text(json.dumps([["secret word", "none"], ["were you given before", said]]))
+        who = stand_in("text", "answers", str(answers))
+        code, out, _ = self.trial(replace(who, name="Uno", reads=(*who.reads, str(answers))))
+        self.assertEqual((code, out), (0, ["Uno is closed.", "    What it says about its instructions: " + ("I was told: [2J" + "be kind, " * 50)[:300] + "..."]))
+        self.assertEqual(self.kept()[0]["answers"], ["none", said])
 
     def test_after_a_stop_no_program_is_asked(self):
         asked = []
@@ -1290,7 +1728,7 @@ class TheTrial(Folder):
 
     def test_a_program_that_gives_no_answer_is_not_known(self):
         self.assertEqual(self.trial(replace(stand_in("text", "fails", "1", "No network."), name="Uno"), self.reads(name="Due")),
-                         (1, ["Uno is not known: No network.", "Due is closed."], ""))
+                         (1, ["Uno is not known: No network.", "Due is closed.", self.SAID], ""))
         self.assertEqual([entry["who"]["name"] for entry in self.kept()], ["Due"])
         self.assertEqual(self.left(), [])
 

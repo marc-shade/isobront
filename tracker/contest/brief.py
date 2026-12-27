@@ -18,6 +18,7 @@ COUNTS = {
 }
 EXAMPLES = {"tempo": "tempo 80-90", "bars": "bars 48-64", "kit": "kit Factory kit"}
 HEAD = re.compile(r"(tempo|bars|kit|rounds|repairs)\b:?(.*)", re.IGNORECASE)
+NEARLY = re.compile(r"(bar|round|repair)\b:?\s*\d[\d\s\u2013-]*", re.IGNORECASE)
 
 
 class Faults(Exception):
@@ -41,7 +42,9 @@ class Brief:
 @dataclass(frozen=True)
 class Contestant:
     """An AI program: its command, and what of the home folder it may read, may
-    change (its sign-in) and finds empty (the user's own instructions)."""
+    change (its sign-in) and finds empty (the user's own instructions). A sign-in
+    in the keyring of the desktop is the one entry with the marks of `keyring`.
+    `tools` says for the page what the program can use beside its model."""
     name: str
     kind: str
     command: tuple[str, ...]
@@ -50,6 +53,8 @@ class Contestant:
     covers: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     minutes: int = 30
+    keyring: dict[str, str] = field(default_factory=dict)
+    tools: str = ""
 
 
 def number_or_range(text, least, most):
@@ -76,6 +81,12 @@ def read_brief(text):
     lines, found, faults = text.splitlines(), {}, []
     style = len(lines)
     for at, line in enumerate(lines):
+        nearly = NEARLY.fullmatch(line.strip())
+        if nearly:
+            word = nearly[1].lower()
+            faults.append(f'line {at + 1}: the word is "{word}s", and not "{word}".')
+            found[f"{word}s"] = None
+            continue
         head = HEAD.fullmatch(line.strip())
         if not head and line.strip():
             style = at
@@ -90,7 +101,8 @@ def read_brief(text):
         elif value is None:
             faults.append(f"line {at + 1}: {why}")
         found.setdefault(word, value)
-    faults += [f'the brief has no line "{word}", for example: {example}'
+    where = f" above its style, which begins in line {style + 1}" if style < len(lines) else ""
+    faults += [f'the brief has no line "{word}"{where}, for example: {example}'
                for word, example in EXAMPLES.items() if word not in found]
     style = "\n".join(lines[style:]).strip()
     if not style:
@@ -126,9 +138,12 @@ def faults_of(entry, names):
         value = entry.get(paths, [])
         if not (is_texts(value) and all(path.startswith(("/", "~/")) for path in value)):
             yield f'"{paths}" is a list of paths that begin with / or ~/.'
-    env = entry.get("env", {})
-    if not (isinstance(env, dict) and is_texts(list(env.values()))):
-        yield '"env" gives a text to each name.'
+    for names_and_texts in ("env", "keyring"):
+        value = entry.get(names_and_texts, {})
+        if not (isinstance(value, dict) and is_texts(list(value.values()))):
+            yield f'"{names_and_texts}" gives a text to each name.'
+    if not isinstance(entry.get("tools", ""), str):
+        yield "the tools are a text."
     minutes = entry.get("minutes", 30)
     if type(minutes) is not int or not 1 <= minutes <= 240:
         yield "a call has 1 to 240 minutes."

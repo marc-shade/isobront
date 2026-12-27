@@ -3,27 +3,37 @@ nothing else of the user's.
 
 In the box (bubblewrap) the program has the system to read, an empty folder to
 work in, and an empty home folder with only those paths that the list of the
-contestants names. It keeps the network, because its model is there.
+contestants names. It keeps the network, because its model is there. A program
+whose sign-in is in the keyring of the desktop gets a bus with this one entry.
 
 Gaps / not covered: a program can tell its maker what it was sent, as always.
+It keeps those tools of its own that its command does not turn off. The field
+`tools` of the list names them, and nothing here counts whether it used one.
 What it keeps beside its sign-in is as open to it as the sign-in itself, unless
 the list covers it: `contest.py trial` looks for that.
 """
+import contextlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
+KEYRING, ROOT = "org.freedesktop.secrets", "/org/freedesktop/secrets"
+
 running = set()
+# The user stopped the contest: no program starts any more.
+stopping = threading.Event()
 
 
 @dataclass(frozen=True)
 class Answer:
-    """`text` is None when the call failed, and `why` tells the reason."""
+    """`text` is None when the call failed, and `why` tells the reason. `exit` is
+    None when the program was late, and 127 when it could not be called."""
     text: str | None
     raw: str
     exit: int | None
@@ -37,6 +47,10 @@ def expand(path):
     return os.path.expanduser(path)
 
 
+def minutes(number):
+    return f"{number:g} minute{'' if number == 1 else 's'}"
+
+
 def covered(who):
     """What the box hides of the paths that it shows, also behind a link: the
     place in the box, and whether it is a folder."""
@@ -48,7 +62,41 @@ def covered(who):
                 yield path + real[len(base):], os.path.isdir(real)
 
 
-def box(who, work, empty, closed):
+def bus_of_the_user():
+    return os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{os.getuid()}/bus"
+
+
+def entry_with(marks):
+    """Where the open entry with these marks is in the keyring, or None."""
+    words = [word for mark in marks.items() for word in mark]
+    asked = subprocess.run(["busctl", f"--address={bus_of_the_user()}", "--json=short", "call", KEYRING, ROOT,
+                            "org.freedesktop.Secret.Service", "SearchItems", "a{ss}", str(len(marks)), *words],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return next(iter(json.loads(asked.stdout)["data"][0]), None) if asked.returncode == 0 else None
+
+
+@contextlib.contextmanager
+def bus_with(entry, path):
+    """A bus at this path that has the keyring alone, and of it what a program
+    needs to read and to renew this one entry."""
+    shelf = entry.rpartition("/")[0]
+    calls = [("DBus.Properties.Get", ROOT), ("Secret.Service.OpenSession", ROOT), ("Secret.Service.Unlock", ROOT),
+             ("Secret.Session.Close", f"{ROOT}/session/*"), ("Secret.Collection.SearchItems", shelf),
+             ("Secret.Collection.CreateItem", shelf), ("Secret.Item.GetSecret", entry)]
+    rules = [f"--call={KEYRING}=org.freedesktop.{call}@{where}" for call, where in calls]
+    ours, theirs = os.pipe()
+    with subprocess.Popen(["xdg-dbus-proxy", f"--fd={theirs}", bus_of_the_user(), path, "--filter", *rules],
+                          pass_fds=[theirs]):
+        os.close(theirs)
+        # It writes when it is ready, and ends when nobody holds the other end of the pipe.
+        os.read(ours, 1)
+        try:
+            yield path
+        finally:
+            os.close(ours)
+
+
+def box(who, work, empty, closed, bus):
     """The command that starts what follows it in the box."""
     start = ["bwrap", "--die-with-parent", "--new-session", "--unshare-pid"]
     if not closed:
@@ -67,6 +115,8 @@ def box(who, work, empty, closed):
             start += [option, path, path]
     for path, is_folder in covered(who):
         start += ["--tmpfs", path] if is_folder else ["--ro-bind", empty, path]
+    if bus:
+        start += ["--bind", bus, "/run/bus"]
     return [*start, "--bind", work, "/work", "--chdir", "/work"]
 
 
@@ -81,17 +131,28 @@ def events(text):
             yield event
 
 
+def at(told, *names):
+    """What stands in an answer behind these names. None when it is not there, or
+    when the program has changed its form."""
+    for name in names:
+        told = told.get(name) if isinstance(told, dict) else None
+    return told
+
+
 def counted(usage, *names):
-    if not usage:
+    """The tokens of an answer, or None when they are not told as numbers."""
+    numbers = [at(usage, name) or 0 for name in (*names, "output_tokens")]
+    if not usage or not isinstance(usage, dict) or any(type(number) is not int for number in numbers):
         return None
-    return {"in": sum(usage.get(name) or 0 for name in names), "out": usage.get("output_tokens") or 0}
+    return {"in": sum(numbers[:-1]), "out": numbers[-1]}
 
 
 def read_claude(out):
     for event in events(out):
         if event.get("type") == "result":
             usage = counted(event.get("usage"), "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-            models = ", ".join(event.get("modelUsage") or {}) or None
+            models = event.get("modelUsage")
+            models = ", ".join(models) if isinstance(models, dict) else None
             if event.get("is_error") or event.get("subtype") != "success":
                 return None, usage, models, event.get("result") or event.get("subtype")
             return event.get("result"), usage, models, None
@@ -101,20 +162,19 @@ def read_claude(out):
 def read_codex(out):
     text = usage = why = None
     for event in events(out):
-        item = event.get("item") or {}
-        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-            text = item.get("text")
+        if event.get("type") == "item.completed" and at(event, "item", "type") == "agent_message":
+            text = at(event, "item", "text")
         elif event.get("type") == "turn.completed":
             usage = counted(event.get("usage"), "input_tokens")
         elif event.get("type") == "turn.failed":
-            why = (event.get("error") or {}).get("message") or "its turn failed."
+            why = event.get("error") or "its turn failed."
     return None if why else text, usage, None, why
 
 
 def read_agy(out):
     model = None
     for event in events(out):
-        model = (event.get("init") or {}).get("model") or model
+        model = at(event, "init", "model") or model
         result = event.get("result")
         if event.get("event") == "result" and isinstance(result, dict):
             usage = counted(result.get("usage"), "input_tokens")
@@ -125,6 +185,20 @@ def read_agy(out):
 
 
 READ = {"claude": read_claude, "codex": read_codex, "agy": read_agy, "text": lambda out: (out, None, None, None)}
+
+
+def read(kind, out):
+    """The text of an answer, its tokens, its model, and why it is none. A form
+    that is not known is a reason too, and nothing here is an error."""
+    text, tokens, model, why = READ[kind](out)
+    if text and not isinstance(text, str):
+        text, why = None, "its answer has a form that this program does not know."
+    why = at(why, "message") or why
+
+    def whole(told):
+        # Half of a letter, such as half an emoji, cannot be written into a file.
+        return (told if isinstance(told, str) else json.dumps(told)).encode(errors="replace").decode() if told else None
+    return whole(text), tokens, whole(model), whole(why)
 
 
 def written(kind, prompt):
@@ -150,22 +224,44 @@ def last_line(text):
     return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), None)
 
 
+def search_path():
+    return f"{expand('~')}/.local/bin:/usr/bin"
+
+
+def hindrance(who, closed=True):
+    """Why this program cannot be called on this computer, or None. To look costs
+    nothing."""
+    has_entry = closed and who.keyring
+    for needed in [expand(who.command[0]), "bwrap", *(["busctl", "xdg-dbus-proxy"] if has_entry else [])]:
+        if not shutil.which(needed, path=search_path()):
+            return f'there is no program "{needed}".'
+    if has_entry and not entry_with(who.keyring):
+        return "the keyring has no open entry for its sign-in. Sign in to the program first."
+    return None
+
+
 def call(who, prompt, closed=True):
-    home = expand("~")
-    path = f"{home}/.local/bin:/usr/bin"
-    program = expand(who.command[0])
-    if not shutil.which(program, path=path):
-        return Answer(None, "", 127, 0.0, why=f'there is no program "{program}".')
-    env = {"HOME": home, "PATH": path, "LANG": "C.UTF-8", "TERM": "dumb", **{name: expand(text) for name, text in who.env.items()}}
-    with tempfile.TemporaryDirectory(prefix="contest-") as folder:
+    why = hindrance(who, closed)
+    if why:
+        return Answer(None, "", 127, 0.0, why=why)
+    env = {"HOME": expand("~"), "PATH": search_path(), "LANG": "C.UTF-8", "TERM": "dumb",
+           **{name: expand(text) for name, text in who.env.items()}}
+    entry = entry_with(who.keyring) if closed and who.keyring else None
+    if entry:
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/bus"
+    with (tempfile.TemporaryDirectory(prefix="contest-") as folder,
+          bus_with(entry, os.path.join(folder, "bus")) if entry else contextlib.nullcontext() as bus):
         work, empty = os.path.join(folder, "work"), os.path.join(folder, "empty")
         os.mkdir(work)
         open(empty, "w").close()
-        command = [*box(who, work, empty, closed), "--", program, *who.command[1:]]
+        command = [*box(who, work, empty, closed, bus), "--", expand(who.command[0]), *who.command[1:]]
         began = time.monotonic()
         with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as process:
             running.add(process)
+            # `stop_all` comes after the flag. So it finds the program, or the flag is found here.
+            if stopping.is_set():
+                stop(process)
             try:
                 out, noise = process.communicate(written(who.kind, prompt).encode(), who.minutes * 60)
                 code = process.returncode
@@ -177,10 +273,10 @@ def call(who, prompt, closed=True):
                 running.discard(process)
         seconds = round(time.monotonic() - began, 1)
     out, noise = out.decode(errors="replace"), noise.decode(errors="replace")
-    text, tokens, model, why = READ[who.kind](out)
+    text, tokens, model, why = read(who.kind, out)
     raw = out + (f"\n--- error output\n{noise}" if noise.strip() else "")
     if code is None:
-        why = "it did not answer in time."
+        why = f"it did not answer in {minutes(who.minutes)}."
     elif code != 0:
         why = why or last_line(noise) or last_line(out) or f"it ended with code {code}."
     elif why is None and not (text or "").strip():

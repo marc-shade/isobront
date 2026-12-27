@@ -17,10 +17,11 @@ import sys
 import time
 import wave
 from array import array
+from pathlib import Path
 from random import SystemRandom
 
 from brief import Faults
-from closed import last_line
+from closed import expand, last_line
 from rounds import folder, last_song, write
 
 LOUDEST = -1.0
@@ -146,12 +147,25 @@ def make(place, tracker, say):
     new.replace(place / "songs")
 
 
+def library_name(contest, letter):
+    return f"Contest {contest} {letter}"
+
+
+def taken(contest, many):
+    """The names of a contest with so many songs that other songs have in the
+    library of VS Studio. Its folder is found by the rule of vs-tracker."""
+    own, desktop = os.environ.get("VS_STUDIO_DATA_DIR", ""), os.environ.get("XDG_DATA_HOME", "")
+    data = own if own.startswith("/") else os.path.join(desktop if desktop.startswith("/") else expand("~/.local/share"), "vs-studio")
+    there = {path.stem for path in Path(data, "songs").glob("*.[mM][iI][dD]")}
+    return [name for name in (library_name(contest, letter) for letter in string.ascii_uppercase[:many]) if name in there]
+
+
 def save(place, tracker, say):
     """The songs in the library of VS Studio. What is there already stays."""
     file = place / "library.json"
     saved = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     for letter in sorted(drawn(place).keys() - saved.keys()):
-        name = f"Contest {place.name} {letter}"
+        name = library_name(place.name, letter)
         done = tracker.run(place / "songs", "save", f"{letter}.txt", "--name", name)
         why = None if done.returncode == 0 else (last_line(done.stderr) or "no reason is told.").removeprefix("vs-tracker: ")
         say(f"{name} is {'not ' if why else ''}in the song library of VS Studio{f': {why}' if why else '.'}")

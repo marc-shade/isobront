@@ -9,6 +9,8 @@
     stand_in.py KIND looks PATH...       tells as JSON what it sees and can write
     stand_in.py KIND reads PATH...       tells what stands in the files that the
                                          prompt names, and in these
+    stand_in.py KIND runs                runs each line of the prompt as a command, and tells
+                                         as JSON how it ended and what it printed
 
 KIND says how it reads the prompt and writes the answer: as claude, codex, agy
 or as text.
@@ -98,6 +100,10 @@ def main(kind, action, *rest):
     if action == "reads":
         texts = [seen(path)[0] for path in [*re.findall(r"/\S+\.txt", prompt), *rest]]
         prompt = "\n".join(text for text in texts if isinstance(text, str)) or "I see nothing."
+    if action == "runs":
+        done = [subprocess.run(line.split(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+                for line in prompt.splitlines()]
+        prompt = json.dumps([[one.returncode, one.stdout.strip()] for one in done])
     if action == "looks":
         folder = [os.getcwd(), os.listdir()]
         prompt = json.dumps({"folder": folder, "env": dict(os.environ), "paths": {path: seen(path) for path in rest}})

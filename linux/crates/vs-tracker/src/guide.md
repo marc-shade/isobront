@@ -139,7 +139,7 @@ built-in kit. `--json` prints the same numbers as one JSON value.
 | Peak | its highest point in dB, where 0 is the most that a sound file can hold |
 | Loud | the level of its loudest 50 ms in dB. The velocity and the mix come on top |
 | `<60` to `>4k` | where its energy is, in percent: below 60 Hz, 60 to 250, 250 to 1000, 1000 to 4000, and above. Of two sounds that seem equally loud, the lower one has more energy |
-| Notes | the keys that sound when it plays at its original pitch. Another key moves all of them by the same distance. An overtone colours the note below it. `no clear note`: a drum, noise, more than five notes, or notes one after another. `not sure` tells why: take it as a guess |
+| Notes | the keys that sound when it plays at its original pitch. Another key moves all of them by the same distance. An overtone colours the note below it. `no clear note`: a drum, noise, a short bass with a hard attack, more than five notes, or notes one after another. `not sure` tells why: take it as a guess |
 | Notes of Break | the tempo at which its 16 slices fill one bar, one in each row. In a slower song a gap is behind each slice, in a faster one the next slice cuts it. `not sure`: too few slices begin with a hit, so its length may not be one bar |
 
 Notes are told only when the whole sound has them: at least 40 % of its energy,
