@@ -14,6 +14,11 @@ use vs_engine::key_name;
 const BREAK: usize = 3;
 /// The frames of a block of 10 ms.
 const BLOCK: usize = RATE as usize / 100;
+/// The least share of the energy of a whole sound that its notes have.
+const OF_WHOLE: f64 = 0.4;
+/// The most that any other key has there, against the strongest note. Both
+/// limits were tried on 367 made-up sounds, 400 noises and 120 recorded ones.
+const OTHER_KEY: f64 = 0.5;
 /// The frames in which notes are looked for: 1.49 seconds.
 const WINDOW: usize = 65536;
 /// So many cents from its key, a tone is between two keys, and why it is not sure then.
@@ -280,7 +285,8 @@ fn strong(frames: &[f64]) -> Strong {
     let whole = whole.finish();
     let (same, others): (Vec<Group>, Vec<Group>) =
         groups(&whole).iter().partition(|group| found.iter().any(|note| note.key % 12 == group.key % 12));
-    let agrees = share(&same, whole.iter().sum()) >= 0.4 && strongest(&others) <= strongest(&same) / 2.0;
+    let agrees =
+        share(&same, whole.iter().sum()) >= OF_WHOLE && strongest(&others) <= OTHER_KEY * strongest(&same);
     let why = if found.len() > 5 || together < 0.4 || !agrees {
         found.clear();
         Some("no clear note")
