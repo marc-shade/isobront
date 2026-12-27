@@ -353,7 +353,7 @@ fn hz(key: &str) -> f64 {
     440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0)
 }
 
-/// A clash of Keys with Air: their written keys, the keys that sound a semitone apart, how often,
+/// A clash of Keys with Air by a semitone: their written keys, the keys that sound so, how often,
 /// for how many ticks, and in which bars.
 fn clash(keys: [&str; 2], between: &[[&str; 2]], times: usize, ticks: u32, bars: &[u16]) -> report::Clash {
     let two = |keys: [&str; 2]| keys.map(String::from);
@@ -361,10 +361,16 @@ fn clash(keys: [&str; 2], between: &[[&str; 2]], times: usize, ticks: u32, bars:
         lanes: ["Keys", "Air"],
         keys: two(keys),
         between: between.iter().map(|keys| two(*keys)).collect(),
+        interval: "semitone",
         times,
         ticks,
         bars: bars.to_vec(),
     }
+}
+
+/// The same with a major seventh.
+fn seventh(keys: [&str; 2], ticks: u32, bar: u16) -> report::Clash {
+    report::Clash { interval: "major seventh", ..clash(keys, &[keys], 1, ticks, &[bar]) }
 }
 
 /// Keys and Air are clear notes at the pitch of their lanes.
@@ -396,14 +402,25 @@ fn a_clash_is_told_and_the_same_song_without_it_has_none() {
 
 #[test]
 fn a_semitone_clashes_in_every_octave_and_no_other_distance_does() {
-    let pairs = [("F3", "E5"), ("B3", "C5"), ("C4", "B4"), ("E4", "F4"), ("F#4", "F4")];
+    // The first four are a semitone, or an octave and a semitone. The others are major sevenths.
+    let pairs =
+        [("B3", "C5"), ("E4", "F4"), ("F#4", "F4"), ("C#5", "C4"), ("C4", "B4"), ("F3", "E5"), ("F4", "F#3")];
     let others = [("C4", "C5"), ("C4", "D4"), ("C4", "D#4"), ("C4", "E4"), ("C4", "F4"), ("C4", "F#4")];
     let others = others.into_iter().chain([("C4", "G4"), ("C4", "G#4"), ("C4", "A4"), ("C4", "A#4")]);
     let two = |(bar, (keys, air))| [note(KEYS, bar, 1, keys, 48), note(AIR, bar, 5, air, 24)];
     let notes = (1..).zip(pairs.into_iter().chain(others)).flat_map(two).collect();
-    let told = measure(&song_at(240, 15, notes), &clear()).whole.clashes;
-    let right = (1..).zip(pairs).map(|(bar, (keys, air))| clash([keys, air], &[[keys, air]], 1, 24, &[bar]));
-    assert_eq!(told, right.collect::<Vec<_>>());
+    let told = measure(&song_at(240, 17, notes), &clear()).whole.clashes;
+    // Of the same length they stand in the order of their keys, the sevenths behind all others.
+    let right = [
+        clash(["B3", "C5"], &[["B3", "C5"]], 1, 24, &[1]),
+        clash(["E4", "F4"], &[["E4", "F4"]], 1, 24, &[2]),
+        clash(["F#4", "F4"], &[["F#4", "F4"]], 1, 24, &[3]),
+        clash(["C#5", "C4"], &[["C#5", "C4"]], 1, 24, &[4]),
+        seventh(["F3", "E5"], 24, 6),
+        seventh(["C4", "B4"], 24, 5),
+        seventh(["F4", "F#3"], 24, 7),
+    ];
+    assert_eq!(told, right);
 }
 
 #[test]
@@ -438,14 +455,50 @@ fn the_longest_clash_comes_first_and_is_told_where_it_begins() {
         // Keys begins in bar 3 and Air in bar 4. Keys sounds until row 4 and one tick.
         keys(3, 9, "E3", 61),
         air(4, 1, "F4", 90),
+        // A major seventh is told last, although it is the longest.
+        keys(5, 1, "F3", 90),
+        air(5, 1, "E4", 90),
     ];
-    let told = measure(&song_at(240, 4, notes), &clear()).whole.clashes;
+    let told = measure(&song_at(240, 5, notes), &clear()).whole.clashes;
     let right = [
         clash(["E3", "F4"], &[["E3", "F4"]], 1, 13, &[4]),
         clash(["A3", "A#4"], &[["A3", "A#4"]], 1, 13, &[2]),
         clash(["F3", "F#4"], &[["F3", "F#4"]], 2, 12, &[1]),
+        seventh(["F3", "E4"], 90, 5),
     ];
     assert_eq!(told, right);
+}
+
+#[test]
+fn two_sounds_with_a_semitone_and_a_seventh_clash_by_the_semitone() {
+    // Keys holds F#3 and E4. With F4 of Air the first is a major seventh and the second a semitone.
+    let both = |low: &str, high: &str| {
+        let [low, high] = [low, high].map(|key| sine(hz(key), 0.4));
+        low.iter().zip(high).map(|(low, high)| low + high).collect::<Vec<f32>>()
+    };
+    let kit = kit(&[(6, both("F#3", "E4")), (7, sine(hz("F4"), 0.5))]);
+    let notes = vec![note(KEYS, 1, 1, "F3", 24), note(AIR, 1, 1, "F4", 24)];
+    let told = measure(&song_at(240, 1, notes), &kit).whole.clashes;
+    assert_eq!(told, [clash(["F3", "F4"], &[["F#3", "F4"], ["E4", "F4"]], 1, 24, &[1])]);
+}
+
+#[test]
+fn an_overtone_takes_no_part_in_a_clash() {
+    // Air is an F4 whose partials 3 and 5 are strong, C6 and A6. Written as C5 its fifth partial
+    // is E7, a semitone below the F of Sub. A chord with F4 and a real A4 is another matter.
+    let sum = |sines: &[f64]| {
+        let sines: Vec<_> = sines.iter().map(|hz| sine(*hz, 0.25)).collect();
+        (0..sines[0].len()).map(|i| sines.iter().map(|sine| sine[i]).sum()).collect::<Vec<f32>>()
+    };
+    let told = |air: &[f64]| {
+        let kit = kit(&[(4, sine(hz("F1"), 0.5)), (7, sum(air))]);
+        let notes = vec![note(SUB, 1, 1, "F1", 24), note(AIR, 1, 1, "C5", 24)];
+        let told = measure(&song_at(240, 1, notes), &kit);
+        assert!(told.not_judged.is_empty());
+        (told.sounding[1].sounds.join(" "), told.whole.clashes.len())
+    };
+    assert_eq!(told(&[hz("F4"), 3.0 * hz("F4"), 5.0 * hz("F4")]), ("C5".into(), 0));
+    assert_eq!(told(&[hz("F4"), hz("A4")]), ("C5 E5".into(), 1));
 }
 
 #[test]

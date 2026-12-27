@@ -5,6 +5,7 @@ use std::{
     fs,
     sync::atomic::{AtomicU32, Ordering},
 };
+use vs_engine::key_name;
 use vs_tracker::{Kit, sounds};
 
 const RATE: u32 = 44100;
@@ -177,15 +178,19 @@ fn the_built_in_sounds_have_their_names_and_lengths() {
 
 /// The verdict on the notes of a sound in the lane Keys, as one line: "sure" or
 /// the reason why not, then each key with its cents where they are more than 2:
-/// the overtones of other notes move the mean that far.
+/// the overtones of other notes move the mean that far. Behind "over" stand the
+/// overtones that are told.
 fn verdict(samples: Vec<f32>) -> String {
     let notes = told(6, samples).notes.expect("notes");
     assert_eq!(notes.sure, notes.why.is_none(), "{notes:?}");
     let mut line = notes.why.unwrap_or("sure").to_string();
-    for tone in notes.keys {
-        line += &format!(" {}", tone.key);
-        if tone.cents.abs() > 2 {
-            line += &format!("{:+}", tone.cents);
+    for (before, tones) in [("", notes.keys), (" over", notes.overtones)] {
+        line += if tones.is_empty() { "" } else { before };
+        for tone in tones {
+            line += &format!(" {}", tone.key);
+            if tone.cents.abs() > 2 {
+                line += &format!("{:+}", tone.cents);
+            }
         }
     }
     line
@@ -203,7 +208,7 @@ fn the_notes_of_a_sound_are_told_with_how_sure_they_are() {
     assert_eq!(verdict(saws(&[41.0])), "sure F2");
     assert_eq!(verdict(saws(&[48.0, 51.0, 55.0, 58.0])), "sure C3 D#3 G3 A#3");
     // The lowest key of a group of octaves that has an eighth of its energy.
-    assert_eq!(verdict(tones(&[(hz(29.0), 0.45), (hz(41.0), 1.0), (hz(48.0), 0.6)])), "sure F1 C3");
+    assert_eq!(verdict(tones(&[(hz(29.0), 0.45), (hz(41.0), 1.0), (hz(46.0), 0.6)])), "sure F1 A#2");
     assert_eq!(verdict(chord(&[f4 + 0.3])), "sure F4+30");
     assert_eq!(verdict(pluck(440.0, 0.9, 40.0 / 8.686 / 0.15, 1.5)), "sure A4");
     assert_eq!(verdict(chord(&[24.0])), "sure C1");
@@ -263,6 +268,30 @@ fn each_limit_of_the_notes_is_where_it_is_said() {
 }
 
 #[test]
+fn a_strong_overtone_is_no_note() {
+    // One key of an instrument with a hollow sound: its partials 3, 5, 6 and 7 are strong too.
+    let with = |partials: &[u32]| {
+        verdict(tones(&partials.iter().map(|n| (f64::from(*n) * hz(65.0), 1.0)).collect::<Vec<_>>()))
+    };
+    assert_eq!(with(&[1, 3]), "sure F4 over C6");
+    assert_eq!(with(&[1, 5]), "sure F4 over A6-14");
+    assert_eq!(with(&[1, 6]), "sure F4 over C7");
+    assert_eq!(with(&[1, 7]), "sure F4 over D#7-31");
+    assert_eq!(with(&[1, 3, 5, 7]), "sure F4 over C6 A6-14 D#7-31");
+    // The third of the third is one too.
+    assert_eq!(with(&[1, 3, 9]), "sure F4 over C6 G7+4");
+    // At every other distance it is another note. A real note at one of the four is taken for one.
+    for step in (13..=47).filter(|step| step % 12 != 0) {
+        let over = if [19, 28, 31, 34].contains(&step) { " over" } else { "" };
+        let told = verdict(tones(&[(hz(53.0), 1.0), (hz(f64::from(53 + step)), 1.0)]));
+        assert_eq!(told, format!("sure F3{over} {}", key_name(53 + step)));
+    }
+    // Only what is above a note is its overtone, and the notes of a chord stay notes.
+    let chord = [53.0, 57.0, 60.0].map(|key| [(hz(key), 1.0), (3.0 * hz(key), 1.0)]).concat();
+    assert_eq!(verdict(tones(&chord)), "sure F3 A3 C4 over E5 G5");
+}
+
+#[test]
 fn notes_are_told_only_when_the_whole_sound_has_them() {
     // The window over the first 1.49 seconds leaves out the loud start of a drum and all that
     // comes later. A snare with a faint ring 40 dB below it, a phrase and two chords have no note.
@@ -273,12 +302,16 @@ fn notes_are_told_only_when_the_whole_sound_has_them() {
         let key = [57.0, 60.0, 64.0, 68.0][(t / 0.75) as usize];
         0.9 * (TAU * hz(key) * t).sin() * (-3.0 * (t % 0.75)).exp()
     };
-    let chords = |t: f64| {
-        let up = if t < 2.0 { 0.0 } else { 1.0 };
-        [60.0, 64.0, 67.0].iter().map(|key| 0.3 * (TAU * hz(key + up) * t).sin()).sum()
-    };
-    let sounds = [made(RATE, 1.5, ring), made(RATE, 3.0, phrase), made(RATE, 4.0, chords)];
-    assert_eq!(sounds.map(verdict), ["no clear note"; 3]);
+    let sounds = [made(RATE, 1.5, ring), made(RATE, 3.0, phrase)];
+    assert_eq!(sounds.map(verdict), ["no clear note"; 2]);
+    // A chord that moves by 3 or 5 keys keeps one of them, and each other one has half its energy.
+    for (up, seconds) in [1.0, 2.0, 3.0, 5.0].iter().flat_map(|up| [1.0, 2.0, 3.0].map(|long| (up, long))) {
+        let chords = |t: f64| {
+            let up = if t < seconds { 0.0 } else { *up };
+            [60.0, 64.0, 67.0].iter().map(|key| 0.3 * (TAU * hz(key + up) * t).sin()).sum()
+        };
+        assert_eq!(verdict(made(RATE, 2.0 * seconds, chords)), "no clear note", "{up} up after {seconds} s");
+    }
     // A bass that begins with a fall from 180 Hz, and a short stab, are what their later part is.
     let bass = |t: f64| {
         let turns = 43.65 * t + 136.0 * 0.025 * (1.0 - (-t / 0.025).exp());
@@ -298,15 +331,16 @@ fn notes_are_told_only_when_the_whole_sound_has_them() {
     };
     assert_eq!(verdict(share(0.45)), "sure A4");
     assert_eq!(verdict(share(0.35)), "no clear note");
-    // No other key has more than half the energy of the strongest one: here a second note comes later.
+    // No other key has more than 45 percent of the energy of the strongest one: here a second note
+    // comes later.
     let second = |of_first: f64| {
         made(RATE, 3.0, |t| {
             let (key, strength) = if t < 1.5 { (69.0, 0.9) } else { (72.0, 0.9 * of_first.sqrt()) };
             strength * (TAU * hz(key) * t).sin()
         })
     };
-    assert_eq!(verdict(second(0.45)), "sure A4");
-    assert_eq!(verdict(second(0.55)), "no clear note");
+    assert_eq!(verdict(second(0.43)), "sure A4");
+    assert_eq!(verdict(second(0.47)), "no clear note");
     // The window has 1.49 seconds also when the sound is longer: here a note in each half of it.
     let in_turn = |t: f64| {
         let hz = if t % 1.486 < 0.743 { 440.0 } else { hz(72.0) };
@@ -378,15 +412,20 @@ fn a_break_is_sure_only_when_its_hits_are_on_slices() {
     let slice = 1.5 / 16.0;
     assert_eq!(tempo(clicks(&grid(slice, 16, 0.0), 1.5)), (160.0, true, 16, 16));
     assert_eq!(tempo(clicks(&grid(2.0 * slice, 8, 0.0), 1.5)), (160.0, true, 8, 8));
-    // Not cut to the bar: silence behind it, silence before it, and two bars in one file.
+    // Two bars in one file: each slice begins with a hit and holds a second one.
+    assert_eq!(tempo(clicks(&grid(slice, 32, 0.0), 3.0)), (80.0, true, 32, 16));
+    // Not cut to the bar: silence behind it, and silence before it.
     let (bpm, sure, hits, _) = tempo(clicks(&grid(slice, 16, 0.0), 1.8));
     assert_eq!((bpm, sure, hits), (133.3, false, 16));
     let (bpm, sure, hits, _) = tempo(clicks(&grid(slice, 16, 0.04), 1.54));
     assert_eq!((bpm, sure, hits), (155.8, false, 16));
-    assert_eq!(tempo(clicks(&grid(slice, 32, 0.0), 3.0)), (80.0, false, 32, 16));
-    // Every second hit comes 20 ms late.
-    let late = |k: u32| f64::from(k) * slice + f64::from(k % 2) * 0.02;
-    assert_eq!(tempo(clicks(&(0..16).map(late).collect::<Vec<_>>(), 1.5)), (160.0, false, 16, 8));
+    // Every second hit comes late. A player who drags by 15 ms cuts no hit off, 30 ms are too many.
+    let late = |by: f64| {
+        let at = |k: u32| f64::from(k) * slice + f64::from(k % 2) * by;
+        tempo(clicks(&(0..16).map(at).collect::<Vec<_>>(), 1.5))
+    };
+    assert_eq!(late(0.015), (160.0, true, 16, 16));
+    assert_eq!(late(0.03), (160.0, false, 16, 8));
     // One click on the first frame, which the sampler begins with at zero: nothing is heard.
     let silent = (0..3 * RATE / 2).map(|i| if i == 0 { 0.9 } else { 0.0 }).collect();
     assert_eq!(tempo(silent), (160.0, false, 0, 0));
@@ -450,18 +489,26 @@ fn each_limit_of_the_hits_is_where_it_is_said() {
     assert_eq!(hits(&[burst(0.13, 0.7), burst(0.165, 0.8)]), 2);
     assert_eq!(hits(&[burst(0.12, 0.8), burst(0.15, 0.7), burst(0.18, 0.8)]), 2);
     assert_eq!(hits(&[burst(0.12, 0.7), burst(0.15, 0.8), burst(0.18, 0.7)]), 1);
-    // Within 10 ms of the start of a slice, here every 100 ms. The end is no start.
+    // From 10 ms before the start of a slice to 25 ms behind it, here every 100 ms. The end is no start.
     let off = |by: &[f64]| {
         let at = |k: usize| 0.1 * (k + 1) as f64 + by[k];
         let parts: Vec<_> = (0..by.len()).map(|k| burst(at(k), 0.8)).collect();
         let (_, sure, hits, on_slices) = tempo(bursts(&parts, 1.6));
         (sure, hits, on_slices)
     };
-    assert_eq!(off(&[0.008, -0.008, 0.012, -0.012]), (false, 4, 2));
+    assert_eq!(off(&[0.023, -0.008, 0.027, -0.012]), (false, 4, 2));
     assert_eq!(tempo(bursts(&[burst(1.59, 0.8)], 1.6)), (150.0, false, 1, 0));
     // Four hits on slices, and three quarters of all.
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0]), (true, 4, 4));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.05]), (false, 4, 3));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05]), (true, 8, 6));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05, 0.05]), (false, 10, 7));
+    // Or hits on twelve of the slices, whatever is between them.
+    let soft = |on: usize, between: usize| {
+        let at = |by: f64| move |k: usize| (0.1 * k as f64 + by, 0.1 * k as f64 + by + 0.01, 0.8);
+        let parts: Vec<_> = (0..on).map(at(0.0)).chain((0..between).map(at(0.05))).collect();
+        let (_, sure, hits, on_slices) = tempo(bursts(&parts, 1.6));
+        (sure, hits, on_slices)
+    };
+    assert_eq!([soft(12, 5), soft(11, 5)], [(true, 17, 12), (false, 16, 11)]);
 }

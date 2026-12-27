@@ -136,13 +136,15 @@ built-in kit. `--json` prints the same numbers as one JSON value.
 | Peak | its highest point in dB, where 0 is the most that a sound file can hold |
 | Loud | the level of its loudest 50 ms in dB. The velocity and the mix come on top |
 | `<60` to `>4k` | where its energy is, in percent: below 60 Hz, 60 to 250, 250 to 1000, 1000 to 4000, and above. Of two sounds that seem equally loud, the lower one has more energy |
-| Notes | the keys that sound when it plays at its original pitch. Another key moves all of them by the same distance. `no clear note` is a drum or noise. `not sure` tells why: take it as a guess |
-| Notes of Break | the tempo at which its 16 slices fill one bar, one in each row. In a slower song a gap is behind each slice, in a faster one the next slice cuts it. `not sure`: its strokes are not where the slices begin |
+| Notes | the keys that sound when it plays at its original pitch. Another key moves all of them by the same distance. An overtone colours the note below it. `no clear note`: a drum, noise, more than five notes, or notes one after another. `not sure` tells why: take it as a guess |
+| Notes of Break | the tempo at which its 16 slices fill one bar, one in each row. In a slower song a gap is behind each slice, in a faster one the next slice cuts it. `not sure`: too few slices begin with a hit, so its length may not be one bar |
 
 Notes are told only when the whole sound has them: at least 40 % of its energy,
-and no other key with more than half the energy of the strongest. A strong
-overtone is told as a note too. A sound with several keys is a chord, and each
-key that a song strikes moves the whole chord.
+and no other key with more than 45 % of that of the strongest. A tone more
+than 7 dB below the strongest is not told. One that is 19, 28, 31 or 34
+semitones above another counts as its overtone, also when it is a real note. A
+sound with several notes is a chord, and each key that a song strikes moves the
+whole chord.
 
 This is the built-in kit:
 
@@ -151,7 +153,7 @@ This is the built-in kit:
     Kick   Studio Kick    0.68s   0.27s  hit     -1.5   -6.1   53    45    2    0    0  no clear note
     Snare  Studio Snare   0.53s   0.13s  hit     -2.5  -11.3    0    63    6    8   23  no clear note
     Hats   Studio Hats    0.27s   0.06s  hit    -14.4  -27.7    0     0    0    9   91  no clear note
-    Break  Studio Break   1.50s   1.50s  break   -2.9   -6.7   10    61   14    5   11  160.0 BPM (10 of 10 hits are on slices)
+    Break  Studio Break   1.50s   1.50s  break   -2.9   -6.7   10    61   14    5   11  160.0 BPM (10 of 16 slices begin with a hit)
     Sub    Studio Sub     5.00s   5.00s  held    -4.4   -7.1   97     3    0    0    0  F1
     Reese  Studio Reese   5.00s   5.00s  held    -4.9   -7.1    0    93    6    0    0  F2
     Keys   Studio Keys    4.00s   1.57s  held    -4.1  -12.0    0    46   52    2    0  F3 G#3 C4 D#4
@@ -169,17 +171,19 @@ report measures. It does not know whether a song is good.
 | the map | `x` for each bar in which a note of the lane begins |
 | `Keys F3 sounds` | the keys that are heard when this one is written |
 | `Not judged for clashes` | lanes whose sound has no sure note. They may clash all the same |
-| Peak, Level | of the lane before the mix, in dB. Level is the mean over all the time: a lane that plays seldom has a low one |
+| Peak, Level | of the lane before the mix, in dB. The mix takes all lanes equally loud, to half a dB. Level is the mean over all the time: a lane that plays seldom has a low one |
 | `Mix` | both sides together, and where the energy is |
 | `Limiter` | how often it takes 1 dB or more, and the most that it takes. It always bends a little |
 | `Kick` | kicks that sound together with a note of Sub or Reese. In some styles that is wanted |
-| `Clash` | two notes of Sub, Reese, Keys and Air that sound together, with a semitone between them in any octave. A major seventh is told too |
+| `Clash` | notes of two of the lanes Sub, Reese, Keys and Air that sound together, a semitone apart or a semitone and whole octaves. Those that sound longest come first. 16 rows are a bar |
+| `Seventh` | the same with a major seventh between them, which many chords have on purpose |
 | `Cut` | notes that still sound when the next note of their lane begins |
 
 A note sounds from its start to its end, to the next strike of its lane, or until
 its sound stays 40 dB below its loudest 10 ms, whichever comes first. The fade
-after a gate is not counted. The text shows 8 clashes and 8 cut notes of a part,
-the JSON all.
+after a gate is not counted. For clashes only the notes of a sound count: no
+overtone, and no tone that `kit` does not tell. The text shows 8 clashes and
+sevenths and 8 cut notes of a part, the JSON all.
 
 ## Faults
 

@@ -16,11 +16,15 @@ const BREAK: usize = 3;
 const BLOCK: usize = RATE as usize / 100;
 /// The least share of the energy of a whole sound that its notes have.
 const OF_WHOLE: f64 = 0.4;
-/// The most that any other key has there, against the strongest note. Both
-/// limits were tried on 367 made-up sounds, 400 noises and 120 recorded ones.
-const OTHER_KEY: f64 = 0.5;
+/// The most that any other key has there, against the strongest note. A chord
+/// that moves and keeps one key gives its other keys half as much. Both limits
+/// were tried on 367 made-up sounds, 400 noises and 120 recorded ones.
+const OTHER_KEY: f64 = 0.45;
 /// The frames in which notes are looked for: 1.49 seconds.
 const WINDOW: usize = 65536;
+/// So many keys above a note are its partials 3, 5, 6 and 7. They belong to one
+/// key of an instrument, and a real note at this distance is taken for one.
+const OVERTONES: [usize; 4] = [19, 28, 31, 34];
 /// So many cents from its key, a tone is between two keys, and why it is not sure then.
 const BETWEEN: f64 = 35.0;
 const TWO_KEYS: &str = "between two keys";
@@ -57,7 +61,7 @@ pub struct Sound {
     pub tempo: Option<Tempo>,
 }
 
-/// The tones that are strong in a sound. A strong overtone is one of them.
+/// The tones that are strong in a sound.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Notes {
     pub sure: bool,
@@ -65,6 +69,8 @@ pub struct Notes {
     pub why: Option<&'static str>,
     /// From the lowest key. Empty: no clear note.
     pub keys: Vec<Tone>,
+    /// Those that are partials of a lower one. They colour the sound.
+    pub overtones: Vec<Tone>,
 }
 
 /// A key with all that sounds in its octaves.
@@ -77,16 +83,18 @@ pub struct Tone {
     pub cents: i32,
 }
 
-/// The tempo at which the 16 slices of a break fill one bar, and whether its hits
-/// are where the slices begin.
+/// The tempo at which the 16 slices of a break fill one bar, and whether the
+/// slices begin where its hits are.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tempo {
     pub bpm: f64,
-    /// Four hits or more are on slices, and they are at least three quarters of all.
+    /// Four slices or more begin with a hit. These are at least three quarters of
+    /// the hits or of the slices.
     pub sure: bool,
     /// The strokes that are louder than what still rings.
     pub hits: usize,
-    /// The hits within 10 ms of the start of a slice.
+    /// The slices that begin with a hit. It can be 25 ms late, as some are on
+    /// purpose. One that is more than 10 ms early loses its start to the slice before.
     pub on_slices: usize,
 }
 
@@ -184,16 +192,16 @@ fn hits(blocks: &[f64]) -> Vec<usize> {
 /// The tempo of a break of so many seconds, and how its slices cut it.
 fn tempo(frames: &[f64], seconds: f64) -> Tempo {
     let hits = hits(&blocks(frames, 200));
-    // From the middle of its block to the nearest start of a slice.
+    // From the start of a slice to the middle of the block of the hit, in ms.
+    // Two hits are farther apart than this window is long.
     let on_slice = |&&at: &&usize| {
-        let middle = (at as f64 + 0.5) * f64::from(RATE) / 200.0;
-        let begin = |slice: u8| f64::from(slice) * frames.len() as f64 / 16.0;
-        (0..16).any(|slice| (middle - begin(slice)).abs() <= f64::from(RATE) / 100.0)
+        let begin = |slice: u8| f64::from(slice) * frames.len() as f64 / 16.0 * 1000.0 / f64::from(RATE);
+        (0..16).any(|slice| (-10.0..25.0).contains(&((at as f64 + 0.5) * 5.0 - begin(slice))))
     };
     let on_slices = hits.iter().filter(on_slice).count();
     Tempo {
         bpm: (240.0 / seconds * 10.0).round() / 10.0,
-        sure: on_slices >= 4 && 4 * on_slices >= 3 * hits.len(),
+        sure: on_slices >= 4 && 4 * on_slices >= 3 * hits.len().min(16),
         hits: hits.len(),
         on_slices,
     }
@@ -237,13 +245,14 @@ fn strongest(groups: &[Group]) -> f64 {
 
 /// The notes of a sound.
 fn notes(frames: &[f64]) -> Notes {
-    let Strong { why, tones, energy } = strong(frames);
+    let Strong { why, tones, overtones, energy } = strong(frames);
     let tone = |group: Group| Tone {
         key: key_name(group.key as u8),
         share_percent: (100.0 * group.energy / energy).round() as u32,
         cents: group.cents.round() as i32,
     };
-    Notes { sure: why.is_none(), why, keys: tones.into_iter().map(tone).collect() }
+    let [keys, overtones] = [tones, overtones].map(|groups| groups.into_iter().map(tone).collect());
+    Notes { sure: why.is_none(), why, keys, overtones }
 }
 
 /// The keys of the notes of a lane's sound. None when they are not sure.
@@ -257,6 +266,7 @@ struct Strong {
     /// Why they are not sure.
     why: Option<&'static str>,
     tones: Vec<Group>,
+    overtones: Vec<Group>,
     /// Of the whole sound.
     energy: f64,
 }
@@ -299,7 +309,9 @@ fn strong(frames: &[f64]) -> Strong {
     } else {
         None
     };
-    Strong { why, tones: found, energy }
+    let partial = |high: &Group, low: &Group| OVERTONES.iter().any(|steps| low.key + steps == high.key);
+    let (overtones, tones) = found.iter().partition(|high| found.iter().any(|low| partial(high, low)));
+    Strong { why, tones, overtones, energy }
 }
 
 /// What is told about the eight sounds of a kit with this name.
@@ -354,19 +366,25 @@ impl fmt::Display for Notes {
             Some(why) => write!(f, "not sure ({why}): ")?,
             None => {}
         }
-        for (index, tone) in self.keys.iter().enumerate() {
-            write!(f, "{}{}", if index > 0 { " " } else { "" }, tone.key)?;
-            if self.why == Some(TWO_KEYS) && f64::from(tone.cents.abs()) > BETWEEN {
-                write!(f, " {:+} cents", tone.cents)?;
+        let key = |tone: &Tone| match tone.cents {
+            cents if self.why == Some(TWO_KEYS) && f64::from(cents.abs()) > BETWEEN => {
+                format!("{} {cents:+} cents", tone.key)
             }
+            _ => tone.key.clone(),
+        };
+        let [keys, overtones] = [&self.keys, &self.overtones].map(|tones| tones.iter().map(key));
+        f.write_str(&keys.collect::<Vec<_>>().join(" "))?;
+        match overtones.collect::<Vec<_>>().as_slice() {
+            [] => Ok(()),
+            [one] => write!(f, ", overtone {one}"),
+            more => write!(f, ", overtones {}", more.join(" ")),
         }
-        Ok(())
     }
 }
 
 impl fmt::Display for Tempo {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let sure = if self.sure { "" } else { ", not sure" };
-        write!(f, "{:.1} BPM{sure} ({} of {} hits are on slices)", self.bpm, self.on_slices, self.hits)
+        write!(f, "{:.1} BPM{sure} ({} of 16 slices begin with a hit)", self.bpm, self.on_slices)
     }
 }
