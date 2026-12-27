@@ -35,6 +35,11 @@ classes! {
     the_contestants: "TheContestants",
     one_call: "OneCall",
     the_rounds: "TheRounds",
+    the_listening: "TheListening",
+    the_judges: "TheJudges",
+    the_page: "ThePage",
+    the_commands: "TheCommands",
+    the_trial: "TheTrial",
 }
 
 #[test]

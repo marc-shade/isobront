@@ -2,11 +2,13 @@
 """Stands in for an AI program in the tests. It spends nothing.
 
     stand_in.py KIND echo                the answer is the prompt
-    stand_in.py KIND answers FILE        FILE is JSON, a list of [WORDS, ANSWER]:
-                                         the first pair whose WORDS are in the prompt
+    stand_in.py KIND answers FILE        FILE is JSON, a list of [WORDS, ANSWER]: the first pair
+                                         whose WORDS are in the prompt; it fails when ANSWER is null
     stand_in.py KIND late NUMBER         waits for a child `sleep NUMBER`
     stand_in.py KIND fails CODE WHY      ends with this code
     stand_in.py KIND looks PATH...       tells as JSON what it sees and can write
+    stand_in.py KIND reads PATH...       tells what stands in the files that the
+                                         prompt names, and in these
 
 KIND says how it reads the prompt and writes the answer: as claude, codex, agy
 or as text.
@@ -16,6 +18,7 @@ not of a recorded answer.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -79,6 +82,11 @@ def seen(path):
 
 def main(kind, action, *rest):
     prompt = prompt_of(kind, sys.stdin.buffer.read().decode())
+    if action == "answers":
+        with open(rest[0], encoding="utf-8") as file:
+            prompt = next((answer for words, answer in json.load(file) if words in prompt), "I have no answer.")
+        if prompt is None:
+            action, rest = "fails", ("1", "No network.")
     if action == "fails":
         # The reason stands in the answer, or at the end of the error output when there is none.
         answer = failed(kind, rest[1])
@@ -87,9 +95,9 @@ def main(kind, action, *rest):
         return int(rest[0])
     if action == "late":
         subprocess.run(["sleep", rest[0]], check=False)
-    if action == "answers":
-        with open(rest[0], encoding="utf-8") as file:
-            prompt = next((answer for words, answer in json.load(file) if words in prompt), "I have no answer.")
+    if action == "reads":
+        texts = [seen(path)[0] for path in [*re.findall(r"/\S+\.txt", prompt), *rest]]
+        prompt = "\n".join(text for text in texts if isinstance(text, str)) or "I see nothing."
     if action == "looks":
         folder = [os.getcwd(), os.listdir()]
         prompt = json.dumps({"folder": folder, "env": dict(os.environ), "paths": {path: seen(path) for path in rest}})

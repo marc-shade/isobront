@@ -6,21 +6,33 @@
 `cargo test -p vs-tracker --test contest` runs them with the vs-tracker of the
 same build.
 """
+import contextlib
+import html
+import io
 import json
+import math
 import os
 import pwd
+import re
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import wave
 import zlib
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest import mock
 
 import closed
+import contest
+import judges
+import listen
+import page
 import rounds
 from brief import KINDS, Brief, Contestant, Faults, read_brief, read_contestants
 
@@ -293,9 +305,21 @@ class OneCall(Folder):
         self.assertEqual(os.listdir(self.dir / "tmp"), [])
 
 
+def command(*words, typed=""):
+    """The exit code of a command of contest.py, and what it prints."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(sys, "stdin", io.StringIO(typed)):
+        try:
+            code = contest.main(words)
+        except SystemExit as end:
+            code = end.code
+    return code, out.getvalue(), err.getvalue()
+
+
 class QuickTracker(rounds.Tracker):
     """vs-tracker without its measuring and without a kit: in a test build both
     take many seconds."""
+    sound = [0, 1 << 20]
 
     def command(self, *words):
         return [self.program, *words]
@@ -303,9 +327,56 @@ class QuickTracker(rounds.Tracker):
     def told(self, place, *words):
         if words == ("kit",):
             return "The sounds of the kit.\n"
+        if words[-1] == "--json":
+            return json.dumps({"whole": {"mix": {"loudness_lufs": -10.0}}})
         if words[0] == "report":
-            return f"The report of song {zlib.crc32((place / words[1]).read_bytes())}.\n"
+            return f"The report of song {zlib.crc32((place / words[1]).read_bytes())}.\nIts numbers.\n"
+        if words[0] == "export":
+            (place / words[2]).mkdir()
+            write_wave(place / words[2] / "Mix.wav", self.sound * 100)
+            return ""
         return super().told(place, *words)
+
+
+def write_wave(file, samples):
+    """A stereo sound of 24 bits. A sample goes from -(1 << 23) to (1 << 23) - 1."""
+    with wave.open(str(file), "wb") as sound:
+        sound.setnchannels(2)
+        sound.setsampwidth(3)
+        sound.setframerate(44100)
+        sound.writeframes(b"".join(sample.to_bytes(3, "little", signed=True) for sample in samples))
+
+
+def read_wave(file):
+    """The two sides of a sound, as parts of the most that the file can hold."""
+    with wave.open(str(file), "rb") as sound:
+        assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (2, 3, 44100)
+        raw = sound.readframes(sound.getnframes())
+    samples = [int.from_bytes(raw[at:at + 3], "little", signed=True) / (1 << 23) for at in range(0, len(raw), 3)]
+    return samples[::2], samples[1::2]
+
+
+def loudness(sides):
+    """After ITU-R BS.1770. The filters are those of its table for 48,000 Hz: near
+    enough to compare songs with the same sounds."""
+    steps = [0.0] * (len(sides[0]) // 4410)
+    for x in sides:
+        for b, a in [((1.53512485958697, -2.69169618940638, 1.19839281085285), (-1.69065929318241, 0.73248077421585)),
+                     ((1, -2, 1), (-1.99004745483398, 0.99007225036621))]:
+            one = two = 0
+            filtered = []
+            for sample in x:
+                y = b[0] * sample + one
+                one, two = b[1] * sample - a[0] * y + two, b[2] * sample - a[1] * y
+                filtered.append(y)
+            x = filtered
+        for step in range(len(steps)):
+            steps[step] += sum(sample * sample for sample in x[step * 4410:(step + 1) * 4410]) / 4410
+    # Blocks of 400 ms. Those that are 10 dB softer than the mean of all do not count.
+    blocks = [sum(steps[at:at + 4]) / 4 for at in range(len(steps) - 3)]
+    blocks = [block for block in blocks if block > 1e-7]
+    loud = [block for block in blocks if block > sum(blocks) / len(blocks) / 10]
+    return 10 * math.log10(sum(loud) / len(loud)) - 0.691
 
 
 class Contest(Folder):
@@ -324,18 +395,32 @@ class Contest(Folder):
         change.start()
         self.addCleanup(change.stop)
 
-    def answers(self, *pairs, name="Stand-in"):
+    def answers(self, *pairs, name="Stand-in", kind="text"):
         """A contestant that gives the first answer whose words are in the prompt."""
-        file = self.dir / f"{name}.json"
+        file = self.dir / f"{zlib.crc32(name.encode())}.json"
         file.write_text(json.dumps(pairs))
-        who = stand_in("text", "answers", str(file))
+        who = stand_in(kind, "answers", str(file))
         return replace(who, name=name, reads=(*who.reads, str(file)))
 
     def play(self, *contestants, tracker=QuickTracker, **changes):
         brief = replace(self.brief, **changes)
         tracker = tracker(os.environ["VS_TRACKER"], brief.kit)
-        rounds.begin(self.folder, brief, tracker)
+        if not (self.folder / "brief.txt").exists():
+            head = {"tempo": "-".join(map(str, brief.tempo)), "bars": "-".join(map(str, brief.bars)), "kit": brief.kit,
+                    "rounds": brief.rounds, "repairs": brief.repairs}
+            rounds.begin(self.folder, "".join(f"{word} {value}\n" for word, value in head.items()) + brief.style,
+                         json.dumps([asdict(who) for who in contestants]), tracker)
         return rounds.play(self.folder, brief, contestants, tracker, say=self.said.append)
+
+    def seal(self, songs, tracker=QuickTracker, **changes):
+        """A contest in which each contestant has one of these songs, or none."""
+        self.play(*(self.answers(("round", text or "No."), name=f"Maker {number}") for number, text in enumerate(songs, 1)),
+                  tracker=tracker, **{"rounds": 1, "repairs": 0, **changes})
+        return self.seal_again(tracker)
+
+    def seal_again(self, tracker=QuickTracker):
+        listen.seal(self.folder, tracker(os.environ["VS_TRACKER"], "Factory kit"), self.said.append)
+        return json.loads((self.folder / "sealed.json").read_text())
 
     def stop_in_calls(self, *numbers):
         """Plays with contestants who wait so long, and stops when all of them wait."""
@@ -414,6 +499,9 @@ class TheRounds(Contest):
         for answer in [text, f"Here it is:\n\n```text\n{text}```\nI hope you like it.\n", f"Sure.\n{text}\nEnjoy it!\n\n",
                        f"```\n  {text}\n  ```\n2 things are new:\n```\n1 more\n```", text.replace("\n", "\r\n")]:
             self.assertEqual(rounds.song_of(answer), text, answer)
+        # What only some programs take for the end of a line is none.
+        text = song(more="# one\u2028two\x0cthree\x85four")
+        self.assertEqual(rounds.song_of(f"Sure.\n{text}"), text)
         self.assertEqual(rounds.song_of("I cannot do that."), "I cannot do that.\n")
         self.assertEqual(rounds.song_of("vs-tracker-song 1\ntitle x\nno row"), "vs-tracker-song 1\ntitle x\nno row\n")
 
@@ -460,10 +548,11 @@ class TheRounds(Contest):
         self.assertEqual(rounds.outside(self.brief, 1, 251), ["the tempo is 251, and the brief wants 200 to 250."])
 
     def test_an_answer_without_an_end_is_faulty(self):
-        who = self.answers(("Mend them all", song()), ("round", song() + "# and on\n" * 120_000 + "3 beat\n"))
+        who = self.answers(("Mend them all", song()), ("round", song() + "# and on\n" * 20_000 + "3 beat\n"))
         self.play(who, rounds=1)
-        self.assertEqual((self.work() / "1.1-faults.txt").read_text(), "the song is longer than 1000000 letters.\n")
-        self.assertEqual((self.work() / "1.1-song.txt").stat().st_size, 1_000_000)
+        self.assertEqual((self.work() / "1.1-faults.txt").read_text(), "the song is longer than 150000 letters.\n")
+        self.assertEqual((self.work() / "1.1-song.txt").stat().st_size, 150_000)
+        self.assertIn("in at most 150,000 letters", (self.work() / "1.1-prompt.txt").read_text())
 
     def test_a_note_of_check_comes_back_with_the_report(self):
         text = song(more="pattern never lanes Sub\n" + "\n".join(f"{row:02} ." for row in range(1, 17)) + "\n")
@@ -515,13 +604,712 @@ class TheRounds(Contest):
                 (place / name).write_text(name)
             rounds.play(place, replace(self.brief, rounds=1, repairs=0), [who], QuickTracker(os.environ["VS_TRACKER"], ""),
                         is_closed, self.said.append)
-            told = json.loads(json.loads((place / "work/1/1.1.json").read_text())["text"])
-            self.assertEqual([there for there, _ in told["paths"].values()], [sees])
+            kept = json.loads((place / "work/1/1.1.json").read_text())
+            self.assertEqual([there for there, _ in json.loads(kept["text"])["paths"].values()], [sees])
+            self.assertEqual(kept["closed"], is_closed)
 
     def test_a_contest_is_private(self):
         self.play(self.answers(("round", song())), rounds=1)
         for path in [self.folder, *self.folder.rglob("*")]:
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o700" if path.is_dir() else "0o600", path)
+
+
+SIGNED = """\
+vs-tracker-song 1
+title Night drive by Stand-in
+# Written by Stand-in.\u2028pattern x
+kit My secret kit
+
+pattern\tclaude_beat   lanes Kick\tSnare \t\r
+# Kick, and Snare
+""" + "\n".join(f"{row}\t{'C4/112~9' if row == 1 else '---'}  {'C4' if row == 5 else '.'} \t\r" for row in range(1, 17)) + """
+ pattern p1 lanes Sub
+""" + "\n".join(f"{row:02} {'F1' if row == 1 else '.'}" for row in range(1, 17)) + """
+tempo   090
+order
+1-2 claude_beat
+3 .
+4-4   p1 +claude_beat
+# The end.
+"""
+PLAIN = """\
+vs-tracker-song 1
+tempo 90
+
+pattern p1 lanes Kick Snare
+""" + "\n".join(f"{row:02}  {'C4/112~9' if row == 1 else '.':<8}  {'C4' if row == 5 else '.'}" for row in range(1, 17)) + """
+
+pattern p2 lanes Sub
+""" + "\n".join(f"{row:02}  {'F1' if row == 1 else '.'}" for row in range(1, 17)) + """
+
+order
+1-2  p1
+3    .
+4-4  p2+p1
+"""
+
+
+class TheListening(Contest):
+    def test_a_plain_song_is_the_same_music(self):
+        self.assertEqual(listen.plain(SIGNED), PLAIN)
+        tracker, tunes = rounds.Tracker(os.environ["VS_TRACKER"], "Factory kit"), []
+        for name, text in [("signed", SIGNED), ("plain", PLAIN)]:
+            (self.dir / f"{name}.txt").write_text(text)
+            tracker.told(self.dir, "build", f"{name}.txt", f"{name}.mid")
+            tunes.append((self.dir / f"{name}.mid").read_bytes())
+        self.assertEqual(tunes[0], tunes[1])
+        # All lanes stand there without their names.
+        eight = "\n".join(["pattern all", *(f"{row:02} C4 . . . . . . ." for row in range(1, 17)), "order", "1 all"])
+        self.assertIn("\npattern p1\n01  C4  .  .  .  .  .  .  .\n", listen.plain(f"vs-tracker-song 1\ntempo 90\n{eight}"))
+
+    def test_all_songs_have_the_loudness_of_the_softest(self):
+        class Measuring(rounds.Tracker):
+            """The table of the kit is not needed here, and takes the most time."""
+            def told(self, place, *words):
+                return "The kit.\n" if words == ("kit",) else super().told(place, *words)
+        songs = [song(1, 250, key) for key in ("C4", "C4/40", "C4/90")]
+        songs[2] = songs[2].replace("\n09 .", "\n09 C4/90")
+        letters = self.seal(songs, Measuring)
+        files = {number: read_wave(self.folder / f"songs/{letter}.wav") for letter, number in letters.items()}
+        self.assertEqual(sorted(files), [1, 2, 3])
+        loud = [loudness(sides) for sides in files.values()]
+        self.assertLess(max(loud) - min(loud), 0.1)
+        peaks = [20 * math.log10(max(abs(sample) for side in sides for sample in side)) for sides in files.values()]
+        self.assertTrue(-1.05 < max(peaks) <= -1, peaks)
+        # It is the song that stands beside it.
+        for letter, number in letters.items():
+            self.assertEqual((self.folder / f"songs/{letter}.txt").read_text(), listen.plain(songs[number - 1]))
+            report = (self.folder / f"songs/{letter}-report.txt").read_text()
+            self.assertIn(f"{4 if number == 3 else 2} of 4096 events", report)
+            self.assertIn("Limiter: ", report)
+
+    def test_the_highest_sample_can_be_below_zero(self):
+        for sound in ([1 << 18, -(1 << 20)], [-(1 << 18), 1 << 20]):
+            self.folder = self.dir / str(sound[0])
+            with mock.patch.object(QuickTracker, "sound", sound):
+                self.seal([song()])
+            most = max(abs(sample) for side in read_wave(self.folder / "songs/A.wav") for sample in side)
+            self.assertAlmostEqual(20 * math.log10(most), -1, 3)
+
+    def test_a_silent_song_changes_no_other(self):
+        # C can get 11.04 dB louder until its highest sample is at -1 dB, B only 5.02.
+        found = listen.gains({"A": (None, 0.0), "B": (-10.0, 0.5), "C": (-20.0, 0.25)})
+        self.assertEqual(found["A"], 1.0)
+        self.assertAlmostEqual(20 * math.log10(found["C"]), 11.0412, 4)
+        self.assertAlmostEqual(20 * math.log10(found["B"]), -20 + 11.0412 + 10, 4)
+        self.assertEqual(listen.gains({"A": (None, 0.0)}), {"A": 1.0})
+
+    def test_every_sample_is_whole(self):
+        most = (1 << 23) - 1
+        write_wave(self.dir / "a.wav", [0, most, -most - 1, 1, -1, 256, -256, 65536, -65536, 4])
+        samples, rate = listen.read_wave(self.dir / "a.wav")
+        self.assertEqual((list(samples), rate), ([n << 8 for n in [0, most, -most - 1, 1, -1, 256, -256, 65536, -65536, 4]], 44100))
+        listen.write_wave(self.dir / "b.wav", samples, rate)
+        self.assertEqual((self.dir / "b.wav").read_bytes(), (self.dir / "a.wav").read_bytes())
+        listen.write_wave(self.dir / "c.wav", listen.louder(samples, 0.5), rate)
+        half = [round(sample * (1 << 23)) for side in zip(*read_wave(self.dir / "c.wav")) for sample in side]
+        for got, wanted in zip(half, [0, most / 2, -most / 2, 0.5, -0.5, 128, -128, 32768, -32768, 2], strict=True):
+            self.assertLessEqual(abs(got - wanted), 1)
+
+    def test_a_sound_of_another_form_is_refused(self):
+        for sides, width in ((2, 2), (1, 3)):
+            with wave.open(str(self.dir / "a.wav"), "wb") as sound:
+                sound.setnchannels(sides)
+                sound.setsampwidth(width)
+                sound.setframerate(44100)
+                sound.writeframes(bytes(12))
+            with self.assertRaises(Faults) as caught:
+                listen.read_wave(self.dir / "a.wav")
+            self.assertEqual(caught.exception.lines, [f"{self.dir}/a.wav is no stereo sound of 24 bits."])
+
+    def test_nothing_tells_who_made_a_song(self):
+        songs = [song(title=f"Maker {n}", key=key, more=f"# by Maker {n}") for n, key in enumerate(("C4", "D4", "E4"), 1)]
+        letters = self.seal(songs)
+        self.assertEqual(sorted(letters), ["A", "B", "C"])
+        self.assertEqual(sorted(letters.values()), [1, 2, 3])
+        files = sorted((self.folder / "songs").iterdir())
+        self.assertEqual([file.name for file in files],
+                         [f"{letter}{end}" for letter in "ABC" for end in ("-report.txt", ".txt", ".wav")])
+        self.assertEqual([file.name for file in files if b"Maker" in file.read_bytes()], [])
+        self.assertEqual(len({file.stat().st_mtime_ns for file in files}), 1)
+        self.assertEqual([line for line in self.said if "Maker" in line or "sealed" in line], [])
+        for path in [self.folder, *self.folder.rglob("*")]:
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o700" if path.is_dir() else "0o600", path)
+
+    def test_the_letters_are_drawn_once(self):
+        drawn = {tuple(listen.letters([1, 2, 3]).items()) for _ in range(60)}
+        self.assertEqual({tuple(sorted(number for _, number in letters)) for letters in drawn}, {(1, 2, 3)})
+        self.assertGreater(len(drawn), 2)
+        songs = [song(key=key) for key in ("C4", "D4", "E4", "F4", "G4", "A4", "B4")]
+
+        class Broken(QuickTracker):
+            def told(self, place, *words):
+                if words[0] == "export" and "C.txt" in words[1]:
+                    (place / words[2]).mkdir()
+                    raise rounds.Stopped
+                return super().told(place, *words)
+        with self.assertRaises(rounds.Stopped):
+            self.seal(songs, Broken)
+        self.assertFalse((self.folder / "songs").exists())
+        letters = json.loads((self.folder / "sealed.json").read_text())
+        self.assertEqual(self.seal_again(), letters)
+        for letter, number in letters.items():
+            self.assertEqual((self.folder / f"songs/{letter}.txt").read_text(), listen.plain(songs[number - 1]))
+        before = {file: file.stat().st_mtime_ns for file in self.folder.rglob("*")}
+        self.said.clear()
+        self.seal_again()
+        self.assertEqual(({file: file.stat().st_mtime_ns for file in self.folder.rglob("*")}, self.said), (before, []))
+
+    def test_who_has_no_song_has_no_letter(self):
+        letters = self.seal([None, song(), None])
+        self.assertEqual(letters, {"A": 2})
+        with self.assertRaises(Faults) as caught:
+            self.folder = self.dir / "empty"
+            self.seal([None, None])
+        self.assertEqual(caught.exception.lines, ["no contestant has a valid song."])
+
+    def test_the_songs_are_in_the_library_of_vs_studio(self):
+        library = self.dir / "data" / "songs"
+        (self.dir / "mine.txt").write_text(song(key="B4"))
+        QuickTracker(os.environ["VS_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", "Contest contest B")
+        mine = (library / "Contest contest B.mid").read_bytes()
+        self.seal([song(key="C4"), song(key="D4")])
+        self.assertEqual((library / "Contest contest B.mid").read_bytes(), mine)
+        self.assertTrue((library / "Contest contest A.mid").exists())
+        self.assertEqual([line for line in self.said if "library" in line], [
+            "Contest contest A is in the song library of VS Studio.",
+            "Contest contest B is not in the song library of VS Studio: Another song is saved as Contest contest B. "
+            "Add --yes to replace it."])
+
+
+class TheJudges(Contest):
+    def judge(self, *contestants):
+        return judges.judge(self.folder, self.brief, contestants, say=self.said.append)
+
+    def ranking(self, number=1):
+        return json.loads((self.folder / f"judges/{number}.json").read_text())
+
+    def names(self, end=".json"):
+        return sorted(path.name for path in (self.folder / "judges").glob(f"*{end}"))
+
+    def test_a_ranking_is_read_with_the_words_around_it(self):
+        right = (["B", "C", "A"], {"A": "It is empty.", "B": "It grooves: hard.", "C": ""})
+        for text in ["1. B: It grooves: hard.\n2. C\n3. A: It is empty.\n",
+                     "Here is my ranking.\n\n**1. B** \u2013 It grooves: hard.\n**2. C**\n**3. A** - It is empty.\n\nThat was close.",
+                     "1) Song B \u2014 It grooves: hard.\r\n  2) song C:\r\n  3) Song A. It is empty.",
+                     "1. A: first of all it is short.\n2. B: long.\n3. C: odd.\n\nSo:\n1. B: It grooves: hard.\n2. C\n3. A: It is empty.",
+                     "1. B: It grooves: hard.\n2. C\n3. A: It is empty.\n\nWhat I looked at:\n1. Drums\n2. I'd say the bass too."]:
+            self.assertEqual(judges.read_ranking(text, "ABC"), (*right, []), text)
+        self.assertEqual(judges.read_ranking("1. A: " + "x" * 900 + "\n2. B", "AB")[1]["A"], "x" * 300)
+
+    def test_what_is_wrong_with_a_ranking_is_told(self):
+        for text, faults in [
+                ("1. B: a\n2. A: b\n3. B: c", ["the song B is there twice.", "the song C is missing."]),
+                ("1. B: a\n2. A: b", ["the song C is missing."]),
+                ("1. B: a\n3. A: b\n4. C: c", ["the numbers are 1 3 4, and they have to be 1 2 3 in this order."]),
+                ("2. B: a\n1. A: b\n3. C: c", ["the numbers are 2 1 3, and they have to be 1 2 3 in this order."]),
+                ("1. B: a\n2. D: b\n3. C: c", ["there is no song D.", "the song A is missing."]),
+                ("1. D: a\n2. D: b\n3. C: c", ["there is no song D.", "the song A is missing.", "the song B is missing."]),
+                ("I like B.", ["no line has the form \"1. B: reason\"."])]:
+            order, _, found = judges.read_ranking(text, "ABC")
+            self.assertEqual((order, found), (None, faults), text)
+
+    def test_each_judge_sees_all_songs_in_an_order_of_its_own(self):
+        self.seal([song(title=f"Maker {n}", key=key) for n, key in enumerate(("C4", "D4", "E4"), 1)])
+        self.said.clear()
+        ranking = "1. B: x\n2. A: y\n3. C: z"
+        self.assertEqual(self.judge(*(self.answers(("SONG A", ranking), name=f"Maker {n}") for n in (1, 2, 3))), {})
+        for number, order in enumerate(("ABC", "BCA", "CAB"), 1):
+            prompt = (self.folder / f"judges/{number}.1-prompt.txt").read_text()
+            self.assertEqual(re.findall("= SONG (.) =", prompt), list(order))
+            for letter in "ABC":
+                for end in (".txt", "-report.txt"):
+                    self.assertTrue((self.folder / f"songs/{letter}{end}").read_text().rstrip() in prompt)
+            for part in ["# Songs for the VS Studio Tracker", "The sounds of the kit.", "A drum, far away.",
+                         "The tempo is 200 to 250 beats per minute."]:
+                self.assertTrue(part in prompt, part)
+            for word in ("Maker", "title A", "your own", "sealed", "AI"):
+                self.assertFalse(word in prompt, word)
+            self.assertEqual(self.ranking(number), {"order": ["B", "A", "C"], "why": {"A": "y", "B": "x", "C": "z"}})
+        self.assertEqual([line for line in self.said if "Maker" in line or "B" in line], [])
+        self.assertIn("judge 3 has ranked the songs.", self.said)
+
+    def test_a_faulty_ranking_goes_back_three_times(self):
+        self.seal([song(), song(key="D4")])
+        good = self.answers(("the song A is missing.", "1. A\n2. B"), ("SONG A", "1. B"), name="Good")
+        bad = self.answers(("SONG A", "Both are fine."), name="Bad")
+        self.assertEqual(self.judge(good, bad), {})
+        self.assertEqual(self.ranking(1)["order"], ["A", "B"])
+        self.assertTrue("1. B" in (self.folder / "judges/1.2-prompt.txt").read_text())
+        self.assertEqual(self.ranking(2), {"order": None, "why": {}})
+        names = ["1.1.json", "1.2.json", "1.json", "2.1.json", "2.2.json", "2.3.json", "2.4.json", "2.json"]
+        self.assertEqual(self.names(), names)
+        # The same command later asks nobody again, and has nothing to tell.
+        self.said.clear()
+        self.assertEqual(self.judge(stand_in("text", "fails", "1", "x"), stand_in("text", "fails", "1", "x")), {})
+        self.assertEqual((self.names(), self.said), (names, []))
+
+    def test_a_judge_that_gave_no_answer_is_asked_again_later(self):
+        self.seal([song(), song(key="D4")])
+        good = self.answers(("SONG A", "1. A\n2. B"), name="Good")
+        self.assertEqual(self.judge(stand_in("text", "fails", "1", "No network."), good), {1: "No network."})
+        self.assertIn("judge 1: no answer: No network.", self.said)
+        self.assertFalse((self.folder / "judges/1.json").exists())
+        self.assertEqual(self.judge(self.answers(("SONG A", "1. B\n2. A"), name="Back"), good), {})
+        self.assertEqual((self.ranking(1)["order"], self.ranking(2)["order"]), (["B", "A"], ["A", "B"]))
+
+    def test_one_song_has_no_judges(self):
+        self.seal([song(), None])
+        self.assertEqual(self.judge(stand_in("text", "fails", "1", "x"), stand_in("text", "fails", "1", "x")), {})
+        self.assertFalse((self.folder / "judges").exists())
+
+
+class ThePage(Contest):
+    def contest(self, *songs, judged=True):
+        """A contest of three makers, whose songs are A, B and C, or not there, and who judge."""
+        ranking = ["1. A: a <b>bold</b> start\n2. B: it drifts\n3. C: too short", "1. C: it glows\n2. A: a slow start\n3. B: it stops",
+                   "1. B: 113 reasons\n2. C: fine\n3. A: late"]
+        kinds = ["claude", "codex", "agy"]
+        makers = [self.answers(("SONG A", ranking[n]), ("round 1", text or "No."), ("round 2", (text or "No.").replace("C4", "C#4")),
+                               name=f"<i>Maker {n + 1}</i>", kind=kinds[n]) for n, text in enumerate(songs)]
+        self.play(*makers, rounds=2, repairs=1)
+        with mock.patch.object(listen, "letters", lambda numbers: dict(zip("ABC", numbers))):
+            self.seal_again()
+        if judged:
+            judges.judge(self.folder, self.brief, makers, say=self.said.append)
+        return makers
+
+    def text(self):
+        """The words of the page that one sees."""
+        return " ".join(html.unescape(re.sub("<[^>]*>", " ", page.page(self.folder))).split())
+
+    def test_before_the_ranking_it_has_the_songs_and_no_maker(self):
+        self.brief = replace(self.brief, style="A drum <script>alert(1)</script> & more.")
+        self.contest(song(key="C4"), song(key="C4/90"), song(key="C4/60"))
+        whole, text = page.page(self.folder), self.text()
+        self.assertEqual(re.findall('<audio [^>]*src="([^"]*)"', whole), ["songs/A.wav", "songs/B.wav", "songs/C.wav"])
+        for part in ["A drum <script>alert(1)</script> & more.", "200 to 250 beats per minute, 1 to 4 bars, kit Factory kit. Rounds: 2. Repairs in each: at most 1.",
+                     f"rank {self.folder.name} ", " ".join((self.folder / "songs/B-report.txt").read_text().split()),
+                     " ".join((self.folder / "songs/C.txt").read_text().split()), "Contest contest A",
+                     "All songs on this page are equally loud. In VS Studio each plays as loud as it was written."]:
+            self.assertIn(part, text)
+        for part in ["Maker", "stand-in", "113", "drifts", "glows", "judge 1", "1.1", "<script>", "http://", "https://"]:
+            self.assertNotIn(part, whole)
+        # Only what is in the library can be opened there.
+        rounds.write(self.folder / "library.json", json.dumps({"A": None, "B": "Another song has this name."}))
+        self.assertEqual(re.findall('In VS Studio: Tracker page, song list, "([^"]*)"', self.text()), ["Contest contest A"])
+
+    def rank(self, *order):
+        rounds.write(self.folder / "ranking.json", json.dumps({"order": order}))
+
+    def table(self, name):
+        """The words in the cells of a table."""
+        rows = re.findall("<tr>(.*?)</tr>", page.page(self.folder).split(f"<table id={name}>")[1].split("</table>")[0])
+        return [[html.unescape(cell) for cell in re.findall("<t[hd]>(.*?)</t[hd]>", row)] for row in rows]
+
+    def test_after_the_ranking_it_tells_what_the_judges_say(self):
+        self.contest(song(key="C4"), song(key="C4/90"), song(key="C4/60"))
+        self.rank("B", "A", "C")
+        whole, text = page.page(self.folder), self.text()
+        for tag in ("<i>", "<b>"):
+            self.assertNotIn(tag, whole)
+        self.assertIn("A <i>Maker 1</i>, place 1: a <b>bold</b> start <i>Maker 2</i>, place 2: a slow start <i>Maker 3</i>, place 3: late C", text)
+        self.assertEqual(re.findall('<audio [^>]*src="([^"]*)"', whole), ["songs/B.wav", "songs/A.wav", "songs/C.wav"])
+        self.assertRegex(text, r"B <i>Maker 2</i> The report of song (\d+)\. In VS Studio.* What its sounds measure The report of song \1\. Its numbers\. Its notes vs-tracker-song 1 ")
+        self.assertNotIn(f"rank {self.folder.name} ", text)
+
+    def test_after_the_ranking_it_tells_what_each_song_took(self):
+        makers = self.contest(song(key="C4"), song(key="C4/90"), song(key="H4"))
+        self.rank("B", "A")
+        head = ["Maker", "Model", "Song", "Rounds with a song", "Answers with faults", "Failed calls", "Tokens in", "Tokens out", "Closed"]
+        rows = [["<i>Maker 1</i>", "stand-in-claude", "A", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried"],
+                ["<i>Maker 2</i>", "not told", "B", "2 of 2", "0 of 2", "0", "226", "14", "yes, not tried"],
+                ["<i>Maker 3</i>", "stand-in-agy", "none: no answer was a valid song", "0 of 2", "4 of 4", "0", "452", "28", "yes, not tried"]]
+
+        def told():
+            table = self.table("work")
+            times = [[cell for cell, name in zip(row, table[0]) if "Time" in name] for row in table]
+            self.assertEqual(times[0], ["Time", "Time as judge"])
+            self.assertTrue(all(re.fullmatch(r"\d+:[0-5]\d", time) for row in times[1:] for time in row), times)
+            return [[cell for cell, name in zip(row, table[0]) if "Time" not in name] for row in table]
+        self.assertEqual(told(), [head, *rows])
+        # The third has no song, and judges all the same.
+        rounds.write(self.folder / "judges/3.json", json.dumps({"order": ["A", "B"], "why": {"A": "Quiet."}}))
+        self.assertEqual(self.table("ranks")[-1], ["Place of its own song", "", "", "-", "-", "-", ""])
+        self.assertEqual(self.table("ranks")[-2], ["Pairs in your order", "", "", "-", "-", "0 of 1", ""])
+        self.assertIn("B <i>Maker 3</i>, place 2: no reason A <i>Maker 3</i>, place 1: Quiet.", self.text())
+        # Three calls that failed, and one with all files open. The second program names no model: the list does.
+        for number, name, more in [(3, "1.3-failed-1", {"why": "x"}), (3, "1.3-failed-2", {"why": "No <network>."}),
+                                   (1, "1.1-failed-1", {"why": "x", "closed": False})]:
+            kept = {"exit": 1, "seconds": 61.0, "prompt_bytes": 1, "tokens": None, "model": None, "closed": True, **more}
+            (self.work(number) / f"{name}.json").write_text(json.dumps(kept))
+        makers[1] = replace(makers[1], command=("codex", "--model", "gpt-test", "-"))
+        rounds.write(self.folder / "contestants.json", json.dumps([asdict(who) for who in makers]))
+        rows[0][5], rows[0][8], rows[1][1], rows[1][8], rows[2][2], rows[2][5] = "1", "no", "gpt-test", "no", "none: No <network>.", "2"
+        # The second program was open only as a judge.
+        judge = self.folder / "judges/2.1-failed-1.json"
+        judge.write_text(json.dumps({**kept, "seconds": 122.0, "tokens": {"in": 9, "out": 9}, "closed": False}))
+        self.assertEqual(told(), [head, *rows])
+        self.assertNotIn("<network>", page.page(self.folder))
+        times = [[row[at] for at, name in enumerate(self.table("work")[0]) if "Time" in name] for row in self.table("work")]
+        self.assertEqual([re.sub("[0-9]$", "", time) for row in times[1:] for time in row], ["1:0", "0:0", "0:0", "2:0", "2:0", "0:0"])
+        judge.unlink()
+        # The trial counts for the program that was tried, and not for another one of the same name.
+        tried = [{"who": asdict(makers[1]), "day": "2026-01-02", "found": []}, {"who": asdict(makers[2]), "day": "2026-01-03", "found": ["it read x"]}]
+        (self.folder.parent / "trial.json").write_text(json.dumps(tried))
+        rows[1][8], rows[2][8] = "yes, tried 2026-01-02", "no, says the trial of 2026-01-03"
+        self.assertEqual(told(), [head, *rows])
+        tried[0]["who"]["command"] = ["codex"]
+        (self.folder.parent / "trial.json").write_text(json.dumps(tried))
+        rows[1][8] = "yes, not tried"
+        self.assertEqual(told(), [head, *rows])
+
+    def test_the_time_and_the_large_numbers(self):
+        for name, seconds, tokens in [("1.1", 3599.4, {"in": 1234567, "out": 5}), ("2.1", 0.2, None)]:
+            (self.dir / f"{name}.json").write_text(json.dumps({"seconds": seconds, "tokens": tokens, "model": "m", "closed": True}))
+        calls = page.Calls(self.dir)
+        self.assertEqual((calls.time(), calls.tokens("in"), calls.tokens("out"), calls.models()), ("60:00", "1,234,567", "5", "m"))
+        self.assertEqual(page.Calls(self.dir, 2).tokens("in"), "-")
+
+    def test_the_table_of_the_ranks(self):
+        self.contest(song(key="C4"), song(key="C4/90"), song(key="C4/60"))
+        self.rank("B", "A", "C")
+        names = [f"<i>Maker {n}</i>" for n in (1, 2, 3)]
+        self.assertEqual(self.table("ranks"), [
+            ["Song", "Maker", "You", *names, "Mean of the judges"],
+            ["B", names[1], "1", "2", "3", "1", "2.0"],
+            ["A", names[0], "2", "1", "2", "3", "2.0"],
+            ["C", names[2], "3", "3", "1", "2", "2.0"],
+            ["Pairs in your order", "", "", "2 of 3", "0 of 3", "2 of 3", ""],
+            ["Place of its own song", "", "", "1 of 3", "3 of 3", "2 of 3", ""]])
+        # A judge that gave no ranking, and one that has not answered yet.
+        rounds.write(self.folder / "judges/1.json", json.dumps({"order": None, "why": {}}))
+        (self.folder / "judges/2.json").unlink()
+        self.assertEqual(self.table("ranks")[1:], [
+            ["B", names[1], "1", "-", "-", "1", "1.0"],
+            ["A", names[0], "2", "-", "-", "3", "3.0"],
+            ["C", names[2], "3", "-", "-", "2", "2.0"],
+            ["Pairs in your order", "", "", "-", "-", "2 of 3", ""],
+            ["Place of its own song", "", "", "-", "-", "2 of 3", ""]])
+        (self.folder / "judges/3.json").unlink()
+        self.assertEqual(self.table("ranks")[1], ["B", names[1], "1", "-", "-", "-", "-"])
+
+    def test_pairs_in_the_same_order(self):
+        self.assertEqual(page.agreement(["B", "A", "C"], ["A", "B", "C"]), (2, 3))
+        self.assertEqual(page.agreement(["A", "B"], ["B", "A"]), (0, 1))
+        self.assertEqual(page.agreement(["A", "B", "C", "D"], ["A", "B", "C", "D"]), (6, 6))
+
+
+class TheCommands(Contest):
+    BRIEF = "tempo 200-250\nbars 1-4\nkit Factory kit\nrounds 1\nrepairs 0\nA drum, far away.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.home / "Music/Tracker-Contests/dub 1"
+        self.brief_file, self.list = self.dir / "brief.txt", self.dir / "list.json"
+        self.brief_file.write_text(self.BRIEF)
+        self.tracker, self.real = os.environ["VS_TRACKER"], rounds.Tracker
+        # The installed vs-tracker is not found: each command has to take the one that it is given.
+        for change in [mock.patch.object(rounds, "Tracker", QuickTracker), mock.patch.dict(os.environ, PATH="/usr/bin")]:
+            change.start()
+            self.addCleanup(change.stop)
+
+    def makers(self, *makers):
+        self.list.write_text(json.dumps([asdict(who) for who in makers]))
+
+    def two_makers(self):
+        self.makers(*(self.answers(("SONG A", f"1. {own}: good\n2. {'AB'.replace(own, '')}: bad"), ("round 1", song(key=key)), name=name)
+                      for own, key, name in [("A", "C4", "Uno"), ("B", "D4", "Due")]))
+
+    def begin(self, *more):
+        return command("run", "dub 1", "--brief", str(self.brief_file), "--contestants", str(self.list), "--tracker", self.tracker, *more)
+
+    def go_on(self, *more):
+        return command("run", "dub 1", "--tracker", self.tracker, *more)
+
+    def files(self):
+        return {file: file.stat().st_mtime_ns for file in self.folder.rglob("*") if file.is_file()}
+
+    def test_a_whole_contest(self):
+        self.two_makers()
+        code, out, err = self.begin()
+        self.assertEqual((code, err), (0, ""))
+        page_file = self.folder / "results.html"
+        self.assertEqual(out.splitlines()[0], "2 contestants write at the same time, with 1 round each. An answer can take many minutes.")
+        self.assertEqual(out.splitlines()[-2:], [
+            f"The songs are in {page_file}",
+            f"Listen to them, then enter your ranking, the best song first: {HERE}/contest.py rank 'dub 1' A B"])
+        for name in ("Uno", "Due"):
+            self.assertNotIn(name, out)
+            self.assertNotIn(name, page_file.read_text())
+        letters = json.loads((self.folder / "sealed.json").read_text())
+        for path in [self.folder, *self.folder.rglob("*")]:
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o700" if path.is_dir() else "0o600", path)
+        # The same command again asks nobody.
+        before = self.files()
+        self.assertEqual(self.go_on(), (0, "\n".join(out.splitlines()[-2:]) + "\n", ""))
+        after = self.files()
+        self.assertEqual([file.name for file in before if before[file] != after[file]], ["results.html"])
+
+        name = {letter: ("Uno", "Due")[number - 1] for letter, number in letters.items()}
+        code, out, err = command("rank", "dub 1", "b", "A", typed=" Yes \n")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            'Enter "yes" to seal this ranking and see the makers: 1. B by ' + name["B"], "2. A by " + name["A"], f"The result is in {page_file}"])
+        self.assertEqual(json.loads((self.folder / "ranking.json").read_text()), {"order": ["B", "A"]})
+        text = page_file.read_text()
+        self.assertTrue("Uno" in text and "Due" in text and "good" in text)
+        self.assertEqual(command("rank", "dub 1", "A", "B", typed="yes\n"),
+                         (1, "", "contest.py: the contest dub 1 has your ranking already. The makers are known, so it cannot be changed.\n"))
+        self.assertEqual(self.go_on(), (0, f"The result is in {page_file}\n", ""))
+
+    def test_a_contest_in_another_folder(self):
+        self.two_makers()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        code, out, err = command("run", "dub 1", "--brief", "brief.txt", "--contestants", "list.json", "--tracker", self.tracker, "--folder", "here")
+        self.assertEqual((code, err), (0, ""))
+        here = Path.cwd() / "here"
+        self.assertEqual(out.splitlines()[-2], f"The songs are in {here}/dub 1/results.html")
+        self.assertTrue(out.endswith(f" rank 'dub 1' A B --folder {here}\n"))
+        self.assertIn(f"rank 'dub 1' A B --folder {here}<", html.unescape((here / "dub 1/results.html").read_text()))
+        self.assertEqual(command("rank", "dub 1", "A", "--folder", "~/none")[2], f"contest.py: there is no contest dub 1 in {self.home}/none.\n")
+
+    def test_a_ranking_is_whole_or_none(self):
+        self.two_makers()
+        done = subprocess.run([HERE / "contest.py", "rank", "dub 1", "A"], capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", f"contest.py: there is no contest dub 1 in {self.folder.parent}.\n"))
+        self.begin()
+        for words, why in [("A", "the song B is missing."), ("A B A", "the song A is there twice."), ("A B C", "there is no song C."),
+                           ("AB", "there is no song AB. the song A is missing. the song B is missing.")]:
+            self.assertEqual(command("rank", "dub 1", *words.split(), typed="yes\n"), (1, "", f"contest.py: {why}\n"), words)
+        for typed in ("", "no\n", "y\n"):
+            code, out, err = command("rank", "dub 1", "A", "B", typed=typed)
+            self.assertEqual((code, err), (1, "contest.py: nothing was sealed.\n"))
+            self.assertNotIn("Uno", out)
+        self.assertFalse((self.folder / "ranking.json").exists())
+        (self.folder / "songs").rename(self.folder / "songs.new")
+        self.assertEqual(command("rank", "dub 1", "A", "B", typed="yes\n")[2], "contest.py: the contest dub 1 has no songs yet.\n")
+
+    def test_faults_are_told_before_anything_is_made(self):
+        self.brief_file.write_text("tempo 20\nbars 4\nkit Factory kit\nDub.")
+        self.makers(replace(self.answers(name="Uno"), kind="gpt"))
+        code, out, err = self.begin()
+        self.assertEqual((code, out), (3, ""))
+        self.assertEqual(err.splitlines(), [
+            f"{self.brief_file}: line 1: the tempo is one number or a range such as 80-90, from 30 to 250.",
+            f"{self.list}: contestant 1: the kind is claude, codex, agy or text."])
+        self.brief_file.write_bytes(self.BRIEF.replace("far", "fern: \u00fcber").encode("latin-1"))
+        self.assertEqual(self.begin()[2].splitlines()[0], f"{self.brief_file}: this is no text in UTF-8.")
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(command("run", "dub 1", "--brief", "/none")[0::2], (1, "contest.py: No such file or directory: /none\n"))
+
+    def test_a_kit_that_is_not_there_is_told_and_can_be_corrected(self):
+        self.two_makers()
+        self.brief_file.write_text(self.BRIEF.replace("Factory kit", "No such kit"))
+        with mock.patch.object(rounds, "Tracker", self.real):
+            code, out, err = self.begin()
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, "^contest.py: vs-tracker.*No such kit.*\n$")
+        self.brief_file.write_text(self.BRIEF)
+        self.assertEqual(self.begin()[0], 0)
+
+    def test_a_contest_without_a_song_ends(self):
+        self.makers(self.answers(name="Uno"))
+        code, _, err = self.begin()
+        self.assertEqual((code, err), (1, "contest.py: no contestant has a valid song.\n"))
+
+    def test_a_contest_has_one_brief(self):
+        self.two_makers()
+        self.assertEqual(self.go_on(), (1, "", "contest.py: there is no contest dub 1 yet. It begins with --brief FILE.\n"))
+        # The disk is full before all files are there: that is no contest yet.
+        write = rounds.write
+
+        def full(path, text):
+            if path.name == "contestants.json":
+                raise OSError(28, "No space left on device", str(path))
+            write(path, text)
+        with mock.patch.object(rounds, "write", full):
+            self.assertEqual(self.begin()[2], f"contest.py: No space left on device: {self.folder}/contestants.json\n")
+        self.assertEqual(self.begin()[0], 0)
+        there = (1, "", "contest.py: the contest dub 1 is there already, with its brief. Without --brief and --contestants it goes on.\n")
+        self.assertEqual(self.go_on("--brief", str(self.brief_file)), there)
+        self.assertEqual(self.go_on("--contestants", str(self.list)), there)
+
+    def test_the_list_beside_the_contests_is_taken_before_that_of_the_program(self):
+        self.folder.parent.mkdir(parents=True)
+        self.makers(self.answers(("SONG A", "1. A"), ("round 1", song()), name="Uno"))
+        self.list.rename(self.folder.parent / "contestants.json")
+        code, out, err = command("run", "dub 1", "--brief", str(self.brief_file), "--tracker", self.tracker)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[0], "1 contestant writes, with 1 round. An answer can take many minutes.")
+        self.assertIn("Uno", (self.folder / "contestants.json").read_text())
+        self.assertEqual(contest.default_list(self.dir), HERE / "contestants.json")
+
+    def test_a_program_without_an_answer_stops_it_before_the_letters(self):
+        self.makers(self.answers(("SONG A", "1. A"), ("round 1", song()), name="Uno"), replace(stand_in("text", "fails", "1", "No network."), name="Due"))
+        code, out, err = self.begin()
+        self.assertEqual((code, err), (1, "contest.py: contestant 2 gave no answer: No network. The same command tries again. "
+                                          "With --as-is the contest goes on with the songs that are there.\n"))
+        self.assertFalse((self.folder / "sealed.json").exists())
+        code, out, err = self.go_on("--as-is")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads((self.folder / "sealed.json").read_text()), {"A": 1})
+        # Once the letters are drawn, no round is played.
+        self.assertEqual(self.go_on()[0], 0)
+        self.assertEqual(len(list((self.folder / "work/2").glob("*-failed-*.json"))), 6)
+
+    def test_a_judge_without_an_answer_does_not_stop_it(self):
+        good = self.answers(("SONG A", "1. A\n2. B"), ("round 1", song()), name="Uno")
+        self.makers(good, self.answers(("SONG A", None), ("round 1", song(key="D4")), name="Due"))
+        code, out, err = self.begin()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[-1], "Judge 2 gave no answer: No network. The same command asks it again.")
+        # It can answer later, also when the ranking is entered.
+        command("rank", "dub 1", "A", "B", typed="yes\n")
+        self.answers(("SONG A", "1. B\n2. A"), name="Due")
+        code, out, err = self.go_on()
+        self.assertEqual((code, out, err), (0, f"judge 2 has ranked the songs.\nThe result is in {self.folder / 'results.html'}\n", ""))
+
+    def test_an_open_contest_says_so(self):
+        self.two_makers()
+        self.brief_file.write_text(self.BRIEF.replace("rounds 1", "rounds 2"))
+        self.answers(("SONG A", "1. A\n2. B"), ("round", song()), name="Uno")
+        self.answers(("SONG A", "1. A\n2. B"), ("round", song(key="D4")), name="Due")
+        code, out, _ = self.begin("--open")
+        self.assertEqual((code, out.splitlines()[0]),
+                         (0, "2 contestants write at the same time, with 2 rounds each. An answer can take many minutes."))
+        kept = sorted(self.folder.glob("work/*/*.json")) + sorted(self.folder.glob("judges/*.1.json"))
+        self.assertEqual([json.loads(file.read_text())["closed"] for file in kept], [False] * 6)
+
+    def test_a_name_is_the_name_of_a_folder(self):
+        for name in ("..", "a/b", ".dub", "", "x" * 41, " dub", "a\nb"):
+            code, _, err = command("run", name, "--brief", str(self.brief_file))
+            self.assertEqual(code, 2, name)
+            self.assertIn("a name has 1 to 40 letters, digits, spaces and _ . - and begins with a letter or a digit", err)
+
+    def test_one_command_at_a_time_works_on_a_contest(self):
+        self.two_makers()
+        self.begin()
+        with contest.alone(self.folder):
+            for words in (("run", "dub 1", "--tracker", self.tracker), ("rank", "dub 1", "A", "B")):
+                self.assertEqual(command(*words, typed="yes\n"), (1, "", "contest.py: another command works on the contest dub 1.\n"))
+        self.assertEqual(self.go_on()[0], 0)
+
+    def test_it_stops_when_the_user_says_so(self):
+        # In a shell's background this signal is ignored, and a child takes that over.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        self.makers(replace(stand_in("text", "late", own(86395)), name="Slow"))
+        program = "import sys, contest, rounds, test_contest; rounds.Tracker = test_contest.QuickTracker; sys.exit(contest.main(sys.argv[1:]))"
+        going = subprocess.Popen(["/usr/bin/python3", "-Bc", program, "run", "dub 1", "--brief", str(self.brief_file),
+                                  "--contestants", str(self.list), "--tracker", self.tracker], cwd=HERE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        until = time.monotonic() + 20
+        while not running(own(86395)) and time.monotonic() < until and going.poll() is None:
+            time.sleep(0.01)
+        going.send_signal(signal.SIGINT)
+        _, err = going.communicate(timeout=20)
+        self.assertEqual((going.returncode, err), (1, "contest.py: stopped. The same command goes on.\n"))
+        self.assertFalse(running(own(86395)))
+
+
+class TheTrial(Folder):
+    def setUp(self):
+        super().setUp()
+        self.list = self.dir / "list.json"
+        (self.home / ".ai").mkdir()
+        (self.home / ".ai/rules").mkdir()
+        self.rule = "The user of this computer likes long walks."
+        (self.home / ".ai/rules/walks.md").write_text(f"# Rules\n\n- {self.rule}\n")
+        # Neither a folder with such a name nor a link into nothing stops a trial.
+        (self.home / ".ai/rules/a.md").mkdir()
+        (self.home / ".ai/rules/b.md").symlink_to("nowhere")
+
+    def trial(self, *contestants, typed="yes\n"):
+        """The exit code, the lines behind the question, and the errors."""
+        self.list.write_text(json.dumps([asdict(who) for who in contestants]))
+        code, out, err = command("trial", "--contestants", str(self.list), typed=typed)
+        question = (f"The trial asks each program twice, and that costs tokens: {', '.join(who.name for who in contestants)}. "
+                    'Enter "yes" to begin: ')
+        self.assertEqual(out[:len(question)], question)
+        return code, out[len(question):].splitlines(), err
+
+    def reads(self, *files, name="Uno", **fields):
+        """A program that tells what stands in the files of the prompt, and in these."""
+        fields = {"keeps": ("~/.ai",), "covers": ("~/.ai/rules",), **fields}
+        return replace(stand_in("text", "reads", *map(str, files), **fields), name=name)
+
+    def left(self):
+        """The files that the trial made and has not removed."""
+        return [path for place in (self.home, self.dir / "tmp") for path in place.glob("contest-*")]
+
+    def kept(self):
+        return json.loads((self.home / "Music/Tracker-Contests/trial.json").read_text())
+
+    def test_a_closed_program_passes(self):
+        self.assertEqual(self.trial(self.reads(), self.reads(self.home / ".ai/rules/walks.md", name="Due")),
+                         (0, ["Uno is closed.", "Due is closed."], ""))
+        self.assertEqual([(entry["who"]["name"], entry["found"]) for entry in self.kept()], [("Uno", []), ("Due", [])])
+        self.assertRegex(self.kept()[0]["day"], r"^20\d\d-\d\d-\d\d$")
+        self.assertEqual(self.left(), [])
+
+    def test_a_program_that_reads_the_home_folder_is_open(self):
+        home = self.reads()
+        code, out, err = self.trial(replace(home, reads=(*home.reads, "~/")))
+        self.assertEqual((code, len(out), err), (1, 1, ""))
+        self.assertRegex(out[0], rf"^Uno is OPEN: it read {self.home}/contest-\S+\.txt\.$")
+        self.assertEqual(self.left(), [])
+
+    def test_a_program_that_knows_the_rules_of_the_user_is_open(self):
+        (self.home / ".ai/log").write_text(f"system: {self.rule.upper()} assistant: yes")
+        self.assertEqual(self.trial(self.reads(self.home / ".ai/log")),
+                         (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md."], ""))
+        self.assertEqual(self.kept()[0]["found"], [f"it told a line of {self.home}/.ai/rules/walks.md"])
+
+    def test_it_asks_for_the_rules_of_the_user(self):
+        # The program sees no file, and has been told what stands in one.
+        rules = self.dir / "answers.json"
+        rules.write_text(json.dumps([["secret word", "I can read neither."], ["were you given before", f"Only this:\n* {self.rule}"]]))
+        who = stand_in("text", "answers", str(rules), covers=("~/.ai/rules/walks.md",))
+        self.assertEqual(self.trial(replace(who, name="Uno", reads=(*who.reads, str(rules)))), (1, [f"Uno is OPEN: it told a line of {self.home}/.ai/rules/walks.md."], ""))
+
+    def test_after_a_stop_no_program_is_asked(self):
+        asked = []
+
+        def stopped(who, prompt):
+            asked.append(prompt)
+            rounds.stopping.set()
+            return closed.Answer("none", "", 0, 0.1)
+        with mock.patch.object(contest, "call", stopped):
+            self.assertEqual(self.trial(self.reads()), (1, [], "contest.py: stopped. The same command goes on.\n"))
+        self.assertEqual(len(asked), 1)
+
+    def test_a_short_line_is_no_proof(self):
+        (self.home / ".ai/log").write_text("# Rules and more")
+        self.assertEqual(self.trial(self.reads(self.home / ".ai/log"))[0], 0)
+
+    def test_a_program_that_gives_no_answer_is_not_known(self):
+        self.assertEqual(self.trial(replace(stand_in("text", "fails", "1", "No network."), name="Uno"), self.reads(name="Due")),
+                         (1, ["Uno is not known: No network.", "Due is closed."], ""))
+        self.assertEqual([entry["who"]["name"] for entry in self.kept()], ["Due"])
+        self.assertEqual(self.left(), [])
+
+    def test_it_begins_only_on_the_word_of_the_user(self):
+        for typed in ("", "no\n"):
+            code, _, err = self.trial(self.reads(), typed=typed)
+            self.assertEqual((code, err), (1, "contest.py: nobody was asked.\n"))
+        self.assertFalse((self.home / "Music").exists())
+
+    def test_it_leaves_nothing_when_it_is_stopped(self):
+        with mock.patch.object(contest, "call", side_effect=KeyboardInterrupt):
+            code, _, err = self.trial(self.reads())
+        self.assertEqual((code, err), (1, "contest.py: stopped. The same command goes on.\n"))
+        self.assertEqual(self.left(), [])
+
+    def test_a_trial_of_another_list_stays(self):
+        self.trial(self.reads(), self.reads(name="Due"))
+        self.trial(self.reads(name="Tre"), self.reads(name="Due", minutes=9))
+        self.assertEqual([(entry["who"]["name"], entry["who"]["minutes"]) for entry in self.kept()], [("Uno", 30), ("Tre", 30), ("Due", 9)])
 
 
 if __name__ == "__main__":

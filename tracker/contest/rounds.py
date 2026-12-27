@@ -21,7 +21,8 @@ from brief import Faults
 from closed import call, last_line, stop_all
 
 FIRST = "vs-tracker-song 1"
-LONGEST = 1_000_000
+# The built-in songs have 90,000 and 110,000 letters. A judge reads all songs in one prompt.
+LONGEST = 150_000
 # Seconds before each try of a call.
 WAITS = (0, 60, 300)
 stopping = threading.Event()
@@ -36,7 +37,8 @@ place a program measures what each sound of the kit is like, and from round 2 on
 how your last song came out. Everything that you need stands below.
 
 Answer with the whole song and nothing else, from its first line
-"vs-tracker-song 1" to the last line below "order".
+"vs-tracker-song 1" to the last line below "order", in at most 150,000 letters.
+The kit is chosen: a line "kit" in your text changes nothing.
 """
 FIRST_TRY = "This is round {round} of {rounds}. Write the song."
 NEXT_TRY = """\
@@ -69,9 +71,10 @@ def write(path, text):
 
 
 def folder(path):
+    """Makes a folder, and those above it, that only the user can read."""
     for part in [*reversed(path.parents), path]:
         if not part.exists():
-            part.mkdir(mode=0o700)
+            part.mkdir(mode=0o700, exist_ok=True)
     return path
 
 
@@ -109,12 +112,13 @@ class Tracker:
         raise Faults([last_line(done.stderr) or f"vs-tracker check ended with code {done.returncode}."])
 
 
-def begin(place, brief, tracker):
-    """What every contestant gets, kept once for all rounds."""
+def begin(place, brief, contestants, tracker):
+    """Keeps what every contestant gets, the same for all rounds. A folder is a
+    contest once the text of its brief is there, so that comes last."""
     folder(place)
-    for name, words in [("guide.txt", ["guide"]), ("kit.txt", ["kit"])]:
-        if not (place / name).exists():
-            write(place / name, tracker.told(place, *words))
+    for name, text in [("guide.txt", tracker.told(place, "guide")), ("kit.txt", tracker.told(place, "kit")),
+                       ("contestants.json", contestants), ("brief.txt", brief)]:
+        write(place / name, text)
 
 
 def between(low_high):
@@ -125,7 +129,7 @@ def between(low_high):
 def song_of(answer):
     """The song in an answer: from its first line to a line that ends a code
     block, or to the last line that begins with a number."""
-    lines = answer.splitlines()
+    lines = answer.replace("\r\n", "\n").removesuffix("\n").split("\n")
     at = next((at for at, line in enumerate(lines) if line.strip() == FIRST), None)
     if at is not None:
         lines = [FIRST, *lines[at + 1:]]
@@ -148,17 +152,61 @@ def outside(brief, bars, tempo):
 
 def wanted(brief):
     """The brief in the words of a prompt."""
-    return (f"The tempo is {between(brief.tempo)} beats per minute.\nThe song has {between(brief.bars)} bars.\n"
-            f"The kit is chosen: a line \"kit\" in your text changes nothing.\n\n{brief.style}\n")
+    return f"The tempo is {between(brief.tempo)} beats per minute.\nThe song has {between(brief.bars)} bars.\n\n{brief.style}\n"
 
 
 def parts(*named):
     return "\n".join(f"======== {name} ========\n\n{text.rstrip()}\n" for name, text in named)
 
 
+def faults_of_order(order, letters):
+    """What is wrong with a ranking of the songs with these letters."""
+    faults = [f"there is no song {letter}." for letter in dict.fromkeys(order) if letter not in letters]
+    faults += [f"the song {letter} is there twice." for letter in letters if order.count(letter) > 1]
+    return faults + [f"the song {letter} is missing." for letter in letters if letter not in order]
+
+
 def last_song(work):
     """The last valid song of a contestant, or None."""
     return max(work.glob("[0-9]-song.txt"), default=None)
+
+
+def ask(who, place, name, prompt, is_closed, tell):
+    """The answer with this name in this folder: the one that is there, or a new
+    one. `tell` gets the reason of each try that failed."""
+    record = place / f"{name}.json"
+    if record.exists():
+        return json.loads(record.read_text(encoding="utf-8"))["text"]
+    write(place / f"{name}-prompt.txt", prompt)
+    for wait in WAITS:
+        if stopping.wait(wait):
+            raise Stopped
+        answer = call(who, prompt, is_closed)
+        if stopping.is_set():
+            raise Stopped
+        kept = {"exit": answer.exit, "seconds": answer.seconds, "prompt_bytes": len(prompt.encode()),
+                "tokens": answer.tokens, "model": answer.model, "closed": is_closed}
+        if answer.text is not None:
+            write(place / f"{name}-raw.txt", answer.raw)
+            write(record, json.dumps({**kept, "text": answer.text}, indent=1))
+            return answer.text
+        tries = len(list(place.glob(f"{name}-failed-*.json"))) + 1
+        write(place / f"{name}-failed-{tries}.json", json.dumps({**kept, "why": answer.why, "raw": answer.raw}, indent=1))
+        tell(answer.why)
+    raise Failed(answer.why)
+
+
+def all_at_once(tasks):
+    """What each task gives, in their order. They run at the same time, and when
+    one is stopped all are."""
+    stopping.clear()
+    with ThreadPoolExecutor(len(tasks)) as pool:
+        ends = [pool.submit(task) for task in tasks]
+        try:
+            return [end.result() for end in ends]
+        except BaseException:
+            stop()
+            raise
 
 
 class Contestant:
@@ -168,29 +216,6 @@ class Contestant:
         self.place, self.number, self.who, self.brief = place, number, who, brief
         self.tracker, self.is_closed, self.say = tracker, is_closed, say
         self.work = folder(place / "work" / str(number))
-
-    def ask(self, name, prompt):
-        """The answer with this name: the one that is there, or a new one."""
-        record = self.work / f"{name}.json"
-        if record.exists():
-            return json.loads(record.read_text(encoding="utf-8"))["text"]
-        write(self.work / f"{name}-prompt.txt", prompt)
-        for wait in WAITS:
-            if stopping.wait(wait):
-                raise Stopped
-            answer = call(self.who, prompt, self.is_closed)
-            if stopping.is_set():
-                raise Stopped
-            kept = {"exit": answer.exit, "seconds": answer.seconds, "prompt_bytes": len(prompt.encode()),
-                    "tokens": answer.tokens, "model": answer.model}
-            if answer.text is not None:
-                write(self.work / f"{name}-raw.txt", answer.raw)
-                write(record, json.dumps({**kept, "text": answer.text}, indent=1))
-                return answer.text
-            tries = len(list(self.work.glob(f"{name}-failed-*.json"))) + 1
-            write(self.work / f"{name}-failed-{tries}.json", json.dumps({**kept, "why": answer.why, "raw": answer.raw}, indent=1))
-            self.say(f"contestant {self.number}, round {name[0]}: no answer: {answer.why}")
-        raise Failed(answer.why)
 
     def prompt(self, round_, faulty):
         """The parts that stay the same come first: a program can keep them."""
@@ -230,8 +255,10 @@ class Contestant:
             return
         faulty = None
         for attempt in range(1, self.brief.repairs + 2):
-            text = song_of(self.ask(f"{round_}.{attempt}", self.prompt(round_, faulty)))
-            faults = self.faults(f"{round_}.{attempt}", text)
+            name = f"{round_}.{attempt}"
+            text = song_of(ask(self.who, self.work, name, self.prompt(round_, faulty), self.is_closed,
+                               lambda why: self.say(say + f"no answer: {why}")))
+            faults = self.faults(name, text)
             if not faults:
                 self.say(say + "the song is valid.")
                 return
@@ -252,13 +279,6 @@ class Contestant:
 def play(place, brief, contestants, tracker, is_closed=True, say=print):
     """All rounds of all contestants, at the same time. Those whose program gave
     no answer come back with the reason."""
-    stopping.clear()
     at_work = [Contestant(place, number, who, brief, tracker, is_closed, say) for number, who in enumerate(contestants, 1)]
-    with ThreadPoolExecutor(len(at_work)) as pool:
-        ends = [pool.submit(one.play) for one in at_work]
-        try:
-            whys = [end.result() for end in ends]
-        except BaseException:
-            stop()
-            raise
+    whys = all_at_once([one.play for one in at_work])
     return {number: why for number, why in enumerate(whys, 1) if why is not None}

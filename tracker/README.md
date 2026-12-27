@@ -176,6 +176,45 @@ The exit code is 0 for done, 1 for not done or not all of it, 2 for a command li
 
 Export requires a new folder. `play` and `listen` use the preview mix unless `--pair 1` through `--pair 4` selects an isolated stereo pair. Stop the sampler with **Ctrl+C**. The digital option requests a two-channel PCM at the song rate, disables ALSA rate conversion and requires an `iec958`, `spdif` or explicit `hw:` device. Verify that a hardware name actually selects the optical connector. A desktop mixer can hold that device open. Resolve that conflict before recording. A playback error never switches the device automatically. Check the negotiated format displayed by Tracker. A 16-bit output cannot preserve a 24-bit export's full resolution.
 
+## A contest of AI programs
+
+`contest/contest.py` lets several AI programs each write a song for the same brief. They judge the songs without names, and you have the last word. It needs Python 3.12, bubblewrap (`bwrap`), `vs-tracker` on the search path, and the AI programs with their own sign-ins. **It spends what their accounts allow.**
+
+A brief is a text file. The tempo and the length are one number or a range, and every song has to keep to them. `rounds` and `repairs` are 3 when they are not there.
+
+```text
+tempo 80-90
+bars 48-64
+kit Factory kit
+rounds 3
+repairs 3
+Slow and heavy, with drums far away.
+The melody comes late, and comes back changed.
+```
+
+```sh
+contest/contest.py trial
+contest/contest.py run "Night bus" --brief brief.txt
+contest/contest.py rank "Night bus" B A C
+```
+
+`run` gives each program the guide, the table of the kit's sounds and the brief. From round 2 on the program also gets its own last song and the report of it. An answer with faults goes back with its faults, at most `repairs` times in a round. A program that gives no answer is asked three times, and that uses up no repair. If it still gives none, `run` stops and says so. The same command without `--brief` goes on where it was, also after **Ctrl+C**, and pays for no answer twice.
+
+After the last round each song gets a letter by lot. It loses its title, its comments and the names of its patterns, because a program can sign its work there. All songs get the same loudness. `run` writes them into the page `results.html`, puts them into the song library as `Contest Night bus A` and so on, and lets each program rank all of them with one sentence for each. No program is told that one of the songs is its own. `rank` enters your ranking, once. Only then the page names the makers. It shows all rankings side by side, and for each song the rounds, the faults, the time and the tokens.
+
+A contest is a folder in `~/Music/Tracker-Contests`, or in the folder behind `--folder`. It keeps every prompt and every answer, and only you can read it. Its folder `work` and its file `sealed.json` tell who made which song: look into them after your ranking.
+
+The programs stand in `contest/contestants.json`. A `contestants.json` in the folder of the contests, or the file behind `--contestants`, takes its place: for another model, another account, or one more program. An entry has these fields:
+
+- `name`, and `command` as a list of words.
+- `kind`: how the program takes the prompt and gives the answer. `claude`, `codex` and `agy` are the forms of Claude Code, Codex and Antigravity. A program of the kind `text` reads the prompt and prints the song.
+- `reads`: what the program may read of your home folder. `keeps`: what it may also change, which is its sign-in. `covers`: what it finds empty in both, for example your own instructions and your older sessions.
+- `env`: variables for the program. `minutes`: how long an answer may take, 30 when it is not there.
+
+Each program runs in a box of bubblewrap. It sees the system, an empty folder, and of your home folder only what its entry names. It keeps the network, because its model is there. `trial` tries whether a program is closed: it hides two secret words and asks for them, and then it asks for the instructions about you. That costs two calls for each program. `--open` runs the programs without the box, and the page says so.
+
+One contest is one song of each program. Another try can end in another order. The judges read notes and measured numbers, and hear nothing.
+
 ## Build and reproduce
 
 From the source root, use the [Linux build prerequisites](../linux/README.md) and [Atari tools](../README.md#build-on-linux). Use the Rust toolchain specified in `linux/rust-toolchain.toml`. A user install replaces the user's existing VS Studio commands. To keep the current install intact, run the binaries in `linux/target/release` directly.
@@ -188,7 +227,7 @@ cargo build --workspace --release --locked
 target/release/vs-studio --offline
 ```
 
-Run the following checks from the source root with an owned TOS ROM in `TOS_ROM`. The Hatari runs use working copies of the images and a private X display. The audio checks require NumPy. The optional live MIDI test requires the Linux ALSA sequencer. It creates a temporary software port and sends notes only to the sampler using a file PCM. No hardware recording is part of these checks.
+Run the following checks from the source root with an owned TOS ROM in `TOS_ROM`. The Hatari runs use working copies of the images and a private X display. The audio checks require NumPy. The optional live MIDI test requires the Linux ALSA sequencer. It creates a temporary software port and sends notes only to the sampler using a file PCM. No hardware recording is part of these checks. The tests of the contest run inside `cargo test`: they call no AI program, and they need Python 3.12 and bubblewrap.
 
 ```sh
 python3 test_tracker_hatari.py
@@ -212,4 +251,4 @@ To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the a
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.`
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.` The contest was tried with programs that stand in for the AI programs, not yet with these.
