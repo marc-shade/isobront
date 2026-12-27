@@ -3,8 +3,8 @@ use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnec
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{FileTypeExt, OpenOptionsExt},
-    path::PathBuf,
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,6 +18,8 @@ const CLIENT: &str = "VS Studio";
 const O_NONBLOCK: i32 = 0o4000;
 /// How often a keyboard or mixer that is a file is looked at.
 const LOOK: Duration = Duration::from_millis(1);
+/// The sound cards that the kernel has now.
+const CARDS: &str = "/sys/class/sound";
 
 /// Where the recorder is.
 #[derive(Clone, Debug, Default)]
@@ -36,7 +38,7 @@ pub enum Target {
 pub struct PortInfo {
     /// Its ALSA address. An interface that is plugged in again gets the same.
     id: String,
-    /// Which plugging in it was. The open ports of the one before are dead.
+    /// Which plugging in or reset it was. The open ports of the one before are dead.
     plug: Option<String>,
     /// Without a number.
     plain: String,
@@ -136,7 +138,11 @@ pub(crate) fn scan() -> Result<Found, LinkError> {
         inputs.iter().filter_map(|p| Some((p.id(), input.port_name(p).ok()?))).collect(),
         outputs.iter().filter_map(|p| Some((p.id(), output.port_name(p).ok()?))).collect(),
     );
-    found.inputs.iter_mut().chain(&mut found.outputs).for_each(|port| port.plug = plugged(&port.id));
+    found
+        .inputs
+        .iter_mut()
+        .chain(&mut found.outputs)
+        .for_each(|port| port.plug = plugged(Path::new(CARDS), &port.id));
     Ok(found)
 }
 
@@ -147,10 +153,12 @@ fn card(id: &str) -> Option<u32> {
     (16..128).contains(&client).then(|| (client - 16) / 4)
 }
 
-/// The USB bus and device of a port, such as `003/008`. USB counts the device
-/// up every time that something is plugged in.
-fn plugged(id: &str) -> Option<String> {
-    fs::read_to_string(format!("/proc/asound/card{}/usbbus", card(id)?)).ok()
+/// The number that the kernel gave the sound card of a port when it made it.
+/// A card that is plugged in again, or whose USB port was reset, is made anew
+/// and has another number. Its USB address does not tell a reset.
+fn plugged(cards: &Path, id: &str) -> Option<String> {
+    let card = fs::metadata(cards.join(format!("card{}", card(id)?))).ok()?;
+    Some(card.ino().to_string())
 }
 
 /// The ports from their ids and ALSA names. A port that sends and receives
@@ -430,6 +438,25 @@ mod tests {
         let ports = listed(ports.into_iter().map(|(id, name)| (id.into(), name.into())));
         let names: Vec<_> = ports.iter().map(|p| (&p.id[..], &p.name[..])).collect();
         assert_eq!(names, [("a", "Synth"), ("c", "Synth (2)")]);
+    }
+
+    /// A reset of the USB port keeps the ALSA address and the USB number, and
+    /// closes the ports all the same. The kernel makes the card anew.
+    #[test]
+    fn a_card_that_the_kernel_made_anew_is_another_one() {
+        let cards = std::env::temp_dir().join(format!("vs-link-cards-{}", std::process::id()));
+        fs::create_dir_all(cards.join("card4")).unwrap();
+        let (first, same) = (plugged(&cards, "32:0"), plugged(&cards, "32:1"));
+        assert!(first.is_some());
+        assert_eq!(first, same, "both ports of one card");
+        // The one before stays beside it, so that they are two for sure.
+        fs::rename(cards.join("card4"), cards.join("before")).unwrap();
+        assert_eq!(plugged(&cards, "32:0"), None);
+        fs::create_dir(cards.join("card4")).unwrap();
+        let again = plugged(&cards, "32:0");
+        assert!(again.is_some() && again != first, "{first:?} {again:?}");
+        assert_eq!(plugged(&cards, "128:0"), None, "a program has no card");
+        fs::remove_dir_all(&cards).unwrap();
     }
 
     fn named(ports: &[(&str, &str)]) -> Vec<(String, String)> {

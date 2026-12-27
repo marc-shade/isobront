@@ -122,14 +122,15 @@ impl Synths {
             Some(name) => {
                 self.generation += 1;
                 match Input::open(name, &present.inputs, Source::Keyboard, self.generation, events.clone()) {
-                    Ok(input) => {
-                        let back = way_back(name, &present.inputs, &present.outputs);
-                        self.keyboard = Some(Keyboard { name: name.into(), input, back });
-                    }
+                    Ok(input) => self.keyboard = Some(Keyboard { name: name.into(), input, back: None }),
                     Err(why) => troubles.push(why),
                 }
             }
             None => {}
+        }
+        // At every look: the ports of a new device do not all come at once.
+        if let Some(open) = &mut self.keyboard {
+            open.back = way_back(&open.name, &present.inputs, &present.outputs);
         }
         troubles
     }
@@ -316,11 +317,14 @@ mod tests {
             inputs: vec![PortInfo::at("32:0", &keys), PortInfo::at("32:1", &into)],
             outputs: vec![PortInfo::at("32:0", &out)],
         };
+        // The system names the ports of a new device one after the other.
+        let at_first = Present { inputs: present.inputs[..1].to_vec(), outputs: present.outputs.clone() };
         let mut chosen = Settings::default();
         (chosen.synths[0], chosen.keyboard) = (Some(out.clone()), Some(keys));
         let (events, _inbox) = mpsc::channel();
         let mut synths = Synths::default();
         let played = |from_keyboard, message: &[u8]| Played { from_keyboard, ..note(message) };
+        assert_eq!(synths.look_after(&chosen, &at_first, None, &events), NONE);
         assert_eq!(synths.look_after(&chosen, &present, None, &events), NONE);
         synths.play(&out, &played(true, &[0x90, 60, 100]));
         synths.play(&out, &played(true, &[0x80, 60, 0]));
