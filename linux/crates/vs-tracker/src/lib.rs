@@ -5,6 +5,7 @@ mod hdmi;
 mod kit;
 mod output;
 mod render;
+pub mod text;
 
 pub use vs_engine::pattern::{Cell, LANES, Pattern, ROOTS, Step, edit};
 
