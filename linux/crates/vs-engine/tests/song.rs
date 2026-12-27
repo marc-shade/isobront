@@ -4,8 +4,8 @@ use common::{Bench, DEVICE};
 use serde_json::Value as Json;
 use std::time::Duration;
 use vs_engine::{
-    Clock, Command, Control, Event, MAX_EVENTS, Motion, Note, Opened, Playback, Ports, Refusal, Song,
-    SongCommand, SongError, TICKS_PER_BAR,
+    Clock, Command, Control, Event, MAX_EVENTS, Motion, Note, Opened, Playback, Ports, Refusal, Session,
+    Song, SongCommand, SongError, TICKS_PER_BAR,
 };
 use vs_proto::{Mmc, Param, Strip, mmc};
 
@@ -901,6 +901,54 @@ fn a_save_that_ends_late_does_not_name_another_song() {
     song(&mut b, SongCommand::Saved { name: "Second".into(), revision: written }).unwrap();
     let session = &b.engine.state().session;
     assert_eq!((session.name.as_deref(), session.unsaved), (Some("Second"), true));
+}
+
+/// What belongs to a song and is not in it, such as its kit, is loaded by
+/// the window when another song comes, whoever opened it.
+#[test]
+fn the_session_tells_when_another_song_came() {
+    let mut b = Bench::online();
+    let since = |b: &Bench| b.engine.state().session.since;
+    let open = |b: &mut Bench, name: &str, confirmed| {
+        let two_bars = serde_json::from_value(serde_json::json!({ "bars": 2, "bpm": 120, "events": [] }));
+        let command =
+            SongCommand::Open { name: Some(name.into()), song: two_bars.unwrap(), moves: false, confirmed };
+        song(b, command)
+    };
+    assert_eq!(since(&b), 0);
+    open(&mut b, "Night", false).unwrap();
+    let first = since(&b);
+    assert!(first > 0);
+    assert_eq!(first, b.engine.state().session.revision);
+    // An edit, an undo, a redo and a save: the same song.
+    add(&mut b, &[note(0, 10, 60)]);
+    song(&mut b, SongCommand::Undo).unwrap();
+    song(&mut b, SongCommand::Redo).unwrap();
+    let revision = b.engine.state().session.revision;
+    song(&mut b, SongCommand::Saved { name: "Other".into(), revision }).unwrap();
+    assert_eq!(since(&b), first);
+    // A song that was not let in did not come.
+    add(&mut b, &[note(24, 10, 60)]);
+    assert_eq!(open(&mut b, "Refused", false), Err(Refusal::SongUnsaved));
+    assert_eq!(since(&b), first);
+    b.engine.command(Command::Transport { action: Mmc::Play, confirmed: false }, b.now).unwrap();
+    b.run(100);
+    assert_eq!(open(&mut b, "Refused", true), Err(Refusal::SongPlays));
+    assert_eq!(since(&b), first);
+    song(&mut b, SongCommand::Stop).unwrap();
+    // The same file opened again came again, and so did an empty song.
+    open(&mut b, "Night", true).unwrap();
+    let second = since(&b);
+    assert!(second > first);
+    song(&mut b, SongCommand::New { confirmed: true }).unwrap();
+    let third = since(&b);
+    assert!(third > second);
+    assert_eq!(third, b.engine.state().session.revision);
+    // An engine from before this does not tell it.
+    let mut text = serde_json::to_value(&b.engine.state().session).unwrap();
+    assert_eq!(text["since"], third);
+    text.as_object_mut().unwrap().remove("since");
+    assert_eq!(serde_json::from_value::<Session>(text).unwrap().since, 0);
 }
 
 #[test]

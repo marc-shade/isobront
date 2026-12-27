@@ -387,6 +387,10 @@ pub struct Session {
     pub song: Arc<Song>,
     /// Another number for every change of the song.
     pub revision: u64,
+    /// The revision at which this song replaced the one before: opened or
+    /// new. Another number means another song, whoever brought it.
+    #[serde(default)]
+    pub since: u64,
     /// The file's name.
     pub name: Option<String>,
     pub unsaved: bool,
@@ -410,6 +414,7 @@ impl Default for Session {
         Self {
             song: Arc::default(),
             revision: 0,
+            since: 0,
             name: None,
             unsaved: false,
             can_undo: false,

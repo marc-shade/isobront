@@ -341,6 +341,7 @@ impl Engine {
         self.seq.redo.clear();
         self.put_song(song);
         self.seq.since = self.state.session.revision;
+        self.state.session.since = self.seq.since;
         Ok(())
     }
 
