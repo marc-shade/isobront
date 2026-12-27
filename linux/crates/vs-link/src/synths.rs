@@ -1,7 +1,7 @@
 //! The ports of the keyboard and the synthesizers.
 
 use crate::{
-    port::{Input, Output, PortInfo, Source},
+    port::{Input, Output, PortInfo, Source, way_back},
     settings::Settings,
     worker::Event,
 };
@@ -12,6 +12,13 @@ struct Synth {
     output: Output,
     /// What it was told to hold down.
     keys: Keys,
+}
+
+struct Keyboard {
+    name: String,
+    input: Input,
+    /// The port on which it would hear its own notes.
+    back: Option<String>,
 }
 
 /// Ports plugged in now, without the recorder's.
@@ -28,7 +35,7 @@ pub(crate) struct Synths {
     /// them when it is back, whoever opens it, also when it is not chosen
     /// any more.
     owed: BTreeMap<String, Vec<[u8; 3]>>,
-    keyboard: Option<(String, Input)>,
+    keyboard: Option<Keyboard>,
     /// Tells the keyboard's bytes from those of one that was closed.
     generation: u64,
 }
@@ -99,8 +106,10 @@ impl Synths {
         }
 
         let wanted = chosen.keyboard.as_deref();
-        let same = |open: &(String, Input)| {
-            wanted == Some(&open.0) && recorder != Some(&open.0) && open.1.is_present(&present.inputs)
+        let same = |open: &Keyboard| {
+            wanted == Some(&open.name)
+                && recorder != Some(&open.name)
+                && open.input.is_present(&present.inputs)
         };
         if self.keyboard.as_ref().is_some_and(|open| !same(open)) {
             // What is still on its way from there is nobody's any more.
@@ -113,7 +122,10 @@ impl Synths {
             Some(name) => {
                 self.generation += 1;
                 match Input::open(name, &present.inputs, Source::Keyboard, self.generation, events.clone()) {
-                    Ok(input) => self.keyboard = Some((name.into(), input)),
+                    Ok(input) => {
+                        let back = way_back(name, &present.inputs, &present.outputs);
+                        self.keyboard = Some(Keyboard { name: name.into(), input, back });
+                    }
                     Err(why) => troubles.push(why),
                 }
             }
@@ -148,7 +160,7 @@ impl Synths {
 
     /// Sends to the chosen port. A keyboard does not get its own notes back.
     pub fn play(&mut self, port: &str, played: &Played) {
-        let own = self.keyboard.as_ref().is_some_and(|(name, _)| name == port);
+        let own = self.keyboard.as_ref().is_some_and(|keyboard| keyboard.back.as_deref() == Some(port));
         if own && played.from_keyboard {
             return;
         }
@@ -288,6 +300,37 @@ mod tests {
         synths.look_after(&chosen, &present, None, &events);
         assert!(synths.open.contains_key(&out));
         assert_eq!(heard(&mut at_out), [0; 0], "once");
+        drop(synths);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Its keys play the instrument at its MIDI OUT. The keys of that
+    /// instrument come in at its MIDI IN, and sound there already.
+    #[test]
+    fn a_keyboard_with_midi_sockets_plays_what_is_plugged_into_it() {
+        let _alone = crate::alone();
+        let dir = folder("sockets");
+        let ((keys, _k), (into, _i), (out, mut at_out)) =
+            (pipe(&dir, "keys"), pipe(&dir, "in"), pipe(&dir, "out"));
+        let present = Present {
+            inputs: vec![PortInfo::at("32:0", &keys), PortInfo::at("32:1", &into)],
+            outputs: vec![PortInfo::at("32:0", &out)],
+        };
+        let mut chosen = Settings::default();
+        (chosen.synths[0], chosen.keyboard) = (Some(out.clone()), Some(keys));
+        let (events, _inbox) = mpsc::channel();
+        let mut synths = Synths::default();
+        let played = |from_keyboard, message: &[u8]| Played { from_keyboard, ..note(message) };
+        assert_eq!(synths.look_after(&chosen, &present, None, &events), NONE);
+        synths.play(&out, &played(true, &[0x90, 60, 100]));
+        synths.play(&out, &played(true, &[0x80, 60, 0]));
+        assert_eq!(heard(&mut at_out), [0x90, 60, 100, 0x80, 60, 0]);
+        chosen.keyboard = Some(into);
+        assert_eq!(synths.look_after(&chosen, &present, None, &events), NONE);
+        synths.play(&out, &played(true, &[0x90, 60, 100]));
+        assert_eq!(heard(&mut at_out), [0; 0], "it does not get its own notes back");
+        synths.play(&out, &played(false, &[0x90, 62, 90]));
+        assert_eq!(heard(&mut at_out), [0x90, 62, 90], "but those of the song");
         drop(synths);
         fs::remove_dir_all(&dir).unwrap();
     }

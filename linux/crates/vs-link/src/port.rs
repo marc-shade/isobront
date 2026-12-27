@@ -67,7 +67,11 @@ pub(crate) struct Found {
 #[cfg(test)]
 impl PortInfo {
     pub fn unplugged(name: &str) -> Self {
-        Self { id: format!("no {name}"), plug: None, plain: name.into(), name: name.into() }
+        Self::at(&format!("no {name}"), name)
+    }
+
+    pub fn at(id: &str, name: &str) -> Self {
+        Self { id: id.into(), plug: None, plain: name.into(), name: name.into() }
     }
 }
 
@@ -75,6 +79,24 @@ impl Found {
     pub fn both(&self) -> Vec<PortInfo> {
         self.outputs.iter().filter(|o| self.inputs.iter().any(|i| i.id == o.id)).cloned().collect()
     }
+}
+
+/// The output on which whoever is heard on this input gets its own notes back.
+/// A keyboard with MIDI sockets can have more inputs than outputs. Its keys
+/// come first, and nothing leads back to them: what is sent to it leaves at
+/// its MIDI OUT, for the instrument that is plugged into its MIDI IN too.
+pub(crate) fn way_back(name: &str, inputs: &[PortInfo], outputs: &[PortInfo]) -> Option<String> {
+    let Some(input) = inputs.iter().find(|p| p.name == name) else { return Some(name.into()) };
+    let client = |p: &PortInfo| p.id.split_once(':').map_or(p.id.clone(), |(client, _)| client.into());
+    let of_it = |ports: &[PortInfo]| -> Vec<PortInfo> {
+        ports.iter().filter(|p| client(p) == client(input)).cloned().collect()
+    };
+    let (inputs, outputs) = (of_it(inputs), of_it(outputs));
+    let back = match inputs.len().saturating_sub(outputs.len()) {
+        0 => outputs.iter().find(|p| p.id == input.id),
+        keys => inputs[keys..].iter().position(|p| p.id == input.id).and_then(|i| outputs.get(i)),
+    };
+    back.map(|p| p.name.clone())
 }
 
 /// Equal names get numbers, so that each can be chosen. A number never makes
@@ -438,5 +460,40 @@ mod tests {
         assert_eq!(names(&found.inputs), [("a", "Synth"), ("b", "Synth (2)"), ("k", "Juno")]);
         assert_eq!(names(&found.outputs), [("b", "Synth (2)"), ("s", "Juno (2)")]);
         assert_eq!(names(&found.both()), [("b", "Synth (2)")]);
+    }
+
+    /// The keys of such a keyboard have no sound of their own, and what is
+    /// sent to it leaves at its MIDI OUT. So an instrument at its two sockets
+    /// is the one that would hear itself.
+    #[test]
+    fn the_output_of_a_keyboard_with_midi_sockets_belongs_to_its_midi_in() {
+        let inputs = [("20:0", "S:Synth 20:0"), ("32:0", "K:Keys 32:0"), ("32:1", "K:Keys 32:1")];
+        let outputs = [("20:0", "S:Synth 20:0"), ("32:0", "K:Keys 32:0")];
+        let found = found(named(&inputs), named(&outputs));
+        let back = |name: &str| way_back(name, &found.inputs, &found.outputs);
+        assert_eq!(back("Keys"), None, "its keys");
+        assert_eq!(back("Keys (2)"), Some("Keys".into()), "what is plugged into it");
+        assert_eq!(back("Synth"), Some("Synth".into()));
+        assert_eq!(back("/a/pipe"), Some("/a/pipe".into()));
+    }
+
+    #[test]
+    fn each_midi_in_of_a_keyboard_has_its_midi_out() {
+        let inputs = [("36:0", "B:Big 1 36:0"), ("36:1", "B:Big 2 36:1"), ("36:2", "B:Big 3 36:2")];
+        let found = found(named(&inputs), named(&inputs[..2]));
+        let back = |name: &str| way_back(name, &found.inputs, &found.outputs);
+        assert_eq!(back("Big 1"), None, "its keys");
+        assert_eq!(back("Big 2"), Some("Big 1".into()), "the first MIDI IN and the first MIDI OUT");
+        assert_eq!(back("Big 3"), Some("Big 2".into()));
+    }
+
+    #[test]
+    fn a_device_with_an_output_for_every_input_has_them_in_pairs() {
+        let inputs = [("24:0", "D:Box A 24:0"), ("24:1", "D:Box B 24:1"), ("28:0", "O:Only in 28:0")];
+        let outputs = [("24:0", "D:Box A 24:0"), ("24:1", "D:Box B 24:1"), ("24:2", "D:Box C 24:2")];
+        let found = found(named(&inputs), named(&outputs));
+        let back = |name: &str| way_back(name, &found.inputs, &found.outputs);
+        assert_eq!([back("Box A"), back("Box B")], [Some("Box A".into()), Some("Box B".into())]);
+        assert_eq!(back("Only in"), None, "nothing can be sent there");
     }
 }

@@ -119,6 +119,11 @@ of its own the keyboard is silent. When the choice changes, held keys and the
 pedal end on the channel where they sound. Notes that come through the
 recorder's port stay on their channels. This choice is kept with the ports.
 
+A keyboard does not get its own notes back, because its keys sound there
+already. With a keyboard that has MIDI sockets and more inputs than outputs this
+holds for the instrument at its MIDI IN and not for its own keys: what is sent
+to such a keyboard leaves at its MIDI OUT.
+
 Controllers that the recorder takes as mixer moves are sent to it only while
 "Mixer moves" is on. It is off for files of other programs. A save writes the
 choice into a file `NAME.moves` beside the song, because the Atari version

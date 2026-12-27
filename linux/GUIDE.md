@@ -177,6 +177,10 @@ The ARRANGE page is a sequencer: 16 channels by bars.
   MIDI clock (SESSION page).
 - At the left of each channel choose where it plays: the recorder's port, or a
   port of its own for a synthesizer. The keyboard can have its own port too.
+- A keyboard with MIDI sockets of its own can stand twice in the list of the
+  keyboard: its name is its keys, and the same name with "(2)" is the instrument
+  at its MIDI IN. For a channel that plays the instrument at its MIDI OUT, choose
+  the keyboard's name.
 - "Keys" beside the keyboard's port chooses the channel that such a keyboard
   plays on. Choose the channel of a synthesizer when the keys are silent. "As
   played" is the channel that the keyboard sends.
