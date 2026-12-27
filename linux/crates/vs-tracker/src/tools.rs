@@ -51,14 +51,15 @@ fn bytes(file: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// `jungle`, `triphop`, a MIDI file or a song text. What there is to note is
-/// told on the error output.
+/// `jungle`, `triphop`, a MIDI file with the kit that is noted beside it, or a
+/// song text. What there is to note is told on the error output.
 pub fn open(name: &str) -> Result<Written, Stop> {
-    let bytes = match name {
-        "jungle" => JUNGLE.to_vec(),
-        "triphop" => TRIP_HOP.to_vec(),
-        _ => bytes(name)?,
+    let built_in = match name {
+        "jungle" => Some(JUNGLE),
+        "triphop" => Some(TRIP_HOP),
+        _ => None,
     };
+    let bytes = built_in.map_or_else(|| bytes(name), |song| Ok(song.to_vec()))?;
     if !bytes.starts_with(b"MThd") {
         let read = read(name, &bytes)?;
         read.notes.iter().for_each(|note| eprintln!("{}", noted(name, note)));
@@ -68,7 +69,25 @@ pub fn open(name: &str) -> Result<Written, Stop> {
     for change in opened.changes {
         eprintln!("MIDI import: {change}");
     }
-    Ok(Written { song: opened.song, title: None, kit: None, notes: Vec::new() })
+    let kit = if built_in.is_some() { None } else { kit_beside(Path::new(name))? };
+    Ok(Written { song: opened.song, title: None, kit: kit.map(|kit| (0, kit)), notes: Vec::new() })
+}
+
+/// The kit of a song that was saved in this file, as a text names it: by its
+/// name in the Kit list, or else by its folder.
+fn kit_beside(song: &Path) -> Result<Option<String>, String> {
+    let name = song.file_stem().and_then(|name| name.to_str());
+    let name = name.filter(|name| SongFiles::check_name(name).is_ok());
+    let (Some(name), Some(folder)) = (name, song.parent()) else { return Ok(None) };
+    let root = kits_folder();
+    Ok(SongFiles::at(folder.to_owned()).kit(name)?.map(|note| match note {
+        KitNote::BuiltIn => FACTORY_KIT.to_owned(),
+        KitNote::Folder(folder) => {
+            let KitFolder { label, path } = KitFolder::named(root.as_deref(), &folder);
+            let listed = kit_named(root.as_deref(), &label).is_ok_and(|found| found == Some(path));
+            if listed { label } else { folder.display().to_string() }
+        }
+    }))
 }
 
 /// The song of a text, or its faults as they are printed.
@@ -195,7 +214,6 @@ pub fn save(file: &str, name: Option<&str>, yes: bool, kit: Option<&Path>) -> Re
     let name = name.or(read.title.as_deref());
     let name =
         name.ok_or("The song has no name. Add a line \"title NAME\" or use --name NAME.".to_owned())?;
-    SongFiles::check_name(name)?;
     let kit = choose(kit, read.kit.as_ref())?;
     let note = kit.folder.map_or(KitNote::BuiltIn, KitNote::Folder);
     if note.line().is_none() {

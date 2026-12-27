@@ -2,7 +2,7 @@
 //! can edit.
 use std::time::Duration;
 use vs_engine::{Command, Engine, Note, Song, SongCommand, key_name};
-use vs_tracker::{Cell, JUNGLE, LANES, Pattern, Step, TRIP_HOP, edit, text};
+use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Player, Step, TRIP_HOP, edit, text};
 
 /// A pattern of 16 rows. `head` stands behind "pattern ". `cells`: the row
 /// from 1, the place in the row from 0, the cell. Every other cell is a dot.
@@ -128,6 +128,11 @@ fn a_cell_that_is_not_understood_is_told_with_what_is_allowed() {
         ),
         (
             3,
+            "S00",
+            r#"Break "S00": "S00" is no slice. The slices are S01 to S16 forward and R01 to R16 backwards."#,
+        ),
+        (
+            3,
             "S/9",
             r#"Break "S/9": "S" is no slice. The slices are S01 to S16 forward and R01 to R16 backwards."#,
         ),
@@ -209,10 +214,17 @@ fn every_fault_of_a_line_has_its_sentence() {
         ),
         ("tempo 120", "tempo 120\nkit a\nkit b", 4, r#"this is the second line "kit". The first is line 3."#),
         ("tempo 120", "tempo 84.5", 2, r#""84.5" is no tempo. Write a whole number from 30 to 250."#),
+        ("tempo 120", "tempo +84", 2, r#""+84" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120", "tempo 29", 2, r#""29" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120", "tempo 251", 2, r#""251" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120", "tempo", 2, r#""" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120\n", "", 1, r#"the song has no line "tempo N"."#),
+        (
+            "vs-tracker-song 1\ntempo 120\n",
+            "\n# a\nvs-tracker-song 1\n",
+            3,
+            r#"the song has no line "tempo N"."#,
+        ),
         ("tempo 120", "tempo 120\ntitle a/b", 3, r#""a/b" cannot be the name of a file."#),
         ("tempo 120", "tempo 120\nkit", 3, r#"the line "kit" needs a name from the Kit list or a folder."#),
         // The line "pattern".
@@ -260,10 +272,13 @@ fn every_fault_of_a_line_has_its_sentence() {
         ("\n1 a", "\n0 a", 21, r#""0" is no bar. Write 5, or 5-8 for the first and the last."#),
         ("\n1 a", "\n8-5 a", 21, r#""8-5" is no bar. Write 5, or 5-8 for the first and the last."#),
         ("\n1 a", "\n1-2-3 a", 21, r#""1-2-3" is no bar. Write 5, or 5-8 for the first and the last."#),
+        ("\n1 a", "\n1- a", 21, r#""1-" is no bar. Write 5, or 5-8 for the first and the last."#),
         ("\n1 a", "\n2 a", 21, "the next bar is 1, and this line begins with 2."),
         ("\n1 a", "\n1-4 a\n4-6 a\n7 a", 22, "the next bar is 5, and this line begins with 4."),
         ("\n1 a", "\n1-129 a", 21, "a song has at most 128 bars."),
         ("\n1 a", "\n1-60000 a", 21, "a song has at most 128 bars."),
+        // Told once, however many lines come after it.
+        ("\n1 a", "\n1-129 a\n130 a\n131 a", 21, "a song has at most 128 bars."),
         ("\n1 a", "\n1-99999999999 a", 21, "a song has at most 128 bars."),
         (
             "\n1 a",
@@ -309,6 +324,13 @@ fn every_fault_of_a_line_has_its_sentence() {
         let text = good.replace(old, new);
         assert_eq!(faults(&text), [(line, why.to_owned())], "{text}");
     }
+    // A cell that is not understood stands in its lane all the same: the writer
+    // learns of both faults at once.
+    let two = [("a", "C4"), ("b", "H4")].map(|(name, cell)| pattern(name, 8, &[(1, 0, cell)]));
+    let [cell, clash] = <[_; 2]>::try_from(faults(&song(&two, "1 a+b"))).unwrap();
+    assert!(cell.0 == 21 && cell.1.starts_with("Kick \"H4\": "), "{cell:?}");
+    let why = r#""a" and "b" both have notes in the lane Kick. Patterns that play together must not."#;
+    assert_eq!(clash, (38, why.to_owned()));
     let (longest, long) = ("Az-_09".repeat(4), "x".repeat(25));
     let named = |name: &str, order: &str| faults(&song(&[pattern(name, 8, &[(1, 0, "C4")])], order));
     assert_eq!(named(&longest, &format!("1 {longest}")), []);
@@ -350,6 +372,10 @@ fn every_fault_of_a_line_has_its_sentence() {
     assert_eq!(faults(&gone), [(3, rows(15)), (8, row("05", "06"))]);
     let why = "this row has 2 cells for the 1 lane Air. An empty cell is a dot.";
     assert_eq!(faults(&wide), [(8, why.to_owned())]);
+    // A text that was cut off in the middle of a pattern.
+    let (cut, _) = good.split_once("\n06").unwrap();
+    let why = r#"the song has no "order". It says which patterns play in which bars."#;
+    assert_eq!(faults(cut), [(3, rows(5)), (8, why.to_owned())]);
 }
 
 #[test]
@@ -401,6 +427,47 @@ fn an_answer_that_is_not_only_a_song_has_one_fault() {
 }
 
 #[test]
+fn an_empty_cell_of_another_tracker_is_empty_too() {
+    let cells = [(1, 0, "C4"), (7, 4, "F1")];
+    let dots = song(&[pattern("a", 8, &cells)], "1 a");
+    let same = text::read(dots.as_bytes()).unwrap();
+    for empty in ["-", "--", "---", "..", "..."] {
+        let text = dots.replace(" .", &format!(" {empty}"));
+        assert_eq!(text::read(text.as_bytes()).as_ref(), Ok(&same), "{text}");
+    }
+    // What ends a note there means nothing here.
+    let text = song(&[pattern("a", 8, &[(1, 0, "C4"), (2, 0, "===")])], "1 a");
+    let why = r#"Kick "===": "===" is no key. Keys are written like C4 or F#3, from C-1 to G9."#;
+    assert_eq!(faults(&text), [(5, why.to_owned())]);
+}
+
+#[test]
+fn a_key_in_the_lane_break_that_is_no_slice_is_noted_with_what_it_plays() {
+    let slices = pattern("slices", 8, &[(1, 3, "S02"), (2, 3, "R16"), (3, 4, "F1")]);
+    let one = pattern("one", 8, &[(1, 3, "S02"), (2, 3, "F1/90")]);
+    let three = pattern("three", 8, &[(4, 3, "C3"), (9, 3, "G#6"), (16, 3, "B3")]);
+    let text = song(&[slices, one, three], "1 slices\n2 one\n3 three");
+    let read = text::read(text.as_bytes()).unwrap();
+    let noted: Vec<_> = read.notes.into_iter().map(|note| (note.line, note.why)).collect();
+    let why = |cell, slice, more| format!("Break \"{cell}\": this key is no slice. It plays {slice}.{more}");
+    let more = " So also in 2 more cells of the pattern.";
+    assert_eq!(noted, [(22, why("F1/90", "S02", "")), (41, why("C3", "S05", more))]);
+
+    // It is the slice that the sampler plays.
+    let sound = |key: u8| {
+        let mut player = Player::new(Kit::default(), 48000).unwrap();
+        player.midi(0x93, key, 104);
+        (0..2000).map(|_| player.parts()[3].to_bits()).collect::<Vec<_>>()
+    };
+    for key in (0..60).chain(92..128) {
+        let text = song(&[pattern("a", 8, &[(1, 3, &key_name(key))])], "1 a");
+        let [note] = &text::read(text.as_bytes()).unwrap().notes[..] else { panic!("{text}") };
+        let slice = note.why.split_once(" plays S").and_then(|(_, slice)| slice.strip_suffix('.')).unwrap();
+        assert_eq!(sound(key), sound(59 + slice.parse::<u8>().unwrap()), "{}", note.why);
+    }
+}
+
+#[test]
 fn a_mistake_in_every_row_is_told_once_and_other_faults_are_still_found() {
     // Rows counted from 0, as the page of another tracker has them.
     let from_0 = |name: &str| {
@@ -420,6 +487,33 @@ fn a_mistake_in_every_row_is_told_once_and_other_faults_are_still_found() {
         faults(&song(&[from_0("a"), from_0("b")], "1 a\n2 b")),
         [(4, row("a")), (6, cell.clone()), (21, row("b")), (23, cell)]
     );
+
+    // Rows with another number of cells than the pattern has lanes: one fault
+    // for each number of cells, and it names the rows.
+    let lanes = |cells: usize, more: &str| {
+        let s = if cells == 1 { "" } else { "s" };
+        format!("this row has {cells} cell{s} for the 2 lanes Kick Snare. An empty cell is a dot.{more}")
+    };
+    let all = pattern("a lanes Kick Snare", 3, &[(1, 0, "C4")]);
+    let more = " The rows 02, 03, 04, 05, 06, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16 have 3 too.";
+    assert_eq!(faults(&song(&[all], "1 a")), [(4, lanes(3, more))]);
+    let some = pattern("a lanes Kick Snare", 2, &[(1, 0, "C4")])
+        .replace("\n05 . .", "\n05 .")
+        .replace("\n09 . .", "\n09 . . .")
+        .replace("\n12 . .", "\n12 .");
+    let some = song(&[some], "1 a");
+    assert_eq!(faults(&some), [(8, lanes(1, " The row 12 has 1 too.")), (12, lanes(3, ""))]);
+    // They are told too when nothing below a line can be read.
+    let mut bytes = some.into_bytes();
+    let at = bytes.windows(4).position(|four| four == b"\n07 ").unwrap();
+    bytes[at + 4] = 0xff;
+    let told: Vec<_> = text::read(&bytes).unwrap_err().into_iter().map(|f| (f.line, f.why)).collect();
+    assert_eq!(told, [(8, lanes(1, "")), (10, "this line is not UTF-8 text.".to_owned())]);
+    // However many rows there are, a sentence has an end.
+    let many = (1..=500).map(|row| format!("{row:02} .\n")).collect::<String>();
+    let many = format!("vs-tracker-song 1\ntempo 120\npattern a lanes Kick Snare\n{many}order\n1 a\n");
+    assert!(faults(&many).iter().all(|(_, why)| why.len() < 300), "{:?}", faults(&many));
+    assert!(faults(&many)[1].1.ends_with(" 20, 21, and 479 more have 1 too."), "{:?}", faults(&many));
 }
 
 #[test]
@@ -428,6 +522,10 @@ fn a_pattern_that_plays_in_no_bar_is_noted() {
     let read = text::read(song(&[pattern("a", 8, &note), pattern("b", 8, &note)], "1 a").as_bytes()).unwrap();
     let why = r#"the pattern "b" plays in no bar."#.to_owned();
     assert_eq!(read.notes, [text::Fault { line: 20, why }]);
+    // All notes stand in the order of the lines.
+    let parts = [pattern("a", 8, &note), pattern("b", 8, &[(1, 3, "F1")]), pattern("c", 8, &note)];
+    let read = text::read(song(&parts, "1 b").as_bytes()).unwrap();
+    assert_eq!(read.notes.iter().map(|note| note.line).collect::<Vec<_>>(), [3, 21, 37]);
 }
 
 #[test]
@@ -453,6 +551,14 @@ fn a_gate_that_is_too_long_is_told_with_the_ticks_there_are() {
     assert_eq!(sub(&long, "1 a"), [(4, why.to_owned())]);
     assert_eq!(sub(&long, "1-2 a"), [(4, format!("{why} So also in 1 more bar."))]);
     assert_eq!(sub(&long, "1 a\n2-3 .\n4-6 a"), [(4, format!("{why} So also in 3 more bars."))]);
+    // A cell that is too long for two reasons has two faults.
+    let end = r#"Sub "F1~13" in bar 2: the gate is 13 ticks, and 11 are left in the song there."#;
+    let why = r#"Sub "F1~13" in bar 1 still sounds when F1 begins again in bar 2, row 01. 12 ticks are between them."#;
+    assert_eq!(sub(&[(1, 0, "F1"), (15, 0, "F1~13")], "1-2 a"), [(18, end.to_owned()), (18, why.to_owned())]);
+    // C4 is a slice in the lane Break alone.
+    let kick = pattern("a lanes Kick", 1, &[(1, 0, "C4~37"), (7, 0, "C4")]);
+    let why = r#"Kick "C4~37" in bar 1 still sounds when C4 begins again in bar 1, row 07. 36 ticks are between them."#;
+    assert_eq!(faults(&song(&[kick], "1 a")), [(4, why.to_owned())]);
     // It may end where the key begins again, and another key cuts it.
     assert_eq!(sub(&[(1, 0, "F1~36"), (7, 0, "F1")], "1-4 a"), []);
     assert_eq!(sub(&[(1, 0, "F1~60"), (7, 0, "C2")], "1-4 a"), []);
@@ -660,6 +766,13 @@ fn a_song_is_written_in_one_form() {
     let head = "vs-tracker-song 1\ntitle Night bus\ntempo 84\nkit /home/a b/Dark";
     let text = text::write(&song, Some("Night bus"), Some("/home/a b/Dark"));
     assert_eq!(text, Ok(format!("{head}\n\n{patterns}")));
+
+    // A bar that comes back later has its pattern again, which is written once.
+    let [one, two] = [("one", "C4"), ("two", "D4")].map(|(name, key)| pattern(name, 8, &[(1, 0, key)]));
+    let again = self::song(&[one, two], "1 one\n2 two\n3 one\n4 two\n5 one");
+    let again = text::write(&text::read(again.as_bytes()).unwrap().song, None, None).unwrap();
+    assert_eq!(again.matches("\npattern ").count(), 2, "{again}");
+    assert!(again.ends_with("\norder\n1  bar1\n2  bar2\n3  bar1\n4  bar2\n5  bar1\n"), "{again}");
 
     // All eight lanes have a note: they are not named behind the pattern. A
     // column is as wide as its longest cell.

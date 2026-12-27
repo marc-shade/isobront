@@ -48,30 +48,32 @@ any sound in any lane.
 ## The text
 
 UTF-8, with spaces or tabs between the words. Empty lines, and lines that
-begin with `#`, mean nothing. The parts of a song, in this order:
+begin with `#`, mean nothing. A comment needs a line of its own. The parts of a
+song, in this order:
 
 1. The first line is `vs-tracker-song 1`.
 2. Then come these lines and the patterns, in any order:
    - `title NAME`: the name in the library. At most 60 bytes, no `/`, no dot
      in front. It can be left out.
-   - `tempo N`: a whole number from 30 to 250.
-   - `kit NAME`: a kit by its name in the Kit list of the Tracker page, or
-     a folder that begins with `/`. Without this line the song has the built-in
-     sounds, `Factory kit`.
+   - `tempo N`: the beats per minute, a whole number.
+   - `kit NAME`: a kit by its name in the Kit list of the Tracker page, letter
+     for letter, for example `My Set / 01-Dark`, or a folder that begins with
+     `/`. Without this line the song has the built-in sounds, `Factory kit`.
    - `pattern NAME lanes LANE LANE ...`: one bar with these lanes as columns.
      `pattern NAME` alone has all eight, in the order of the table above. NAME
      has 1 to 24 letters, digits, `-` and `_`. Below it stand its 16 rows, all
      of them and in order: the number `01` to `16`, then one cell for each lane.
 3. The last part is the line `order`. Each line below it is a bar `5`, or the
    first and the last of some bars `5-8`, and then the patterns that play
-   there, with `+` between them, or `.` for empty bars. The first line begins
-   with bar 1 and each other line with the bar behind the line before. The last
-   bar is the length of the song.
+   there, with `+` between them (spaces beside it are allowed), or `.` for empty
+   bars. The first line begins with bar 1 and each other line with the bar
+   behind the line before. The last bar is the length of the song.
 
-Patterns that play together must not both have a note in the same lane.
+Of the patterns that play together, only one may have notes in a lane, also when
+the notes would stand in different rows. So no pattern stands twice in a bar.
 
-A cell is `.` for nothing, or a key and behind it what is not as usual,
-without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
+A cell is `.` for nothing (`---` is taken too), or a key and behind it what is
+not as usual, without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 
 | Piece | Meaning | Range | Left out |
 |---|---|---|---|
@@ -82,12 +84,15 @@ without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 | `+N` | delay. The note begins so many ticks behind the row | 0 to 5 | 0 |
 | `*N` | roll. So many strikes at equal distances in the row | 1 to 3 | 1 |
 
-- A roll has no `~` and no `+`. `*2` strikes every 3 ticks for 2 ticks, `*3`
-  every 2 ticks for 1 tick.
-- A note may last until its key begins again in the lane, and not longer. A
-  note of another key cuts it, so it needs no shorter gate.
-- Every note ends before the last tick of the song is over. In the last bar the
-  gate in row 1 is at most 95, in row 16 at most 5.
+- A roll has no `~` and no `+`. `*2` is two strikes, 3 ticks apart, each with a
+  gate of 2 ticks. `*3` is three strikes, 2 ticks apart, each with a gate of 1
+  tick.
+- A note of another key in the lane cuts a note that still sounds, so its gate
+  may be longer. The same key must not begin again before the gate is over: with
+  `C4` in the next row, `C4+2` is a fault and `C4+2~4` is right.
+- Every note ends before the last tick of the song is over. So in the last bar
+  the gate is at most 95 in row 1, 89 in row 2 and so on, 6 less in each row, and
+  5 in row 16. A delay takes its ticks off.
 
 ## The commands
 
@@ -97,18 +102,20 @@ without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 | `vs-tracker save FILE` | puts the song into the library under its title, with the name of its kit. `--name NAME` takes another name |
 | `vs-tracker build FILE OUT.MID` | makes a MIDI file that the Tracker opens |
 | `vs-tracker export SONG FOLDER` | makes a new folder with the sound: `Mix.wav`, one file for each lane and one for each two lanes |
-| `vs-tracker text SONG` | prints a song as text |
+| `vs-tracker text SONG` | prints a song as text. A saved song keeps its kit |
 | `vs-tracker guide` | prints this guide |
 
 FILE is a song text. SONG is a song text, a MIDI file, or one of the built-in
-songs `jungle` and `triphop`, whose texts have about 80,000 bytes each. `save`
-and `build` replace nothing without `--yes`. `--kit KIT` takes another kit than
+songs `jungle` and `triphop`, whose texts have about 90,000 and 110,000 bytes.
+`save` and `build` replace nothing without `--yes`. Use it only for what you
+made yourself: `save --name NAME` puts your song beside the one that is there.
+With `check`, `build`, `save` and `export`, `--kit KIT` takes another kit than
 the text names.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | done |
-| 1 | not done. The error output says why |
+| 1 | not done, or not all of it. The error output says why |
 | 2 | the command line is not understood |
 | 3 | the song text has faults |
 
@@ -118,10 +125,10 @@ A fault is told with its line and with what is allowed there:
 
     song.txt:7: Kick "H4": "H4" is no key. Keys are written like C4 or F#3, from C-1 to G9.
 
-The faults of all lines are told together, at most 50. Whether notes are too
-long and whether there are too many is looked at when every line is
-understood. A line with `note:` behind its number is no fault, and likely a
-mistake.
+The faults of all lines are told together, at most 50. Notes that are too long
+and a song with too many events are told when no line has another fault. A line
+with `note:` behind its number is no fault, and likely a mistake: for example a
+pattern that plays in no bar, or a key in Break that is no slice.
 
 ## An example
 

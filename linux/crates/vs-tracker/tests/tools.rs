@@ -9,7 +9,7 @@ use std::{
 };
 use vs_engine::{Event, Song, key_name};
 use vs_link::{KitNote, SongFiles};
-use vs_tracker::{Bus, JUNGLE, Kit, LANES, Player, ROOTS, text};
+use vs_tracker::{Bus, JUNGLE, Kit, LANES, Player, ROOTS, TRIP_HOP, text};
 
 struct Desk {
     dir: PathBuf,
@@ -173,6 +173,11 @@ fn build_makes_the_file_that_the_tracker_opens_and_replaces_nothing() {
     assert_eq!(desk.read("song.mid"), midi(&first));
     assert_eq!(desk.run(&["build", "second.txt", "song.mid", "--yes"]).0, 0);
     assert_eq!(desk.read("song.mid"), midi(&second));
+    // The first song is the shorter file.
+    for out in ["song.mid", "new.mid"] {
+        assert_eq!(desk.run(&["build", "first.txt", out, "--yes"]).0, 0, "{out}");
+        assert_eq!(desk.read(out), midi(&first), "{out}");
+    }
 
     let (code, _, err) = desk.run(&["build", "first.txt", "gone/song.mid"]);
     assert_eq!(code, 1);
@@ -187,11 +192,21 @@ fn build_makes_the_file_that_the_tracker_opens_and_replaces_nothing() {
 #[test]
 fn text_takes_every_form_of_a_song() {
     let desk = Desk::new("text");
-    let (code, out, err) = desk.run(&["text", "jungle"]);
-    assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(midi(&out), JUNGLE);
-    desk.write("jungle.mid", JUNGLE);
-    assert_eq!(desk.run(&["text", "jungle.mid"]), (0, out, err));
+    for (name, bytes) in [("jungle", JUNGLE), ("triphop", TRIP_HOP)] {
+        let (code, out, err) = desk.run(&["text", name]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(midi(&out), bytes, "{name}");
+        desk.write("song.mid", bytes);
+        assert_eq!(desk.run(&["text", "song.mid"]), (0, out, err));
+    }
+    // What a MIDI file of another program loses is told.
+    let mut other = midi(&song(&["C4"]));
+    let tempo = other.windows(6).position(|bytes| bytes == [0xFF, 0x51, 3, 0x07, 0xA1, 0x20]).unwrap();
+    other[tempo + 5] = 0x40;
+    desk.write("other.mid", other);
+    let (code, out, err) = desk.run(&["text", "other.mid"]);
+    assert_eq!((code, midi(&out)), (0, midi(&song(&["C4"]))));
+    assert_eq!(err, "MIDI import: The tempo is 120 BPM instead of 119.99.\n");
 
     let named = song(&["C4"]).replace("tempo", "kit Dark\ntitle Night\ntempo");
     desk.write("named.txt", &named);
@@ -226,6 +241,11 @@ fn export_and_play_take_a_song_text() {
     assert_eq!(desk.read("good/SONG1.MID"), midi(&short()));
     assert_eq!(desk.run(&["play", "good.txt", "--device", "null"]), (0, String::new(), String::new()));
 
+    // What is likely a mistake is told, and the song is exported.
+    desk.write("spare.txt", short().replace("order\n", SPARE));
+    let (code, _, err) = desk.run(&["export", "spare.txt", "spare"]);
+    assert_eq!((code, &*err), (0, "spare.txt:20: note: the pattern \"spare\" plays in no bar.\n"));
+
     for args in [&["export", "bad.txt", "bad"][..], &["play", "bad.txt", "--device", "gone"]] {
         let (code, out, err) = desk.run(args);
         assert_eq!((code, out.as_str()), (3, ""), "{args:?}");
@@ -259,6 +279,16 @@ fn a_reader_that_has_seen_enough_is_no_error() {
     drop(program.stdout.take());
     let output = program.wait_with_output().unwrap();
     assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap()), (Some(0), String::new()));
+}
+
+#[test]
+fn an_output_that_takes_nothing_is_an_error() {
+    let desk = Desk::new("full");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = desk.command(&["text", "jungle"]).stdout(full).output().unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(err.starts_with("vs-tracker: the output: "), "{err}");
 }
 
 #[test]
@@ -298,7 +328,8 @@ fn a_kit_that_is_not_there_stops_what_needs_its_sounds() {
     let named = |kit: &str| short().replace("order\n", &format!("kit {kit}\n{SPARE}"));
     desk.write("gone.txt", named("Gone"));
     let gone = format!("The kit \"Gone\" is not in {kits}.");
-    for args in [&["export", "gone.txt", "out"][..], &["play", "gone.txt", "--device", "null"]] {
+    let listen = &["listen", "no port", "--kit", "Gone"];
+    for args in [&["export", "gone.txt", "out"][..], &["play", "gone.txt", "--device", "null"], listen] {
         let (code, out, err) = desk.run(args);
         assert_eq!((code, out.as_str(), err.lines().last()), (1, "", Some(&*format!("vs-tracker: {gone}"))));
     }
@@ -316,6 +347,17 @@ fn a_kit_that_is_not_there_stops_what_needs_its_sounds() {
     let (code, out, _) = desk.run(&["check", "gone.txt", "--kit", "Lost"]);
     assert_eq!((code, out), (0, format!("{valid}note: The kit \"Lost\" is not in {kits}.\n{spare}")));
     assert_eq!(desk.run(&["check", "gone.txt", "--kit", "Bright"]).1, format!("{valid}{spare}"));
+    desk.write("plain.txt", short());
+    let (code, out, _) = desk.run(&["check", "plain.txt", "--kit", "Lost"]);
+    assert_eq!((code, out), (0, format!("{valid}note: The kit \"Lost\" is not in {kits}.\n")));
+
+    // A folder beside the text has a name of the list only when it is asked for.
+    desk.kit("../Beside", 1);
+    desk.write("beside.txt", short().replace("tempo", "kit Beside\ntempo"));
+    let why = format!("vs-tracker: The kit \"Beside\" is not in {kits}.\n");
+    assert_eq!(desk.run(&["export", "beside.txt", "out"]), (1, String::new(), why));
+    assert_eq!(desk.run(&["export", "beside.txt", "out", "--kit", "Beside"]).0, 0);
+    fs::remove_dir_all(desk.dir.join("out")).unwrap();
 
     let empty = desk.dir.join("kits/Empty").display().to_string();
     desk.write("empty.txt", named(&empty));
@@ -417,6 +459,64 @@ fn a_kit_that_cannot_be_noted_is_told_after_the_song_is_saved() {
     assert_eq!(desk.library().load("Night").unwrap().0.song.bars(), 4);
 }
 
+#[test]
+fn a_saved_song_keeps_its_kit_in_every_command() {
+    let desk = Desk::new("beside");
+    let (library, bright) = (desk.library(), desk.kit("My Set/Bright", 1));
+    // A kit that is not in the list, and has the name of one that is.
+    desk.kit("Soft", 2);
+    let elsewhere = desk.kit("../Soft", 1).canonicalize().unwrap();
+    desk.write("night.txt", named("Night", "My Set / Bright"));
+    assert_eq!(desk.run(&["save", "night.txt"]).0, 0);
+    let song = library.folder().join("Night.mid").display().to_string();
+    let kit_of = |song: &str| {
+        let (code, text, err) = desk.run(&["text", song]);
+        assert_eq!((code, err.as_str()), (0, ""), "{song}");
+        assert_eq!(midi(&text), midi(&named("Night", "My Set / Bright")));
+        text::read(text.as_bytes()).unwrap().kit.map(|(_, kit)| kit)
+    };
+    assert_eq!(kit_of(&song).as_deref(), Some("My Set / Bright"));
+    // Its sounds are taken, unless others are asked for.
+    let kick = |folder: &str, kit: &[&str]| {
+        let (code, _, err) = desk.run(&[&["export", &song, folder], kit].concat());
+        assert_eq!((code, err.as_str()), (0, ""));
+        let session: serde_json::Value =
+            serde_json::from_slice(&desk.read(&format!("{folder}/session.json"))).unwrap();
+        session["voices"][0].as_str().unwrap().to_owned()
+    };
+    assert_eq!(kick("noted", &[]), "01.wav");
+    assert_eq!(kick("asked", &["--kit", "Factory kit"]), "Studio Kick");
+
+    let note = |kit: Option<KitNote>| library.note_kit("Night", kit.as_ref()).unwrap();
+    note(Some(KitNote::BuiltIn));
+    assert_eq!(kit_of(&song).as_deref(), Some("Factory kit"));
+    note(Some(KitNote::Folder(elsewhere.clone())));
+    assert_eq!(kit_of(&song).as_deref(), elsewhere.to_str());
+    // A kit that is gone is still named, and what needs its sounds stops.
+    let gone = bright.with_file_name("Gone");
+    note(Some(KitNote::Folder(gone.clone())));
+    assert_eq!(kit_of(&song).as_deref(), gone.to_str());
+    let why = format!("vs-tracker: The kit \"{}\" is not there.\n", gone.display());
+    assert_eq!(desk.run(&["export", &song, "out"]), (1, String::new(), why));
+    note(None);
+    assert_eq!(kit_of(&song), None);
+    // A file that is no note is not taken for "no kit".
+    fs::write(library.folder().join("Night.kit"), "Bright\n").unwrap();
+    let (code, out, err) = desk.run(&["text", &song]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.ends_with("Night.kit: This file does not say which kit the song has.\n"), "{err}");
+
+    // A MIDI file with a name that no saved song can have is no saved song.
+    let long = "n".repeat(100) + ".mid";
+    desk.write(&long, midi(&named("Night", "My Set / Bright")));
+    assert_eq!(kit_of(&long), None);
+    // Nor is a built-in song or a text, whatever lies in this folder.
+    for (song, beside) in [("jungle", "jungle.kit"), ("triphop", "triphop.kit"), ("night.txt", "night.kit")] {
+        desk.write(beside, "Bright\n");
+        assert_eq!(desk.run(&["text", song]).0, 0, "{song}");
+    }
+}
+
 /// How long a lane sounds on when its gate is over, in milliseconds.
 fn fade(lane: usize) -> u32 {
     let mut player = Player::new(Kit::default(), 48000).unwrap();
@@ -476,6 +576,23 @@ fn the_guide_is_true_and_short() {
     for fact in ["30 to 250", "128 bars", "4096 events", "1 to 127", "1 to 95", "0 to 5", "1 to 3"] {
         assert!(guide.contains(fact), "{fact}");
     }
+    // The longest gates in the last bar.
+    let longest = |row: usize| {
+        let cells = |gate| [vec![".".to_owned(); row - 1], vec![format!("C4~{gate}")]].concat();
+        let song = |gate| song(&cells(gate).iter().map(String::as_str).collect::<Vec<_>>());
+        (1..=95).take_while(|gate| text::read(song(*gate).as_bytes()).is_ok()).last().unwrap()
+    };
+    let gates = format!("{} in row 1, {} in row 2 and so on", longest(1), longest(2));
+    assert!(guide.contains(&gates) && guide.contains(&format!("{} in row 16", longest(16))), "{gates}");
+    // The key that begins again behind a note with a delay.
+    for (cell, good) in [("C4+2", false), ("C4+2~4", true)] {
+        assert!(guide.contains(&format!("`{cell}`")), "{cell}");
+        assert_eq!(text::read(song(&[cell, "C4"]).as_bytes()).is_ok(), good, "{cell}");
+    }
+    // The size of the built-in songs, to the next 10,000 bytes.
+    let size = |song| (desk.run(&["text", song]).1.len() + 5000) / 10_000 * 10;
+    let sizes = format!("about {},000 and {},000 bytes", size("jungle"), size("triphop"));
+    assert!(guide.replace('\n', " ").contains(&sizes), "{sizes}");
     // The fault that it shows is one that the program tells.
     desk.write("song.txt", song(&[".", ".", ".", "H4"]));
     let fault = desk.run(&["check", "song.txt"]).1;

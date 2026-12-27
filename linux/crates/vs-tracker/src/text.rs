@@ -130,6 +130,9 @@ struct Part<'t> {
     rows: usize,
     /// One of its rows had not its number.
     astray: bool,
+    /// The rows that have another number of cells than there are lanes, by that
+    /// number: the line and the row.
+    uneven: BTreeMap<usize, Vec<(usize, usize)>>,
     cells: Vec<Filled<'t>>,
     /// The lanes with a cell that is no dot, understood or not.
     used: [bool; LANES.len()],
@@ -169,6 +172,9 @@ impl<'t> Reader<'t> {
     }
 
     fn told(mut self) -> Vec<Fault> {
+        if let Some(part) = self.open.take() {
+            self.uneven(&part);
+        }
         self.faults.sort_by_key(|fault| fault.line);
         self.faults
     }
@@ -272,8 +278,16 @@ impl<'t> Reader<'t> {
                 None
             }
         };
-        let (line, used) = (self.line, [false; LANES.len()]);
-        self.open = Some(Part { line, name, lanes, rows: 0, astray: false, cells: Vec::new(), used });
+        self.open = Some(Part {
+            line: self.line,
+            name,
+            lanes,
+            rows: 0,
+            astray: false,
+            uneven: BTreeMap::new(),
+            cells: Vec::new(),
+            used: [false; LANES.len()],
+        });
     }
 
     /// The lanes with these names, when each is one and stands there once.
@@ -321,17 +335,11 @@ impl<'t> Reader<'t> {
         let cells: Vec<_> = words(rest).collect();
         match &part.lanes {
             Some(lanes) if lanes.len() != cells.len() => {
-                let names: Vec<_> = lanes.iter().map(|lane| LANES[*lane]).collect();
-                faults.push(format!(
-                    "this row has {} for the {} {}. An empty cell is a dot.",
-                    counted(cells.len(), "cell"),
-                    counted(lanes.len(), "lane"),
-                    names.join(" ")
-                ));
+                part.uneven.entry(cells.len()).or_default().push((self.line, row));
             }
             Some(lanes) => {
                 for (cell, lane) in
-                    cells.into_iter().zip(lanes.iter().copied()).filter(|(cell, _)| *cell != ".")
+                    cells.into_iter().zip(lanes.iter().copied()).filter(|(cell, _)| !is_empty(cell))
                 {
                     part.used[lane] = true;
                     let strikes = |step: Step| step.strikes(6 * (row as u32 - 1), lane as u8);
@@ -351,12 +359,33 @@ impl<'t> Reader<'t> {
     /// The pattern that took rows until here has all of them, or that is told.
     fn close(&mut self) {
         let Some(part) = self.open.take() else { return };
+        self.uneven(&part);
         if part.rows != ROWS {
             let (name, rows) = (part.name, counted(part.rows, "row"));
             let why = format!("the pattern \"{name}\" has {rows}. It needs {ROWS}, from 01 to {ROWS}.");
             self.faults.push(Fault { line: part.line, why });
         }
         self.parts.push(part);
+    }
+
+    /// Rows with too many or too few cells: one fault for each number of cells.
+    fn uneven(&mut self, part: &Part) {
+        let lanes: Vec<_> = part.lanes.iter().flatten().map(|lane| LANES[*lane]).collect();
+        for (cells, rows) in &part.uneven {
+            let mut why = format!(
+                "this row has {} for the {} {}. An empty cell is a dot.",
+                counted(*cells, "cell"),
+                counted(lanes.len(), "lane"),
+                lanes.join(" ")
+            );
+            let more = rows[1..].iter().map(|(_, row)| format!("{row:02}"));
+            match more.len() {
+                0 => {}
+                1 => why += &format!(" The row {} has {cells} too.", named(more, ", ")),
+                _ => why += &format!(" The rows {} have {cells} too.", named(more, ", ")),
+            }
+            self.faults.push(Fault { line: rows[0].0, why });
+        }
     }
 
     /// A line of the order: bars, and what plays in them.
@@ -412,7 +441,7 @@ impl<'t> Reader<'t> {
                     "\"{first}\" and \"{name}\" both have notes in the lane {lane}. Patterns that play together must not."
                 ));
             }
-            for (owner, _) in owner.iter_mut().zip(used).filter(|(owner, used)| *used && owner.is_none()) {
+            for (owner, _) in owner.iter_mut().zip(used).filter(|(_, used)| *used) {
                 *owner = Some(name);
             }
             parts.push(index);
@@ -479,11 +508,14 @@ impl<'t> Reader<'t> {
             line: part.line,
             why: format!("the pattern \"{}\" plays in no bar.", part.name),
         };
+        let mut notes: Vec<_> = silent.map(|(_, part)| note(part)).collect();
+        notes.extend(self.parts.iter().filter_map(no_slice));
+        notes.sort_by_key(|note| note.line);
         Ok(Written {
             song,
             title: title.map(|(_, text)| text.to_owned()),
             kit: kit.map(|(line, text)| (line, text.to_owned())),
-            notes: silent.map(|(_, part)| note(part)).collect(),
+            notes,
         })
     }
 
@@ -541,7 +573,27 @@ fn too_long(struck: &[Struck], last: u32) -> Vec<Fault> {
     told.into_iter().map(fault).collect()
 }
 
+/// The sampler plays a slice for every key in the lane Break. One that has no
+/// name as a slice is likely a key of the lane beside it.
+fn no_slice(part: &Part) -> Option<Fault> {
+    let key = |cell: &Filled| cell.strikes[0].key;
+    let mut cells = part.cells.iter().filter(|cell| cell.lane == BREAK && slice(key(cell)).is_none());
+    let first = cells.next()?;
+    let plays = slice(FORWARD + key(first).wrapping_sub(FORWARD) % SLICES)?;
+    let mut why = format!("Break \"{}\": this key is no slice. It plays {plays}.", first.text);
+    let more = cells.count();
+    if more > 0 {
+        why += &format!(" So also in {} of the pattern.", counted(more, "more cell"));
+    }
+    Some(Fault { line: first.line, why })
+}
+
 const NO_SONG: &str = "a song begins with the line \"vs-tracker-song 1\".";
+
+/// A dot, or the dots or dashes that an empty cell of another tracker has.
+fn is_empty(cell: &str) -> bool {
+    ['.', '-'].iter().any(|sign| cell.trim_start_matches(*sign).is_empty())
+}
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(BLANKS).filter(|word| !word.is_empty())
