@@ -1,10 +1,15 @@
 //! The saved songs on the Tracker page, and the kit that a song was saved
 //! with.
-use super::kits::Playing;
+use super::{closes_while_it_waits, kits::Playing};
 use crate::{theme, widgets};
-use egui::{Button, RichText, TextEdit, Ui};
-use vs_engine::{Session, SongCommand};
+use egui::{Button, ComboBox, Id, RichText, TextEdit, Ui};
+use vs_engine::{Opened, Session, Song, SongCommand};
 use vs_link::{KitNote, SongFiles};
+use vs_tracker::{JUNGLE, TRIP_HOP};
+
+/// The two songs that the program brings, as the list names them.
+const BUILT_IN: [(&str, &[u8]); 2] =
+    [("Jungle 172 (built-in)", JUNGLE), ("Trip hop 84 (built-in)", TRIP_HOP)];
 
 /// What Save says when a lane has a sound of its own.
 const NOT_KEPT: &str = "The single sound on a lane is not kept.";
@@ -13,16 +18,63 @@ const NOT_KEPT: &str = "The single sound on a lane is not kept.";
 /// note cannot be read.
 pub(super) type Noted = (String, Result<KitNote, String>);
 
-/// A Save that was tried: what the engine is to hear when the song was
-/// written, and what the page is to say.
-pub(super) type Saved = (Option<SongCommand>, Result<String, String>);
+/// A song that is to be opened. One that the user saved has its name, and
+/// what the library says about mixer moves.
+pub(super) struct Wanted {
+    pub name: Option<String>,
+    pub opened: Opened,
+    pub moves: bool,
+}
+
+impl Wanted {
+    /// A song from a MIDI file that is no song of the library: it has no name.
+    pub fn unnamed(opened: Opened) -> Self {
+        Self { name: None, opened, moves: false }
+    }
+
+    /// One of the songs that the program brings.
+    pub fn built_in(bytes: &[u8]) -> Result<Self, String> {
+        Song::from_midi(bytes).map(Self::unnamed).map_err(|why| why.to_string())
+    }
+}
+
+/// What the user did with the songs of the page.
+pub(super) enum Did {
+    /// A song of the list is to be opened.
+    Chose(Wanted),
+    /// The song was saved. What the engine is to hear, and what the page
+    /// says: as an error when the kit was not noted.
+    Saved(SongCommand, Result<String, String>),
+    /// What could not be done, and why.
+    Failed(String),
+}
 
 pub(super) struct Songs {
     /// The library that ARRANGE and `vsctl song` have too.
     files: Result<SongFiles, String>,
     /// The number of the song that this window saw last: [`Session::since`].
     seen: u64,
-    /// The name in the field beside Save.
+    list: List,
+    naming: Naming,
+}
+
+/// The list "Song".
+#[derive(Default)]
+struct List {
+    /// The saved songs that were there when the list opened.
+    found: Vec<String>,
+    /// Why they cannot be read.
+    trouble: Option<String>,
+    /// The list was open in the frame before.
+    open: bool,
+    /// The button of the list, as it was drawn the last time.
+    button: Option<Id>,
+}
+
+/// The field "Name" and Save.
+#[derive(Default)]
+struct Naming {
+    /// The name in the field.
     name: String,
     /// The name of the open song when the field took it over.
     named: Option<String>,
@@ -39,7 +91,7 @@ impl Default for Songs {
 
 impl Songs {
     pub fn at(files: Result<SongFiles, String>) -> Self {
-        Self { files, seen: 0, name: String::new(), named: None, replacing: None }
+        Self { files, seen: 0, list: List::default(), naming: Naming::default() }
     }
 
     /// Another song came since the last call, and a kit is noted for it. A
@@ -53,14 +105,10 @@ impl Songs {
         Some((name.clone(), note))
     }
 
-    /// The field for the name, and Save. The rules are those of ARRANGE:
-    /// the file of another song is asked about first. `may`: the page can
-    /// be edited and nothing plays.
-    pub fn save_ui(&mut self, ui: &mut Ui, session: &Session, kit: &Playing, may: bool) -> Option<Saved> {
-        if self.named != session.name {
-            self.named.clone_from(&session.name);
-            self.name = session.name.clone().unwrap_or_default();
-        }
+    /// The list of the songs, the field for the name, and Save. Without a
+    /// place for files the reason is there in their place. `may`: the page
+    /// can be edited and nothing plays.
+    pub fn ui(&mut self, ui: &mut Ui, session: &Session, kit: &Playing, may: bool) -> Option<Did> {
         let files = match &self.files {
             Ok(files) => files,
             Err(why) => {
@@ -68,6 +116,89 @@ impl Songs {
                 return None;
             }
         };
+        let chose = ui.add_enabled_ui(may, |ui| self.list.show(ui, files, session)).inner;
+        let saved = self.naming.show(ui, files, session, kit, may);
+        chose.or(saved)
+    }
+
+    /// Another page saved the song under `name`. In a window that uses the
+    /// Tracker the note is the kit that plays, and what no note keeps is
+    /// said. Another window has no kit of its own: the song keeps the note
+    /// that it came with, also under a new name. `before`: the name it had.
+    pub fn saved_elsewhere(
+        &self,
+        name: &str,
+        before: Option<&str>,
+        kit: Option<&Playing>,
+    ) -> Result<Option<String>, String> {
+        let files = self.files.as_ref().map_err(Clone::clone)?;
+        let Some(kit) = kit else {
+            return files.carry_kit(before, name).map(|()| None);
+        };
+        note(files, name, kit)?;
+        Ok(kit.changed.then(|| format!("The song {name} notes {}. {NOT_KEPT}", kit.named)))
+    }
+}
+
+impl List {
+    /// The names are read when the list opens, so a song that was saved
+    /// since, by another program too, is in it.
+    fn show(&mut self, ui: &mut Ui, files: &SongFiles, session: &Session) -> Option<Did> {
+        closes_while_it_waits(ui, self.button);
+        let (mut chose, mut open) = (None, false);
+        let list = ComboBox::from_id_salt("song")
+            .width(170.0)
+            .height(400.0)
+            .truncate()
+            .selected_text(session.name.as_deref().unwrap_or("Untitled"))
+            .show_ui(ui, |ui| {
+                open = true;
+                if !self.open {
+                    (self.found, self.trouble) = match files.names() {
+                        Ok(names) => (names, None),
+                        Err(why) => (Vec::new(), Some(why)),
+                    };
+                }
+                if let Some(why) = &self.trouble {
+                    ui.label(RichText::new(why).color(theme::RECORD));
+                }
+                for name in &self.found {
+                    if ui.selectable_label(session.name.as_ref() == Some(name), name).clicked() {
+                        chose = Some(match files.load(name) {
+                            Ok((opened, moves)) => {
+                                Did::Chose(Wanted { name: Some(name.clone()), opened, moves })
+                            }
+                            Err(why) => Did::Failed(why),
+                        });
+                    }
+                }
+                for (line, song) in BUILT_IN {
+                    if ui.selectable_label(false, line).clicked() {
+                        chose = Some(Wanted::built_in(song).map_or_else(Did::Failed, Did::Chose));
+                    }
+                }
+            });
+        ui.ctx().accesskit_node_builder(list.response.id, |node| node.set_label("Song"));
+        (self.open, self.button) = (open, Some(list.response.id));
+        chose
+    }
+}
+
+impl Naming {
+    /// The rules are those of ARRANGE: the file of another song is asked
+    /// about first. `may`: the page can be edited and nothing plays.
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        files: &SongFiles,
+        session: &Session,
+        kit: &Playing,
+        may: bool,
+    ) -> Option<Did> {
+        if self.named != session.name {
+            self.named.clone_from(&session.name);
+            self.name = session.name.clone().unwrap_or_default();
+        }
         let label = ui.label(RichText::new("Name").color(theme::DIM));
         ui.add(TextEdit::singleline(&mut self.name).desired_width(150.0)).labelled_by(label.id);
         let name = self.name.trim().to_owned();
@@ -98,24 +229,6 @@ impl Songs {
         }
         write.map(|name| write_song(files, name, session, kit))
     }
-
-    /// Another page saved the song under `name`. In a window that uses the
-    /// Tracker the note is the kit that plays, and what no note keeps is
-    /// said. Another window has no kit of its own: the song keeps the note
-    /// that it came with, also under a new name. `before`: the name it had.
-    pub fn saved_elsewhere(
-        &self,
-        name: &str,
-        before: Option<&str>,
-        kit: Option<&Playing>,
-    ) -> Result<Option<String>, String> {
-        let files = self.files.as_ref().map_err(Clone::clone)?;
-        let Some(kit) = kit else {
-            return files.carry_kit(before, name).map(|()| None);
-        };
-        note(files, name, kit)?;
-        Ok(kit.changed.then(|| format!("The song {name} notes {}. {NOT_KEPT}", kit.named)))
-    }
 }
 
 const STOP_FIRST: &str = "Stop the song first.";
@@ -134,9 +247,9 @@ fn note(files: &SongFiles, name: &str, kit: &Playing) -> Result<(), String> {
 
 /// Writes the song with its note. A note that is not written leaves the
 /// song saved, and the page says both.
-fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing) -> Saved {
+fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing) -> Did {
     if let Err(why) = files.save(&name, &session.song, session.moves) {
-        return (None, Err(why));
+        return Did::Failed(why);
     }
     let atari = session.song.too_big_for_atari().map(|text| format!(" {text}")).unwrap_or_default();
     let told = match note(files, &name, kit) {
@@ -144,12 +257,40 @@ fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing)
         Ok(()) => Ok(format!("Saved {name}.{atari}")),
         Err(why) => Err(format!("Saved {name}. {why}{atari}")),
     };
-    (Some(SongCommand::Saved { name, revision: session.revision }), told)
+    Did::Saved(SongCommand::Saved { name, revision: session.revision }, told)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a place for files there is no list and no Save: the reason
+    /// is where they would be.
+    #[test]
+    fn a_page_without_a_place_for_songs_says_why() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        const WHY: &str = "HOME is not set, so there is no place for files.";
+        let kit = Playing { note: KitNote::BuiltIn, named: "the Factory kit".into(), changed: false };
+        let draw = |files: Result<SongFiles, String>| {
+            let state = (Songs::at(files), vs_engine::State::default().session);
+            let mut window = Harness::builder().build_ui_state(
+                |ui, (songs, session): &mut (Songs, Session)| {
+                    assert!(songs.ui(ui, session, &kit, true).is_none());
+                },
+                state,
+            );
+            window.run();
+            window
+        };
+        let window = draw(Err(WHY.into()));
+        assert!(window.query_by_label(WHY).is_some());
+        assert!(window.query_by_label("Song").is_none() && window.query_by_label("Save").is_none());
+        // With a place they are there, and the reason is not.
+        let dir = std::env::temp_dir().join(format!("vs-studio-songs-{}", std::process::id()));
+        let window = draw(Ok(SongFiles::at(dir)));
+        assert!(window.query_by_label(WHY).is_none());
+        assert!(window.query_by_label("Song").is_some() && window.query_by_label("Save").is_some());
+    }
 
     #[test]
     fn a_save_of_another_page_without_a_library_says_why() {

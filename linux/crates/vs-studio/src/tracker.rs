@@ -10,9 +10,11 @@ pub(crate) mod transfer;
 use self::deck::Deck;
 pub(crate) use self::deck::STALLED;
 use self::kits::{Choice, Kits};
-use self::songs::{Noted, Songs};
+use self::songs::{Did, Noted, Songs, Wanted};
 use crate::{adjust::presses, theme};
-use egui::{Button, Color32, DragValue, Frame, Key, Modifiers, RichText, ScrollArea, Ui, vec2};
+use egui::{
+    Button, Color32, ComboBox, DragValue, Frame, Id, Key, Modifiers, Popup, RichText, ScrollArea, Ui, vec2,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -20,9 +22,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use vs_engine::{
-    Clip, Command, Opened, Playback, PrintTarget, Session, Song, SongCommand, State, TEMPI, key_name,
-};
+use vs_engine::{Clip, Command, Playback, PrintTarget, Session, SongCommand, State, TEMPI, key_name};
 use vs_link::{Desk, KitNote, OutputKeeper, SongFiles, Sounds};
 use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
 
@@ -255,9 +255,18 @@ pub struct Tracker {
     /// The kit of the song that came before the Tracker was set up.
     due: Option<Noted>,
     export: Option<JoinHandle<Result<String>>>,
-    need_discard: Option<(u64, Opened)>,
-    pending: Option<Opened>,
+    need_discard: Option<(u64, Wanted)>,
+    pending: Option<Wanted>,
     pattern: Pattern,
+}
+
+/// What a song that plays cannot take over waits. A list is drawn apart from
+/// the page, so one that is open is closed here. `button`: the button of the
+/// list, as it was drawn the last time.
+fn closes_while_it_waits(ui: &Ui, button: Option<Id>) {
+    if !ui.is_enabled() && button.is_some_and(|button| ComboBox::is_open(ui.ctx(), button)) {
+        Popup::close_all(ui.ctx());
+    }
 }
 
 impl Tracker {
@@ -517,19 +526,22 @@ impl Tracker {
     }
 
     fn built_in(&mut self, bytes: &[u8]) {
-        match Song::from_midi(bytes) {
+        match Wanted::built_in(bytes) {
             Ok(song) => self.pending = Some(song),
-            Err(why) => self.deck.tell(Err(why.to_string())),
+            Err(why) => self.deck.tell(Err(why)),
         }
     }
 
-    fn open(&mut self, opened: Opened, confirmed: bool, cmd: &mut Vec<Command>) {
-        let message = if opened.changes.is_empty() {
-            "Arrange opens and saves the same MIDI song.".to_owned()
-        } else {
-            format!("MIDI import. {}", opened.changes.join(" "))
+    fn open(&mut self, wanted: Wanted, confirmed: bool, cmd: &mut Vec<Command>) {
+        let Wanted { name, opened, moves } = wanted;
+        let changes = opened.changes.join(" ");
+        let message = match &name {
+            Some(name) if changes.is_empty() => format!("Opened {name}."),
+            Some(name) => format!("Opened {name}. {changes}"),
+            None if changes.is_empty() => "Save keeps this song under a name.".to_owned(),
+            None => format!("MIDI import. {changes}"),
         };
-        cmd.push(Command::Song(SongCommand::Open { name: None, song: opened.song, moves: false, confirmed }));
+        cmd.push(Command::Song(SongCommand::Open { name, song: opened.song, moves, confirmed }));
         self.edit = Editor::default();
         self.deck.tell(Ok(message));
     }
@@ -546,7 +558,7 @@ impl Tracker {
         let path = one.path();
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi")) {
             match SongFiles::read(path) {
-                Ok(opened) => self.pending = Some(opened),
+                Ok(opened) => self.pending = Some(Wanted::unnamed(opened)),
                 Err(why) => self.deck.tell(Err(why)),
             }
             return;
@@ -577,6 +589,21 @@ impl Tracker {
     fn title(&mut self, ui: &mut Ui, session: &Session, cmd: &mut Vec<Command>, can_edit: bool, busy: bool) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("TRACKER").size(18.0).strong().color(theme::LCD));
+            ui.separator();
+            let kit = self.kits.playing();
+            match self.songs.ui(ui, session, &kit, can_edit && !busy) {
+                Some(Did::Chose(song)) => self.pending = Some(song),
+                Some(Did::Saved(saved, told)) => {
+                    cmd.push(Command::Song(saved));
+                    self.deck.tell(told);
+                    ui.ctx().request_repaint();
+                }
+                Some(Did::Failed(why)) => self.deck.tell(Err(why)),
+                None => {}
+            }
+            if session.unsaved {
+                ui.label(RichText::new("Not saved.").color(theme::MUTE));
+            }
             ui.separator();
             for (name, data) in [("Jungle 172", JUNGLE), ("Trip hop 84", TRIP_HOP)] {
                 if ui.add_enabled(can_edit, Button::new(name)).clicked() {
@@ -631,16 +658,6 @@ impl Tracker {
                     ui.ctx().request_repaint();
                 }
             }
-            ui.separator();
-            let kit = self.kits.playing();
-            if let Some((saved, told)) = self.songs.save_ui(ui, session, &kit, can_edit && !busy) {
-                cmd.extend(saved.map(Command::Song));
-                self.deck.tell(told);
-                ui.ctx().request_repaint();
-            }
-            let name = session.name.as_deref().unwrap_or("Untitled");
-            let dirty = if session.unsaved { " *" } else { "" };
-            ui.colored_label(theme::DIM, format!("{name}{dirty}"));
         });
         if let Some(opened) = self.pending.take() {
             if session.unsaved {
@@ -657,7 +674,7 @@ impl Tracker {
             let mut load = false;
             let modal = egui::Modal::new(egui::Id::unique("tracker-song")).show(ui.ctx(), |ui| {
                 ui.heading("Discard the unsaved edits?");
-                ui.label("Cancel and save in Arrange to keep this song.");
+                ui.label("Cancel and save to keep this song.");
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         ui.close();

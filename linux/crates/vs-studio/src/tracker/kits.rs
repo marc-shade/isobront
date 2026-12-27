@@ -1,7 +1,7 @@
 //! The kit folders of this computer: the list on the Tracker page, and the
 //! folder that the settings keep for the next start.
 use crate::theme;
-use egui::{ComboBox, Id, Popup, RichText, Ui};
+use egui::{ComboBox, Id, RichText, Ui};
 use std::path::{Path, PathBuf};
 use vs_link::{KitNote, kits_folder};
 use vs_tracker::{KitFolder, kit_folders};
@@ -90,11 +90,7 @@ impl Kits {
     /// copied there since is in it.
     pub fn list(&mut self, ui: &mut Ui) -> Option<Choice> {
         let (mut choice, mut open) = (None, false);
-        // What a song that plays cannot take over waits. The list itself is
-        // drawn apart from the page, so an open one is closed here.
-        if !ui.is_enabled() && self.button.is_some_and(|button| ComboBox::is_open(ui.ctx(), button)) {
-            Popup::close_all(ui.ctx());
-        }
+        super::closes_while_it_waits(ui, self.button);
         let list = ComboBox::from_id_salt("kit")
             .width((ui.available_width() - 4.0).max(96.0))
             .truncate()

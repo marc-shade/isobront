@@ -2292,6 +2292,190 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_
     );
 }
 
+/// The list of the songs on the Tracker page.
+const SONG: &str = "Song";
+const JUNGLE_LINE: &str = "Jungle 172 (built-in)";
+const TRIP_HOP_LINE: &str = "Trip hop 84 (built-in)";
+
+#[test]
+fn a_saved_song_is_opened_from_the_list_with_its_kit() {
+    alone("a_saved_song_is_opened_from_the_list_with_its_kit", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright.clone())));
+        saved(dir, "Plain", 3, None);
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            assert_eq!(room.value(SONG), "Untitled", "offline {offline}");
+            room.click(SONG);
+            // The saved songs by name, then the two that are built in.
+            let lines = ["Night", "Plain", JUNGLE_LINE, TRIP_HOP_LINE];
+            let places: Vec<_> = lines
+                .iter()
+                .map(|line| room.w.get_by_role_and_label(Role::Button, line).rect().center().y)
+                .collect();
+            assert!(places.is_sorted(), "{places:?}");
+            room.click("Night");
+            room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Night"));
+            room.draw(40);
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.song.bars(), session.unsaved, session.moves), (2, false, true));
+            assert_eq!(
+                (room.value(SONG), room.value(NAME), room.value(KIT)),
+                ("Night".to_owned(), "Night".to_owned(), "Bright".to_owned())
+            );
+            assert!(room.shows("Opened Night."));
+            assert!(room.w.query_by_label("Plain").is_none(), "the list is closed");
+            // A built-in song opens as its button opens it: without a name,
+            // and with the kit that plays.
+            room.click(SONG);
+            room.click(TRIP_HOP_LINE);
+            room.until("the built-in song", |room| room.bench.state().session.song.bars() == 96);
+            room.draw(40);
+            assert_eq!(room.bench.state().session.name, None);
+            assert_eq!((room.value(SONG), room.value(KIT)), ("Untitled".to_owned(), "Bright".to_owned()));
+            // A song without a note leaves the kit as it is.
+            room.click(SONG);
+            room.click("Plain");
+            room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Plain"));
+            room.draw(40);
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.song.bars(), session.moves), (3, true));
+            assert_eq!((room.value(SONG), room.value(KIT)), ("Plain".to_owned(), "Bright".to_owned()));
+        }
+    });
+}
+
+#[test]
+fn the_song_list_asks_before_unsaved_edits_are_lost() {
+    alone("the_song_list_asks_before_unsaved_edits_are_lost", file_and_null, |dir| {
+        saved(dir, "Night", 2, None);
+        let mut room = Room::connected(dir);
+        let own = room.bench.state().session.song.bars();
+        assert!(!room.shows("Not saved."));
+        room.bench.kick(0, 0);
+        room.draw(40);
+        assert!(room.shows("Not saved."));
+        let question = "Discard the unsaved edits?";
+        for line in ["Night", JUNGLE_LINE] {
+            room.click(SONG);
+            room.click(line);
+            room.until("the question", |room| room.shows(question));
+            assert!(room.shows("Cancel and save to keep this song."), "{line}");
+            room.click("Cancel");
+            room.draw(40);
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.name, session.song.bars(), session.unsaved), (None, own, true), "{line}");
+            assert!(!room.shows(question));
+        }
+        room.click(SONG);
+        room.click("Night");
+        room.until("the question", |room| room.shows(question));
+        room.click("Discard and load");
+        room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Night"));
+        let session = room.bench.state().session.clone();
+        assert_eq!((session.song.bars(), session.unsaved), (2, false));
+        room.draw(40);
+        assert!(!room.shows(question) && !room.shows("Not saved."));
+    });
+}
+
+#[test]
+fn the_song_list_is_read_when_it_opens_and_waits_while_the_song_plays() {
+    alone("the_song_list_is_read_when_it_opens_and_waits_while_the_song_plays", file_and_null, |dir| {
+        let mut room = Room::connected(dir);
+        // No song is saved: the two built-in ones are all there is.
+        room.click(SONG);
+        assert!(room.w.query_by_label(JUNGLE_LINE).is_some() && room.w.query_by_label("Later").is_none());
+        press(&mut room.w, Key::Escape);
+        assert!(room.w.query_by_label(JUNGLE_LINE).is_none(), "the list is closed");
+        // A song that was saved since, by another program too.
+        saved(dir, "Later", 2, None);
+        room.click(SONG);
+        assert!(room.w.query_by_label("Later").is_some());
+        // The list stays as it was read while it is open. A song that went
+        // since says so, and the open song stays.
+        fs::remove_file(dir.join("songs/Later.mid")).unwrap();
+        room.draw(100);
+        room.click("Later");
+        room.until("the answer", |room| room.shows("Later.mid"));
+        assert_eq!(room.bench.state().session.name, None);
+        room.click(SONG);
+        assert!(room.w.query_by_label("Later").is_none(), "read again");
+        press(&mut room.w, Key::Escape);
+
+        // What plays is not replaced by a song of the list. A list that is
+        // open then closes, and does not open again by itself.
+        saved(dir, "Later", 2, None);
+        two_bars(&mut room);
+        room.pads();
+        assert!(room.enabled(SONG));
+        room.click(SONG);
+        assert!(room.w.query_by_label("Later").is_some());
+        room.play();
+        room.until("the song", |room| room.local().heard.is_some());
+        room.draw(30);
+        assert!(!room.enabled(SONG));
+        assert!(room.w.query_by_label("Later").is_none(), "the list is open while the song plays");
+        room.play();
+        room.until("the rest", |room| room.local() == OPEN);
+        room.draw(30);
+        assert!(room.enabled(SONG));
+        assert!(room.w.query_by_label("Later").is_none(), "the list opened by itself");
+        assert_eq!(room.value(SONG), "Untitled");
+
+        // While the song of ARRANGE plays on the recorder's side, the list
+        // waits too and the output does not. So only the page's own list is
+        // closed.
+        room.click(SONG);
+        assert!(room.w.query_by_label("Later").is_some());
+        room.bench.seen(|s| {
+            online(s);
+            s.session.playback = Playback::Playing;
+        });
+        room.draw(100);
+        assert!(!room.enabled(SONG) && !room.enabled("Save") && room.enabled("Sample rate"));
+        assert!(room.w.query_by_label("Later").is_none(), "the list of the songs is open");
+        room.click("Sample rate");
+        room.draw(200);
+        assert!(room.w.query_by_label("48000 Hz").is_some(), "the list of the rates was closed");
+    });
+}
+
+#[test]
+fn a_song_or_a_folder_of_songs_that_cannot_be_read_says_so() {
+    alone("a_song_or_a_folder_of_songs_that_cannot_be_read_says_so", file_and_null, |dir| {
+        saved(dir, "Night", 2, None);
+        fs::write(dir.join("songs/Bad.mid"), "no song").unwrap();
+        let mut room = Room::connected(dir);
+        let own = room.bench.state().session.song.bars();
+        room.click(SONG);
+        room.click("Bad");
+        room.until("the answer", |room| room.shows("Bad.mid"));
+        let session = room.bench.state().session.clone();
+        assert_eq!((session.name, session.song.bars()), (None, own));
+        // The folder cannot be read: the list says why where the songs would
+        // be. The built-in songs are still in it, and the page works.
+        fs::remove_dir_all(dir.join("songs")).unwrap();
+        fs::write(dir.join("songs"), "no folder").unwrap();
+        let folder = format!("{}: ", dir.join("songs").display());
+        room.click(SONG);
+        assert!(room.shows(&folder), "the reason");
+        assert!(room.w.query_by_label("Night").is_none());
+        room.click(JUNGLE_LINE);
+        room.until("the built-in song", |room| room.bench.state().session.song.bars() == 96);
+        // Save says why too, and the song is not taken for saved.
+        room.bench.kick(0, 0);
+        room.step();
+        assert!(!room.shows(&folder), "the list is closed");
+        type_name(&mut room, "Night");
+        room.click("Save");
+        room.until("the answer", |room| room.shows(&folder));
+        let session = room.bench.state().session.clone();
+        assert_eq!((session.name, session.unsaved), (None, true));
+    });
+}
+
 struct Tap(fs::File);
 
 impl Tap {
