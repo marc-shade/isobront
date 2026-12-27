@@ -3,6 +3,8 @@ pub mod capture;
 mod clock;
 mod hdmi;
 mod kit;
+#[cfg_attr(not(test), expect(dead_code, reason = "the sounds of a kit and the report of a song use it"))]
+mod measure;
 mod output;
 mod render;
 
