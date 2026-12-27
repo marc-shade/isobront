@@ -791,6 +791,12 @@ impl Room {
     fn shows(&self, text: &str) -> bool {
         self.w.query_all_by_label_contains(text).next().is_some()
     }
+    /// The pointer rests on this control, and its hint has these words.
+    fn hint_of(&mut self, name: &str, text: &str) -> bool {
+        self.w.get_by_label(name).hover();
+        self.w.run_steps(60);
+        self.shows(text)
+    }
     /// The bar at the top is the Tracker's. The page has a longer sentence
     /// that begins with these words, so they are looked for alone.
     fn has_bar(&self) -> bool {
@@ -2035,8 +2041,12 @@ fn a_song_is_saved_on_the_tracker_page_with_its_kit() {
             // A song that has no name yet has none to be saved under.
             assert_eq!(room.value(NAME), "");
             assert!(!room.enabled("Save"));
+            assert!(room.hint_of("Save", "Give the song a name first."));
             type_name(&mut room, " Night ");
             assert!(room.enabled("Save"));
+            let folder = library(dir).folder().display().to_string();
+            let hint = format!("Songs are MIDI files in {folder}. Arrange [6] has the same songs.");
+            assert!(room.hint_of("Save", &hint), "offline {offline}");
             room.click("Save");
             room.until("the message", |room| room.shows("Saved Night."));
             let session = room.bench.state().session.clone();
@@ -2053,11 +2063,14 @@ fn a_song_is_saved_on_the_tracker_page_with_its_kit() {
             assert_eq!(room.value(NAME), "Night");
             room.click("Factory");
             room.bench.kick(0, 4);
+            // A song that leaves the recorder's mixer alone is saved so.
+            room.bench.change(SongCommand::Moves { on: false });
             room.step();
             room.click("Save");
             room.until("the note", |_| library(dir).kit("Night") == Ok(Some(KitNote::BuiltIn)));
             room.until("the song", |room| !room.bench.state().session.unsaved);
             assert!(!room.shows("Replace"));
+            assert!(!library(dir).load("Night").unwrap().1, "the file lets the song move the mixer");
             // The field follows the song that is open.
             room.bench.change(SongCommand::New { confirmed: true });
             room.draw(40);
@@ -2185,6 +2198,9 @@ fn a_kit_whose_folder_cannot_be_noted_is_said_at_save() {
         room.step();
         room.click("Save");
         room.until("the message", |room| room.shows("Saved Night. The kit of \"Night\" is not noted: "));
+        // A save that left something undone is an error of the page, so the
+        // bar at the top says it too.
+        assert_eq!(room.w.query_all_by_label_contains("is not noted: ").count(), 2);
         // The song is saved all the same. The note of the save before would
         // name a kit that the song does not have any more, so it went.
         let session = room.bench.state().session.clone();
@@ -2319,6 +2335,18 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_
             save_as(&mut room, "Night");
             assert!(room.shows(&format!("The song Night notes the Factory kit. {NOT_KEPT}")));
             assert_eq!(note("Night"), Ok(Some(KitNote::BuiltIn)));
+            // A kit that cannot be noted: that page says so too, and the note
+            // of the save before, which names another kit, went.
+            let odd = dir.join(OsStr::from_bytes(b"elsewhere/No\xfftext"));
+            kit_at(&odd, 90);
+            press(&mut room.w, Key::Num8);
+            drop_on(&mut room, &odd);
+            room.until("the dropped folder", |room| room.shows("Loaded kit No?text."));
+            room.bench.kick(0, 12);
+            press(&mut room.w, Key::Num6);
+            save_as(&mut room, "Night");
+            assert!(room.shows("The kit of \"Night\" is not noted: "), "the page does not say it");
+            assert_eq!(note("Night"), Ok(None));
             drop(room);
 
             // A window that did not use the Tracker has no kit to note. The
@@ -2398,10 +2426,16 @@ fn a_saved_song_is_opened_from_the_list_with_its_kit() {
             // and with the kit that plays.
             room.click(SONG);
             room.click(TRIP_HOP_LINE);
-            room.until("the built-in song", |room| room.bench.state().session.song.bars() == 96);
+            room.until("the built-in song", |room| room.bench.state().session.song.to_midi() == TRIP_HOP);
             room.draw(40);
-            assert_eq!(room.bench.state().session.name, None);
+            // It moves no mixer, as a MIDI file that is dropped on the page.
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.name.as_deref(), session.moves), (None, false));
+            assert!(room.w.query_by_label("Save keeps this song under a name.").is_some());
             assert_eq!((room.value(SONG), room.value(KIT)), ("Untitled".to_owned(), "Bright".to_owned()));
+            room.click(SONG);
+            room.click(JUNGLE_LINE);
+            room.until("the other one", |room| room.bench.state().session.song.to_midi() == JUNGLE);
             // A song without a note leaves the kit as it is.
             room.click(SONG);
             room.click("Plain");
@@ -2410,6 +2444,9 @@ fn a_saved_song_is_opened_from_the_list_with_its_kit() {
             let session = room.bench.state().session.clone();
             assert_eq!((session.song.bars(), session.moves), (3, true));
             assert_eq!((room.value(SONG), room.value(KIT)), ("Plain".to_owned(), "Bright".to_owned()));
+            // The list marks the song that is open.
+            room.click(SONG);
+            assert!(room.lit("Plain") && !room.lit("Night"), "offline {offline}");
         }
     });
 }
@@ -2557,6 +2594,12 @@ fn a_song_of_the_list_says_what_was_changed_when_it_was_read() {
         room.click("Moved");
         room.until("the message", |room| room.shows(&format!("Opened Moved. {changes}")));
         assert_eq!(room.bench.state().session.name.as_deref(), Some("Moved"));
+        // The same file, dropped on the page, is a song without a name, and
+        // the page says the same of it.
+        drop_on(&mut room, &dir.join("songs/Moved.mid"));
+        room.until("the dropped file", |room| room.shows(&format!("MIDI import. {changes}")));
+        let session = room.bench.state().session.clone();
+        assert_eq!((session.name, session.moves), (None, false));
     });
 }
 
