@@ -37,6 +37,54 @@ says what to check, and it connects by itself when the recorder is back.
   [Sounds and files](../tracker/README.md#sounds-and-files) for what a kit folder is.
   In Arrange, click a bar on the ruler and choose **Play Song** to start
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
+- On the Tracker page the list **Song** names your saved songs, then
+  **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**. Choose one to open
+  it. To save, type a name in **Name** and click **Save**. The window says
+  `Saved NAME.` It asks first before it replaces the file of another song. The
+  list and **Save** wait while the song plays. ARRANGE and `vsctl song` use the
+  same songs: there is one library.
+- The list shows the name of the open song, or `Untitled`. It reads the folder
+  each time it opens. `Not saved.` beside **Save** means the song has edits that
+  are not saved. A saved song from the list gives `Opened NAME.` A built-in song
+  or a dropped MIDI file has no name, and the page says `Save keeps this song
+  under a name.` or what it changed in the file.
+- Before unsaved edits are lost the page asks `Discard the unsaved edits?` with
+  `Cancel and save to keep this song.` Choose **Cancel** or **Discard and
+  load**.
+- A song file that cannot be read says why, and the open song stays. If the
+  folder of songs cannot be read, the list says why, and the two built-in songs
+  stay. With no place for files at all, the reason stands in place of the list
+  and **Save**.
+- A saved song notes its kit, and opening it loads that kit:
+  - The note is a file of its own beside the song, `NAME.kit` beside
+    `NAME.mid`. A program that does not know it leaves it alone. The Atari reads
+    no such note: there a song is its MIDI file only.
+  - In a window that uses the Tracker, every **Save**, on the Tracker page and
+    in ARRANGE, notes the kit that plays. In ARRANGE, a kit with one changed
+    sound gives `The song NAME notes the kit KIT. The single sound on a lane is
+    not kept.`
+  - A window that has not used the Tracker yet has loaded no kit. A **Save** in
+    ARRANGE there keeps the song's note, and under a new name the song takes the
+    note with it. A song without a note leaves none on a file that it replaces.
+    `vsctl song save` does the same.
+  - If a note cannot be written or carried, the song is saved without a note,
+    and the note of a replaced file does not stay. The Tracker page says
+    `Saved NAME. The kit of "NAME" is not noted: REASON`. ARRANGE shows the part
+    from `The kit of "NAME"` on. `vsctl song save` prints `Saved PATH.` and then
+    that part, and ends with code 0. If the older note cannot be taken away
+    either, the message says `The note that was there before stays.`
+  - The kit is loaded whichever page or command opened the song. If you have
+    not used the Tracker in this window yet, the kit is there when you first do.
+  - A song saved with the built-in kit brings the built-in sounds back.
+  - If you changed one sound by dropping a WAV, the kit is noted without it, and
+    **Save** says so: `Saved NAME with the kit KIT. The single sound on a lane
+    is not kept.` For the built-in sounds these messages say `the Factory kit`.
+  - Opening a song does not change the kit that is kept for the next start. Only
+    the **Kit** list, a dropped kit folder and **Factory** do that.
+
+  A song without a note leaves the kit as it is. If the noted folder is gone or
+  holds no kit, the built-in sounds play. The window says so and names the
+  reason below the **Kit** list.
 - Use **Tracker with VS-1680** or press **8** in the connected window.
   To take the offline editor online, stop preview and click **Connect VS-1680**.
   On the Tracker page the bar at the top is the Tracker's: **Play**, **Stop**,
@@ -132,7 +180,9 @@ The ARRANGE page is a sequencer: 16 channels by bars.
   mixer. It is off for files of other programs.
 
 Songs are MIDI files that the Atari version opens too, up to 128 bars and 4096
-events. A save says when a song is larger than that.
+events. A save says when a song is larger than that. The **Song** list on the
+Tracker page shows the same songs, and a Save here looks after the kit note too
+(section 2).
 
 ## 7. The recorder itself (SESSION)
 
@@ -297,12 +347,14 @@ program.
 | What | Where | Atari file |
 |---|---|---|
 | Songs | `~/.local/share/vs-studio/songs` | MIDI files of the Atari's sequencer |
+| The kit of a saved song | `NAME.kit` beside `NAME.mid` | none |
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
 | Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, its kit, and whether its song starts again at its end | `~/.config/vs-studio/settings.json` | none |
 
-Each save keeps the file from before with the ending `.bak`.
+Each save keeps the file from before with the ending `.bak`. A kit note has no
+such copy.
 
 ## 12. From a terminal
 
@@ -319,6 +371,9 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
   and with files in the place of outputs.
 
 - Physical Tracker passes on the Mac Pro and VS-1680 still need a bench check.
+
+- No song is deleted or renamed in the window. If you remove a song file by
+  hand, its kit note stays as a small file.
 
 - The **Kit** list was tried with small kits made for the tests, a model of
   the Mikro and files in the place of outputs. Nobody chose a kit there by ear.

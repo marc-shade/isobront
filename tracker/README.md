@@ -10,7 +10,7 @@ From a local release folder, run `bin/vs-studio --offline`. This opens Tracker w
 2. Under **Stereo out**, select **HDMI** for a display or TV. Check its name and start at a low volume. For speakers connected to the computer, select **RCA line** and the desired PCM.
 3. Click the top **Play** triangle or **Play mix** to hear the full song. Use **Space** to toggle playback, **P** to play and **S** to stop. The top square and **Stop audio** end the same preview. At its end the song starts again. **LOOP SONG** switches that off and on, also while the song plays: without it the song ends at its end. The choice is kept for the next start. **Loop bar** and **Solo lane** repeat the selected bar in any case. **Hear pair** plays the two selected lanes.
 4. Select a cell. Try **Break**, click a section in the waveform to audition it, or right-click a section to hear it backwards. Press **Enter** to put the selection in the song. On the grid, right-click clears a cell.
-5. Press **6** for Arrange. Give the song a new name and use **Save**. Press **8** to come back. **Export WAV + MIDI** works even with no audio device. It writes a new folder and shows its location.
+5. Type a new name in **Name** and click **Save**. The list **Song** opens it again. **Export WAV + MIDI** works even with no audio device. It writes a new folder and shows its location.
 
 ## Listen over HDMI
 
@@ -60,7 +60,24 @@ On Linux the **Kit** list above the sounds names every kit folder in `~/Music/Tr
 
 Trim a break to its exact endpoints before loading `04.wav`. Use at least 512 frames. Keys 60 through 75 pick the 16 equal slices in order. Keys 76 through 91 reverse the corresponding slices. Slices play at their original rate. The gate controls how long each can ring. The preview mix pans and soft-limits the parts. In Individual mode each side carries only its own lane.
 
-**Save** in Arrange stores the MIDI song. **Export WAV + MIDI** also preserves the loaded custom sounds as mono float WAVs in `kit/`. Reopen the MIDI and drop that kit folder to restore them. MIDI alone carries no samples. With the factory kit, use **Factory** to reproduce the built-in sounds.
+The list **Song** on the Tracker page names the saved songs, then **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**. The field **Name** and the button **Save** store the open song. **Save** asks before it replaces the file of another song. The list and **Save** wait while the song plays. It is one library: ARRANGE and `vsctl song` open and save the same files.
+
+The list shows the name of the open song, or `Untitled`, and reads the folder each time it opens. `Not saved.` means the song has edits that are not saved. A saved song from the list gives `Opened NAME.` A built-in song or a dropped MIDI file has no name, and the page says `Save keeps this song under a name.` or what it changed in the file. Before unsaved edits are lost the page asks `Discard the unsaved edits?` with `Cancel and save to keep this song.` and the buttons **Cancel** and **Discard and load**. A song file that cannot be read says why, and the open song stays. If the folder of songs cannot be read, the list says why, and the built-in songs stay. With no place for files at all, the reason stands in place of the list and **Save**.
+
+A saved song notes its kit:
+
+- The note is a file of its own beside the song: `NAME.kit` beside `NAME.mid`. A program that does not know it leaves it alone. The Atari reads no such note. There a song is its MIDI file only.
+- In a window that uses the Tracker, every **Save**, on the Tracker page and in ARRANGE, notes the kit that plays. In ARRANGE, a kit with one changed sound gives `The song NAME notes the kit KIT. The single sound on a lane is not kept.`
+- A window that has not used the Tracker yet has loaded no kit. A **Save** in ARRANGE there keeps the song's note, and under a new name the song takes the note with it. A song without a note leaves none on a file that it replaces. `vsctl song save` does the same.
+- If a note cannot be written or carried, the song is saved without a note, and the note of a replaced file does not stay. The Tracker page says `Saved NAME. The kit of "NAME" is not noted: REASON`. ARRANGE shows the part from `The kit of "NAME"` on. `vsctl song save` prints `Saved PATH.` and then that part, and ends with code 0. If the older note cannot be taken away either, the message says `The note that was there before stays.`
+- The window loads the kit when a song with a note becomes the open song, whichever page or command opened it. If the window has not used the Tracker yet, the kit is there when you first use it.
+- The built-in kit is noted too. Such a song brings the built-in sounds back.
+- A kit with one sound changed by a dropped WAV is noted without that sound. **Save** says so: `Saved NAME with the kit KIT. The single sound on a lane is not kept.` For the built-in sounds these messages say `the Factory kit`.
+- Opening a song does not change the kit that is kept for the next start. Only the **Kit** list, a dropped kit folder and **Factory** do that.
+
+A song without a note leaves the kit as it is. If the noted folder is gone or holds no kit, the built-in sounds play. The window says so and names the reason below the **Kit** list.
+
+**Save** stores the MIDI song and notes its kit, not the samples. **Export WAV + MIDI** also preserves the loaded custom sounds as mono float WAVs in `kit/`. Reopen the MIDI and drop that kit folder to restore them. MIDI alone carries no samples. With the factory kit, use **Factory** to reproduce the built-in sounds.
 
 Linux stores songs and exports under `~/.local/share/vs-studio/songs` and `~/.local/share/vs-studio/prints` by default. An absolute `VS_STUDIO_DATA_DIR` replaces the base folder. Otherwise `XDG_DATA_HOME` is respected. Each export has a stereo `Mix.wav`, eight mono WAVs, four stereo `Pair-*.wav` files, `SONG1.MID` and a `session.json` manifest written last. A missing manifest means the export did not finish. The 24-bit WAVs share the same start and duration including a 750 ms release tail. The two-second recording lead is added only during a synchronized pass.
 
@@ -77,7 +94,7 @@ The two digital input channels appear as IN 09 and IN 10 in VS Studio and DIGITA
 
 ## Send a mix or separate lanes to the VS-1680
 
-Open **Tracker with VS-1680** from the desktop or run `vs-studio --tracker`. If VS Studio already owns MIDI this opens Tracker in that window. **8** does the same from any page. In an offline window, stop the preview and click **Connect VS-1680** to keep the song, edits, undo history and kit in the same window. If another window already has the connection, the offline editor keeps its song. Save it in Arrange (**6**) and open it in the connected window. Export and reload the kit too if you changed samples. A control socket can operate the mixer, but synchronized recording requires the window that owns MIDI and the local audio clock.
+Open **Tracker with VS-1680** from the desktop or run `vs-studio --tracker`. If VS Studio already owns MIDI this opens Tracker in that window. **8** does the same from any page. In an offline window, stop the preview and click **Connect VS-1680** to keep the song, edits, undo history and kit in the same window. If another window already has the connection, the offline editor keeps its song. Click **Save** and choose the song in the **Song** list of the connected window. Its kit comes with it. A single sound that you dropped on a lane does not: export, and drop the exported kit folder there. A control socket can operate the mixer, but synchronized recording requires the window that owns MIDI and the local audio clock.
 
 Choose the output under **Stereo out** and a mode under **Send to VS-1680**. HDMI lets you hear the selection without a recording. Use **RCA line** or **S/PDIF** to send audio to the recorder. **Play mix** always previews the stereo master. **Hear output** or **Hear pair** previews the selected transfer.
 
@@ -163,4 +180,4 @@ To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the a
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list.
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file.

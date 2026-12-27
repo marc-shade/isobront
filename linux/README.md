@@ -34,7 +34,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 
 | Control | Use |
 |---|---|
-| TRACKER, key `8` | Eight lanes, bar editing, mono or stereo mixdown and separate tracks. On this page the top bar is the Tracker's, also when the recorder is connected: **Play**, **Stop**, Space, `P` and `S` start and stop the song on this computer, like **Play mix**, and Play never goes to the recorder. The other transport keys do nothing there. The recorder has the bar there only while it is known to run, while it asks before recording, and while a pass to it is cued, so that Stop reaches it. While the recorder has not shown that it stands still, Stop in the Tracker's bar is sent to it too. The gamepad follows the bar: its Play, Stop and Play / Stop work the song on this computer, and its locators do nothing then. The **Open Tracker offline** desktop action gives the top transport to the sampler on every page. |
+| TRACKER, key `8` | Eight lanes, bar editing, mono or stereo mixdown and separate tracks. On this page the top bar is the Tracker's, also when the recorder is connected: **Play**, **Stop**, Space, `P` and `S` start and stop the song on this computer, like **Play mix**, and Play never goes to the recorder. The other transport keys do nothing there. The recorder has the bar there only while it is known to run, while it asks before recording, and while a pass to it is cued, so that Stop reaches it. While the recorder has not shown that it stands still, Stop in the Tracker's bar is sent to it too. The gamepad follows the bar: its Play, Stop and Play / Stop work the song on this computer, and its locators do nothing then. The **Open Tracker offline** desktop action gives the top transport to the sampler on every page. The list **Song**, the field **Name** and **Save** open and save songs there: see [Songs as files](#songs-as-files). |
 | Fader, pan | drag; Shift for fine; wheel or arrow keys for single steps; double-click for 0 dB or centre |
 | Number at the top of a strip, left and right arrow | select the strip for the panel below |
 | EQ / FX, key `E` | open or close that panel: phase, fader group, EQ, sends, inserts |
@@ -163,7 +163,8 @@ file and loaded again at the next start, also for the pads of the Mikro.
 start leaves the built-in sounds: the window says so once on the page that is
 open, and below the list until you choose a kit. A single WAV on a lane is not
 kept, and the list then names the kit with "(changed)". While the song plays the
-list waits, as **Factory** does.
+list waits, as **Factory** does. A saved song loads the kit noted for it, and
+that does not change the kit kept here: see [Songs as files](#songs-as-files).
 
 A click on an output, a name, a display or a sample rate is a choice, also when
 it was selected already. With two windows the last click counts. A name that you
@@ -192,6 +193,39 @@ asks first in the window and needs `--yes` in `vsctl song save`; the file of
 the song that is open is saved again without a question. Files of other
 programs open with their notes moved to the nearest tick; the window says how
 many moved, and when a file holds more tracks than its header counts.
+
+It is one library. ARRANGE, `vsctl song` and the TRACKER page open and save the
+same files. On the TRACKER page the list **Song** names the saved songs, then
+**Jungle 172 (built-in)** and **Trip hop 84 (built-in)**, and the field **Name**
+with the button **Save** stores the open song. The list and **Save** wait while
+the song plays, and **Save** asks before it replaces the file of another song.
+
+A saved song notes its kit:
+
+- The note is a file of its own, `NAME.kit` beside `NAME.mid`. A program that
+  does not know it leaves it alone. The Atari version reads no such note: there
+  a song is its MIDI file only.
+- In a window that uses the Tracker, every Save, on the TRACKER page and in
+  ARRANGE, notes the kit that plays.
+- A window that has not used the Tracker yet has loaded no kit. A Save in
+  ARRANGE there keeps the song's note, and under a new name the song takes the
+  note with it. A song without a note leaves none on a file that it replaces.
+  `vsctl song save` does the same.
+- The window loads the kit when a song with a note becomes the open song,
+  whichever page or command opened it. In a window that has not used the Tracker
+  yet, the kit is there when the Tracker is first used.
+- The built-in kit is noted too, and such a song brings the built-in sounds back.
+- A kit with one sound changed by a dropped WAV is noted without that sound, and
+  Save says so.
+- Opening a song does not change the kit that is kept for the next start. Only
+  the **Kit** list, a dropped kit folder and **Factory** do.
+
+The [guide](GUIDE.md#2-read-the-window) says what the page tells you, also when
+a song or its note cannot be read or written.
+
+A song without a note leaves the kit as it is. A noted folder that is gone or
+holds no kit gives the built-in sounds: the window says so and names the reason
+below the **Kit** list.
 
 ## Command line
 
@@ -328,7 +362,8 @@ on the kernel's loopback card (`crates/vsctl/tests/loopback.rs`). It was not
 tried with an audio interface, a digital signal, a Mac Pro or a power cut.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
-or clear a bar of the song, and it cannot choose the Tracker's kit. The gamepad was tried with a virtual one through
+or clear a bar of the song, and it cannot choose the Tracker's kit: `song open`
+only brings the kit noted for the song. The gamepad was tried with a virtual one through
 the kernel's joystick device, and its reader with a real one: see
 `HARDWARE.md`. Of mixers with faders, only the Akai MIDImix with the numbers it
 is delivered with is known here: there is no table for other ones. It is read from `/dev/input/js0` to `js7`, which Linux has and
@@ -342,6 +377,8 @@ the commands, `tests/model.rs` tries one of each kind, not every value.
 
 Known limits:
 
+- No song is deleted or renamed in the window. The kit note of a song that was
+  removed by hand stays as a small file.
 - While the recorder records, nothing is read from it. A fader of the MIDImix
   then passes the value that was heard last. If somebody moved the recorder's
   own fader meanwhile and the recorder did not send that as a control change,
