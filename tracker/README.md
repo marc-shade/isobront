@@ -168,13 +168,60 @@ bin/vs-tracker report jungle.txt
 bin/vs-tracker report jungle.txt --json
 ```
 
-`kit` tells of each sound its length, level and notes, where its energy is, and the tempo of the break. Without `--kit` it is the built-in kit. `kit --list` prints the names of the **Kit** list. `report` measures a whole song and then each 8 bars of it: the levels of the lanes and of the mix, the limiter, repeated bars, cut notes, kicks that sound with a bass, and notes of two lanes that clash: first those a semitone apart, then the major sevenths. It takes the same songs and the same kit as `export`, and refuses what `export` refuses. Both calculate at 44.1 kHz, whatever `--rate` says, and open no output. `--json` prints the same numbers as one JSON value. The text shows 8 clashes and sevenths and 8 cut notes of a part, the JSON all.
+`kit` tells of each sound its length, level and notes, where its energy is, and the tempo of the break. Without `--kit` it is the built-in kit. `kit --list` prints the names of the **Kit** list. `report` measures a whole song and then each 8 bars of it: the levels of the lanes and of the mix, the limiter, repeated bars, notes whose sound is over before their gate, cut notes, kicks that sound with a bass, and notes of two lanes that clash: first those a semitone apart, then the major sevenths. It takes the same songs and the same kit as `export`, and refuses what `export` refuses. Both calculate at 44.1 kHz, whatever `--rate` says, and open no output. `--json` prints the same numbers as one JSON value. The text shows 8 clashes and sevenths and 8 cut notes of a part, the JSON all.
 
 **Not sure** stands beside a note when much of the sound is noise, when two keys are neighbours, or when the strongest tone is more than 35 cents from its key. A lane without a sure note takes no part in the search for clashes, and the report names it. The notes are the tones that are strong in a sound, down to 7 dB below the strongest. A tone 19, 28, 31 or 34 semitones above another one counts as its overtone. It is told and takes no part in a clash, and a real note at such a distance is taken for one too. The tempo of a break is exact for its length. It is sure when at least 4 of the 16 slices begin with a hit, and these are three quarters of all hits or of the slices. The report measures. It does not know whether a song is good.
 
 The exit code is 0 for done, 1 for not done or not all of it, 2 for a command line that is not understood and 3 for a song text with faults. With 3 nothing was written and no output was opened.
 
 Export requires a new folder. `play` and `listen` use the preview mix unless `--pair 1` through `--pair 4` selects an isolated stereo pair. Stop the sampler with **Ctrl+C**. The digital option requests a two-channel PCM at the song rate, disables ALSA rate conversion and requires an `iec958`, `spdif` or explicit `hw:` device. Verify that a hardware name actually selects the optical connector. A desktop mixer can hold that device open. Resolve that conflict before recording. A playback error never switches the device automatically. Check the negotiated format displayed by Tracker. A 16-bit output cannot preserve a 24-bit export's full resolution.
+
+## A contest of AI programs
+
+`contest/contest.py` lets several AI programs each write a song for the same brief. They judge the songs without names, and you have the last word. It needs Python 3.12, bubblewrap (`bwrap`), `vs-tracker` on the search path, and the AI programs with their own sign-ins. **It spends what their accounts allow.** The makers of these programs get your brief, the guide, and the names of the kit and of its sounds.
+
+A brief is a text file that you write. The lines with a word at their beginning come first, and the style comes below them. The tempo and the length are one number or a range, and every song has to keep to them. `rounds` and `repairs` are 3 when they are not there.
+
+```text
+tempo 80-90
+bars 48-64
+kit Factory kit
+rounds 3
+repairs 3
+Slow and heavy, with drums far away.
+The melody comes late, and comes back changed.
+```
+
+These commands start in the folder `tracker`. With a link to `contest.py` in a folder of your search path they start everywhere. Begin with `trial`, which says whether the programs are signed in and what they can see.
+
+```sh
+contest/contest.py trial
+contest/contest.py run "Night bus" --brief brief.txt
+contest/contest.py rank "Night bus" B A C
+```
+
+`run` first looks for the programs, the kit and the names in the song library. Then it says what it read in the brief and how many answers it asks for, and begins on your word. Three programs with 3 rounds and 3 repairs give 12 answers when nothing has a fault, and 48 at most.
+
+It gives each program the guide, the table of the kit's sounds, the numbers of the two built-in songs for a comparison, and the brief. From round 2 on the program also gets its own last song and the report of it. An answer with faults goes back with its faults, at most `repairs` times in a round. The last song without a fault counts.
+
+A program that ends with an error is asked three times. One that is late or whose answer is empty is asked once, because that can cost as much as a song. Neither uses up a repair. If there is still no answer, `run` stops and says so. The same command goes on where it was, also after **Ctrl+C**, and pays for no answer twice. With `--as-is` it goes on with the songs that are there, and asks for none that failed.
+
+After the last round each song gets a letter by lot. It loses its title, its comments and the names of its patterns, because a program can sign its work there. All songs get the same loudness. `run` writes them into the page `results.html`, puts them into the song library as `Contest Night bus A` and so on, and lets each program rank all of them with one sentence for each. No program is told that one of the songs is its own. The page is there before the programs judge, so you can listen meanwhile. `rank` enters your ranking, once. Only then the page names the makers. It shows all rankings side by side, and for each song the rounds, the faults, the time and the tokens. To rank before all programs have judged, stop `run` with **Ctrl+C**, enter your ranking, and start `run` again.
+
+A contest is a folder in `~/Music/Tracker-Contests`, or in the folder behind `--folder`. It keeps every prompt and every answer, and only you can read it. Its folders `work` and `judges` and its file `sealed.json` tell who made which song: look into them after your ranking.
+
+The programs stand in `contest/contestants.json`. A `contestants.json` in the folder of the contests, or the file behind `--contestants`, takes its place: for another model, another account, or one more program. An entry has these fields:
+
+- `name`, and `command` as a list of words.
+- `kind`: how the program takes the prompt and gives the answer. `claude`, `codex` and `agy` are the forms of Claude Code, Codex and Antigravity. A program of the kind `text` reads the prompt and prints the song.
+- `reads`: what the program may read of your home folder. `keeps`: what it may also change, which is its sign-in. `covers`: what it finds empty in both, for example your own instructions and your older sessions.
+- `keyring`: the marks of the entry in the keyring of the desktop that holds its sign-in, as Antigravity has one. The program can read and renew this entry and sees no other. This needs `xdg-dbus-proxy`.
+- `env`: variables for the program. `minutes`: how long an answer may take, 30 when it is not there. A contest keeps its own copy of the list: change `minutes` there when a program was late, and go on.
+- `tools`: what the program can use beside its model, in words for the page. The commands in the list switch off what they can. What is left: nothing for Claude Code, small calculations in JavaScript for Codex, and the search in the web, sub-agents and pictures for Antigravity. The task asks all of them to work without tools.
+
+Each program runs in a box of bubblewrap. It sees the system, an empty folder, and of your home folder only what its entry names. It keeps the network, because its model is there. `trial` tries whether a program is closed: it hides two secret words and asks for them, and then it asks for the instructions about you. It compares the answer with your own instructions and shows how it begins. That costs two calls for each program. `--open` runs the programs without the box, and the page says so.
+
+One contest is one song of each program. Another try can end in another order. The judges read notes and measured numbers, and hear nothing.
 
 ## Build and reproduce
 
@@ -188,7 +235,7 @@ cargo build --workspace --release --locked
 target/release/vs-studio --offline
 ```
 
-Run the following checks from the source root with an owned TOS ROM in `TOS_ROM`. The Hatari runs use working copies of the images and a private X display. The audio checks require NumPy. The optional live MIDI test requires the Linux ALSA sequencer. It creates a temporary software port and sends notes only to the sampler using a file PCM. No hardware recording is part of these checks.
+Run the following checks from the source root with an owned TOS ROM in `TOS_ROM`. The Hatari runs use working copies of the images and a private X display. The audio checks require NumPy. The optional live MIDI test requires the Linux ALSA sequencer. It creates a temporary software port and sends notes only to the sampler using a file PCM. No hardware recording is part of these checks. The tests of the contest run inside `cargo test`: they call no AI program, and they need Python 3.12 with PyGObject, bubblewrap, `dbus-daemon` and `xdg-dbus-proxy`.
 
 ```sh
 python3 test_tracker_hatari.py
@@ -212,4 +259,4 @@ To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the a
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.`
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.` The contest was tried with programs that stand in for the AI programs, not yet with these.

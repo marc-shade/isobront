@@ -751,6 +751,7 @@ Reese      4      #      #    0
 Keys       6      #      #    1
 Air        4      #      #    0
 Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Loudness:     # LUFS
 Limiter: 1 dB or more in # % of the time, at most   # dB
 Kick: 10 of 20 sound with Sub (bars 1-10), 0 with Reese
 Seventh: Reese F#2 with Keys F3, 4 times in bars 2-4, 6, for 4 rows in all: F#2 and F3
@@ -767,6 +768,7 @@ Reese      4      #      #    0
 Keys       6      #      #    1
 Air        2      #      #    0
 Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Loudness:     # LUFS
 Limiter: 1 dB or more in # % of the time, at most   # dB
 Kick: 8 of 16 sound with Sub (bars 1-8), 0 with Reese
 Seventh: Reese F#2 with Keys F3, 4 times in bars 2-4, 6, for 4 rows in all: F#2 and F3
@@ -783,6 +785,7 @@ Reese      0      -      -    0
 Keys       0      -      -    0
 Air        2      #      #    0
 Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above
+Loudness:     # LUFS
 Limiter: 1 dB or more in # % of the time, at most   # dB
 Kick: 2 of 4 sound with Sub (bars 9-10), 0 with Reese
 
@@ -805,7 +808,7 @@ The report measures. It does not know whether a song is good.
             told.extend([&level["peak_db"], &level["level_db"]]);
         }
         told.extend(mix["bands_percent"].as_array().unwrap());
-        told.extend([&mix["limited_percent"], &mix["limited_most_db"]]);
+        told.extend([&mix["loudness_lufs"], &mix["limited_percent"], &mix["limited_most_db"]]);
     }
     assert_eq!(numbers, told.into_iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>());
 }
@@ -866,6 +869,7 @@ fn the_report_of_a_song_with_almost_nothing_in_it() {
     let (text, _) = layout(&desk.run(&["report", "one.txt"]).1);
     let part = lanes("Kick       1      #      #    0\n")
         + "Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 4000, # % above\n\
+           Loudness:     # LUFS\n\
            Limiter: 1 dB or more in # % of the time, at most   # dB\n\
            Kick: 0 of 1 sound with Sub, 0 with Reese\n";
     assert_eq!(text, format!("{}{}\n{part}{end}", head(2), map("x").collect::<String>()));

@@ -230,6 +230,12 @@ fn the_notes_of_a_sound_are_told_with_how_sure_they_are() {
     ] {
         assert_eq!(verdict(samples), "no clear note");
     }
+    // A short bass whose attack is stronger than its note. The guide says so.
+    let bass = sine(43.65, 0.25, 0.2).into_iter().zip(&hiss).enumerate();
+    let struck = bass.map(|(i, (x, y))| if i < RATE as usize / 20 { 0.9 * *y as f32 } else { x });
+    assert_eq!(verdict(struck.collect()), "no clear note");
+    let guide = include_str!("../src/guide.md");
+    assert!(guide.contains("`no clear note`: a drum, noise, a short bass with a hard attack, "));
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use std::{
     array,
     f64::consts::{PI, TAU},
+    ops::Range,
     sync::OnceLock,
 };
 
@@ -124,6 +125,95 @@ impl Bands {
     }
 }
 
+/// Two poles and two zeros. The numbers of the last two samples are held.
+struct Filter {
+    b: [f64; 3],
+    a: [f64; 2],
+    held: [f64; 2],
+}
+
+impl Filter {
+    /// The response of a filter whose table is for 48,000 Hz, at our rate.
+    fn new(b: [f64; 3], a: [f64; 3]) -> Self {
+        // From powers of 1/z to powers of w = (1 - 1/z) / (1 + 1/z), and back. At the tone f,
+        // w is i * tan(PI * f / rate): the ratio of the two tangents at the corner of the filter
+        // takes w from one rate to the other.
+        let turned = |[x, y, z]: [f64; 3]| [x + y + z, 2.0 * (x - z), x - y + z];
+        let corner = libm::sqrt(turned(a)[0] / turned(a)[2]);
+        let ratio = corner / libm::tan(libm::atan(corner) * 48000.0 / f64::from(RATE));
+        let moved = |c| {
+            let [x, y, z] = turned(c);
+            turned([x, y * ratio, z * ratio * ratio])
+        };
+        let (b, [first, a @ ..]) = (moved(b), moved(a));
+        Self { b: b.map(|x| x / first), a: a.map(|x| x / first), held: [0.0; 2] }
+    }
+
+    fn next(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.held[0];
+        self.held = [self.b[1] * x - self.a[0] * y + self.held[1], self.b[2] * x - self.a[1] * y];
+        y
+    }
+}
+
+/// How loud a stereo sound seems, after ITU-R BS.1770: with less of the low
+/// tones and more of the high ones, and without the time in which it is silent
+/// or far softer than the rest.
+pub(crate) struct Loudness {
+    /// For each side the head, which makes high tones louder, and the ear, which hears low ones less.
+    sides: [[Filter; 2]; 2],
+    /// The energy of both sides in each step, and in the one that has begun.
+    steps: Vec<f64>,
+    begun: (u64, f64),
+}
+
+impl Loudness {
+    /// 100 ms. A block has four, and the next block begins one later.
+    const STEP: u64 = RATE as u64 / 10;
+
+    pub(crate) fn new() -> Self {
+        let side = || {
+            [
+                Filter::new(
+                    [1.53512485958697, -2.69169618940638, 1.19839281085285],
+                    [1.0, -1.69065929318241, 0.73248077421585],
+                ),
+                Filter::new([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621]),
+            ]
+        };
+        Self { sides: [side(), side()], steps: Vec::new(), begun: (0, 0.0) }
+    }
+
+    pub(crate) fn push(&mut self, sides: [f64; 2]) {
+        for (filters, x) in self.sides.iter_mut().zip(sides) {
+            let x = filters.iter_mut().fold(x, |x, filter| filter.next(x));
+            self.begun.1 += x * x;
+        }
+        self.begun.0 += 1;
+        if self.begun.0 == Self::STEP {
+            self.steps.push(self.begun.1);
+            self.begun = (0, 0.0);
+        }
+    }
+
+    /// The loudness of these frames, in LUFS with one decimal. None when no
+    /// block of them is above -70.
+    pub(crate) fn between(&self, frames: Range<u64>) -> Option<f64> {
+        let steps = frames.start.div_ceil(Self::STEP) as usize..(frames.end / Self::STEP) as usize;
+        let block = |steps: &[f64]| steps.iter().sum::<f64>() / (4 * Self::STEP) as f64;
+        let blocks: Vec<f64> = self.steps.get(steps)?.windows(4).map(block).collect();
+        // The mean of the blocks with more energy than this.
+        let mean = |least: f64| {
+            let loud: Vec<f64> = blocks.iter().copied().filter(|&energy| energy > least).collect();
+            (!loud.is_empty()).then(|| loud.iter().sum::<f64>() / loud.len() as f64)
+        };
+        let silence = libm::pow(10.0, (-70.0 + 0.691) / 10.0);
+        // 10 below the mean is a tenth of its energy.
+        let energy = mean(silence.max(mean(silence)? / 10.0))?;
+        Some((10.0 * (10.0 * libm::log10(energy) - 0.691)).round() / 10.0 + 0.0)
+    }
+}
+
 /// Whole percent of the sum. None when there is no energy.
 pub(crate) fn percent(parts: [f64; 5]) -> Option<[u32; 5]> {
     let sum: f64 = parts.iter().sum();
@@ -213,6 +303,85 @@ mod tests {
             let share = parts[band] / parts.iter().sum::<f64>();
             assert!(share >= 0.98, "{hz} Hz has {share} in band {band}");
         }
+    }
+
+    /// The loudness of a part of a stream with a sound on each side.
+    fn loudness([left, right]: [&[f64]; 2], part: Range<usize>) -> Option<f64> {
+        let mut loudness = Loudness::new();
+        left.iter().zip(right).for_each(|(&left, &right)| loudness.push([left, right]));
+        loudness.between(part.start as u64..part.end as u64)
+    }
+
+    /// Of the whole stream, within a tenth.
+    #[track_caller]
+    fn seems([left, right]: [&[f64]; 2], expected: f64) {
+        let lufs = loudness([left, right], 0..left.len()).expect("a loudness");
+        assert!((lufs - expected).abs() < 0.1001, "{lufs}, not {expected}");
+    }
+
+    #[test]
+    fn a_sine_is_as_loud_as_the_standard_says() {
+        // "If a 0 dB FS, 997 Hz sine wave is applied to the left, centre, or right channel
+        // input, the indicated loudness will equal -3.01."
+        let (sound, silence) = (sine(997.0, 1.0, 44100), vec![0.0; 44100]);
+        for sides in [[&sound[..], &silence], [&silence, &sound]] {
+            assert_eq!(loudness(sides, 0..44100), Some(-3.0));
+        }
+        assert_eq!(loudness([&sound, &sound], 0..44100), Some(0.0));
+        let soft = sine(997.0, 0.1, 44100);
+        assert_eq!(loudness([&soft, &soft], 0..44100), Some(-20.0));
+        assert_eq!(loudness([&silence, &silence], 0..44100), None);
+    }
+
+    #[test]
+    fn low_tones_seem_softer_and_high_ones_louder() {
+        // What the two filters of the standard, in its table for 48,000 Hz, do to a sine.
+        let power = |c: [f64; 3], w: f64| {
+            let [x, y, z] = c;
+            x * x + y * y + z * z + 2.0 * (x * y + y * z) * w.cos() + 2.0 * x * z * (2.0 * w).cos()
+        };
+        for hz in [25.0, 38.0, 60.0, 100.0, 400.0, 1700.0, 3000.0, 10000.0] {
+            let w = TAU * hz / 48000.0;
+            let gain = power([1.53512485958697, -2.69169618940638, 1.19839281085285], w)
+                / power([1.0, -1.69065929318241, 0.73248077421585], w)
+                * power([1.0, -2.0, 1.0], w)
+                / power([1.0, -1.99004745483398, 0.99007225036621], w);
+            let sound = sine(hz, 0.5, 2 * 44100);
+            // On both sides the energy is that of one side at full scale, a quarter of it each time.
+            seems([&sound, &sound], 10.0 * (0.25 * gain).log10() - 0.691);
+        }
+    }
+
+    #[test]
+    fn silence_and_what_is_far_softer_do_not_count() {
+        let sound = |amplitude: f64| sine(997.0, amplitude, 441_000);
+        let of = |parts: &[f64]| {
+            let x: Vec<f64> = parts.iter().flat_map(|&amplitude| sound(amplitude)).collect();
+            loudness([&x, &x], 0..x.len()).unwrap()
+        };
+        // 97 whole blocks of 400 ms, and three that end in what follows: 98.5 parts of 100.
+        assert_eq!(of(&[1.0, 0.0]), -0.1);
+        assert_eq!(of(&[0.0, 1.0]), -0.1);
+        // 20 dB softer is too soft to count, 6 dB softer counts: 97 blocks at 1, 97 at 1/4, and
+        // three between them, of 197.
+        assert_eq!(of(&[1.0, 0.1]), -0.1);
+        assert_eq!(of(&[1.0, 0.5]), -2.0);
+        // Below -70 nothing counts.
+        let [soft, softer] = [0.0004, 0.0003].map(sound);
+        assert_eq!(loudness([&soft, &soft], 0..441_000), Some(-68.0));
+        assert_eq!(loudness([&softer, &softer], 0..441_000), None);
+    }
+
+    #[test]
+    fn a_part_has_the_loudness_of_its_own_time() {
+        let mut x = sine(997.0, 1.0, 88200);
+        x.extend(sine(997.0, 0.1, 88200));
+        let part = |part| loudness([&x, &x], part);
+        assert_eq!((part(0..88200), part(88200..176_400)), (Some(0.0), Some(-20.0)));
+        // Only whole steps of 100 ms that lie in the part: four make a block.
+        assert_eq!((part(4410..4 * 4410), part(4410..5 * 4410)), (None, Some(0.0)));
+        assert_eq!((part(4411..5 * 4410), part(4410..5 * 4410 - 1)), (None, None));
+        assert_eq!((part(0..0), part(176_400..176_400)), (None, None));
     }
 
     #[test]
