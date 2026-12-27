@@ -33,10 +33,12 @@ any sound in any lane. `vs-tracker kit` tells what they are like.
   whatever its key is.
 - The gate is the length of a note. When it is over the sound fades, in the
   time of the table. A sound that is shorter than its gate ends by itself.
-  No sound is repeated to fill a gate.
+  No sound is repeated to fill a gate. A gate may reach into the next bar,
+  whatever plays there.
 - Another key plays the same sound faster or slower. 12 keys up it is twice as
-  fast and half as long, 12 keys down half as fast and twice as long. A sound
-  that is a chord stays the same chord on another key.
+  fast and half as long, 12 keys down half as fast and twice as long. So a high
+  note may be over before its gate. A sound that is a chord stays the same chord
+  on another key.
 - The sound of Break is a drum loop in 16 equal slices. `S01` to `S16` play
   a slice forward, `R01` to `R16` play the same slices backwards. A slice has
   its own pitch and speed at every tempo. It ends with its gate or at its own
@@ -81,7 +83,7 @@ not as usual, without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 | `C4` | the key. C4 is key 60. `F#3` and `Bb3` have a sharp and a flat | C-1 to G9 | |
 | `S01` `R01` | a slice. It stands in place of a key, and only in Break | 01 to 16 | |
 | `/N` | velocity | 1 to 127 | 104 |
-| `~N` | gate in ticks. 6 fill a row, 24 a beat | 1 to 95 | 5 |
+| `~N` | gate in ticks. 6 fill a row, 24 a beat | 1 to 95 | 5 less the delay, at least 1 |
 | `+N` | delay. The note begins so many ticks behind the row | 0 to 5 | 0 |
 | `*N` | roll. So many strikes at equal distances in the row | 1 to 3 | 1 |
 
@@ -90,7 +92,8 @@ not as usual, without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
   tick.
 - A note of another key in the lane cuts a note that still sounds, so its gate
   may be longer. The same key must not begin again before the gate is over: with
-  `C4` in the next row, `C4+2` is a fault and `C4+2~4` is right.
+  `C4` in the next row, `C4+2` and `C4~4+2` are right and `C4~5+2` is a fault.
+- To hold a sound for a bar or more, strike it again.
 - Every note ends before the last tick of the song is over. So in the last bar
   the gate is at most 95 in row 1, 89 in row 2 and so on, 6 less in each row, and
   5 in row 16. A delay takes its ticks off.
@@ -109,7 +112,7 @@ not as usual, without a space: `C4`, `F#3/90~11`, `S05+2`, `C4*3`.
 | `vs-tracker guide` | prints this guide |
 
 FILE is a song text. SONG is a song text, a MIDI file, or one of the built-in
-songs `jungle` and `triphop`, whose texts have about 90,000 and 110,000 bytes.
+songs `jungle` and `triphop`, whose texts have about 90,000 and 120,000 bytes.
 `save` and `build` replace nothing without `--yes`. Use it only for what you
 made yourself: `save --name NAME` puts your song beside the one that is there.
 With `check`, `build`, `save`, `export` and `report`, `--kit KIT` takes another
@@ -144,7 +147,8 @@ and no other key with more than 45 % of that of the strongest. A tone more
 than 7 dB below the strongest is not told. One that is 19, 28, 31 or 34
 semitones above another counts as its overtone, also when it is a real note. A
 sound with several notes is a chord, and each key that a song strikes moves the
-whole chord.
+whole chord. A tune of single notes needs a sound with one note. In the built-in
+kit these are Sub and Reese, also one or two octaves higher.
 
 This is the built-in kit:
 
@@ -171,19 +175,23 @@ report measures. It does not know whether a song is good.
 | the map | `x` for each bar in which a note of the lane begins |
 | `Keys F3 sounds` | the keys that are heard when this one is written |
 | `Not judged for clashes` | lanes whose sound has no sure note. They may clash all the same |
-| Peak, Level | of the lane before the mix, in dB. The mix takes all lanes equally loud, to half a dB. Level is the mean over all the time: a lane that plays seldom has a low one |
+| Peak, Level | of the lane before the mix, in dB. The mix takes all lanes equally loud, to half a dB, so the lane with the higher Level is the louder one in it. Level is the mean over all the time: a lane that plays seldom has a low one |
 | `Mix` | both sides together, and where the energy is |
 | `Limiter` | how often it takes 1 dB or more, and the most that it takes. It always bends a little |
-| `Kick` | kicks that sound together with a note of Sub or Reese. In some styles that is wanted |
+| `Kick` | kicks that sound together with a note of Sub or Reese. In some styles that is wanted. In others the bass note ends before the kick or begins behind it |
 | `Clash` | notes of two of the lanes Sub, Reese, Keys and Air that sound together, a semitone apart or a semitone and whole octaves. Those that sound longest come first. 16 rows are a bar |
 | `Seventh` | the same with a major seventh between them, which many chords have on purpose |
-| `Cut` | notes that still sound when the next note of their lane begins |
+| `Short` | keys of the lanes Sub, Reese, Keys and Air whose sound is over a row or more before the gate, and so leaves a gap |
+| `Cut` | notes that still sound when the next note of their lane begins. A tune without gaps has them, and a chord that is struck again |
 
 A note sounds from its start to its end, to the next strike of its lane, or until
 its sound stays 40 dB below its loudest 10 ms, whichever comes first. The fade
 after a gate is not counted. For clashes only the notes of a sound count: no
 overtone, and no tone that `kit` does not tell. The text shows 8 clashes and
 sevenths and 8 cut notes of a part, the JSON all.
+
+What is usual? `vs-tracker report jungle` and `vs-tracker report triphop` tell the
+same of two finished songs.
 
 ## Faults
 

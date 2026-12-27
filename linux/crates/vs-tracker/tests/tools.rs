@@ -603,7 +603,7 @@ fn the_guide_is_true_and_short() {
     let gates = format!("{} in row 1, {} in row 2 and so on", longest(1), longest(2));
     assert!(guide.contains(&gates) && guide.contains(&format!("{} in row 16", longest(16))), "{gates}");
     // The key that begins again behind a note with a delay.
-    for (cell, good) in [("C4+2", false), ("C4+2~4", true)] {
+    for (cell, good) in [("C4+2", true), ("C4~4+2", true), ("C4~5+2", false)] {
         assert!(guide.contains(&format!("`{cell}`")), "{cell}");
         assert_eq!(text::read(song(&[cell, "C4"]).as_bytes()).is_ok(), good, "{cell}");
     }
@@ -808,6 +808,36 @@ The report measures. It does not know whether a song is good.
         told.extend([&mix["limited_percent"], &mix["limited_most_db"]]);
     }
     assert_eq!(numbers, told.into_iter().filter_map(serde_json::Value::as_f64).collect::<Vec<_>>());
+}
+
+#[test]
+fn report_says_which_sounds_end_before_their_gate() {
+    let desk = Desk::new("early");
+    bright(&desk);
+    // The sound of Sub has 1 second, which is 96 ticks. 12 keys higher it has 48, and 24 keys
+    // higher 24.
+    let song = [
+        "vs-tracker-song 1\ntempo 240\nkit Bright\n",
+        &pattern("high lanes Sub", &[(1, "F2~70"), (13, "F3~24")]),
+        &pattern("other lanes Sub", &[(1, "F3~30"), (9, "F3~40")]),
+        "order\n1 high\n2-3 other\n4 .\n",
+    ];
+    desk.write("song.txt", song.concat());
+    let (code, out, err) = desk.run(&["report", "song.txt"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let lines = out.lines().skip_while(|line| !line.starts_with("Sub F2")).take(5);
+    let right = [
+        "Sub F2 sounds F2 (1 note)",
+        "Sub F3 sounds F3 (5 notes)",
+        "Short: Sub F2 sounds for 48 ticks, less than the gate of 1 note (bar 1)",
+        "Short: Sub F3 sounds for 24 ticks, less than the gate of 4 notes (bars 2-3)",
+        "",
+    ];
+    assert_eq!(lines.collect::<Vec<_>>(), right, "{out}");
+    let json: serde_json::Value =
+        serde_json::from_str(&desk.run(&["report", "song.txt", "--json"]).1).unwrap();
+    let short = serde_json::json!({"lane": "Sub", "key": "F3", "ticks": 24, "notes": 4, "bars": [2, 3]});
+    assert_eq!(json["short"][1], short);
 }
 
 #[test]

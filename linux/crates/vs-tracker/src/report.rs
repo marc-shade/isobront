@@ -20,6 +20,8 @@ use vs_engine::{Event, Note, Song, TICKS_PER_BAR, TICKS_PER_BEAT, key_name};
 const KICK: usize = 0;
 const SUB: usize = 4;
 const REESE: usize = 5;
+/// The ticks of a row.
+const ROW: u32 = TICKS_PER_BEAT / 4;
 /// The bars of a section.
 const SECTION: u16 = 8;
 /// So many clashes and cut notes of a part stand in the text. The JSON has all.
@@ -50,6 +52,7 @@ pub struct Report {
     /// Those of the four with notes in the song whose sound has no sure note.
     /// Nothing is told of what they sound, and no clash with them.
     pub not_judged: Vec<&'static str>,
+    pub short: Vec<Short>,
     pub whole: Part,
     /// 8 bars each, from bar 1 on. The last one may be shorter.
     pub sections: Vec<Part>,
@@ -69,6 +72,19 @@ pub struct Sounding {
     pub key: String,
     pub notes: usize,
     pub sounds: Vec<String>,
+}
+
+/// A key of the lanes Sub, Reese, Keys and Air whose sound is over a row or more
+/// before the gate of these notes, or before the next note of the lane.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Short {
+    pub lane: &'static str,
+    pub key: String,
+    /// So long the sound is heard.
+    pub ticks: u32,
+    pub notes: usize,
+    /// The bars in which they begin.
+    pub bars: Vec<u16>,
 }
 
 /// Bars `from` to `to`, counted from 1. What fades after the last bar of the
@@ -187,6 +203,7 @@ pub fn report(song: &Song, kit: &Kit, name: &str) -> Result<Report> {
         map,
         sounding: keys(&heard, &steps),
         not_judged: steps.iter().filter(|(_, steps)| steps.is_none()).map(|(lane, _)| LANES[*lane]).collect(),
+        short: short(&heard),
         whole: part(0..song.bars(), &whole),
         sections,
     })
@@ -222,6 +239,8 @@ struct Heard {
     ticks: Range<u32>,
     /// The next note of its lane stops it.
     cut: bool,
+    /// Its sound is over a row or more before its gate and the next note.
+    short: bool,
 }
 
 /// The notes of a song that can be printed, in the order in which they begin.
@@ -244,7 +263,13 @@ fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
         // The same key struck again ends a note too.
         let end = later.find(|event| event.a == key).map_or(song.end(), |event| event.tick);
         let over = end.min(event.tick + lasts(lane.into(), key));
-        heard.push(Heard { lane: lane.into(), key, ticks: event.tick..over.min(next), cut: next < over });
+        heard.push(Heard {
+            lane: lane.into(),
+            key,
+            ticks: event.tick..over.min(next),
+            cut: next < over,
+            short: end.min(next) >= over + ROW,
+        });
     }
     heard
 }
@@ -273,7 +298,7 @@ fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums, clashes: Vec<Clash>) -> 
             .filter(|note| note.cut)
             .map(|note| Place {
                 bar: bar(note.ticks.start),
-                row: (note.ticks.start % TICKS_PER_BAR / (TICKS_PER_BEAT / 4)) as u8 + 1,
+                row: (note.ticks.start % TICKS_PER_BAR / ROW) as u8 + 1,
             })
             .collect(),
     };
@@ -332,6 +357,21 @@ fn keys(heard: &[Heard], steps: &Steps) -> Vec<Sounding> {
         Some(Sounding { lane: LANES[lane], key: key_name(key), notes, sounds: sounds.collect() })
     };
     written.into_iter().filter_map(sounding).collect()
+}
+
+/// The notes of the lanes from Sub to Air that end too early, by lane and key.
+fn short(heard: &[Heard]) -> Vec<Short> {
+    let mut found = BTreeMap::<(usize, u8), Vec<&Heard>>::new();
+    for note in heard.iter().filter(|note| note.short && note.lane >= SUB) {
+        found.entry((note.lane, note.key)).or_default().push(note);
+    }
+    let short = |((lane, key), notes): ((usize, u8), Vec<&Heard>)| {
+        let mut bars: Vec<_> = notes.iter().map(|note| bar(note.ticks.start)).collect();
+        bars.dedup();
+        let ticks = notes[0].ticks.end - notes[0].ticks.start;
+        Short { lane: LANES[lane], key: key_name(key), ticks, notes: notes.len(), bars }
+    };
+    found.into_iter().map(short).collect()
 }
 
 /// The name of a key. A sample can also sound below key 0 and above key 127.
@@ -512,6 +552,12 @@ impl fmt::Display for Report {
         if !self.not_judged.is_empty() {
             writeln!(f, "Not judged for clashes: {}", self.not_judged.join(", "))?;
         }
+        for Short { lane, key, ticks, notes, bars } in &self.short {
+            let [long, notes] =
+                [(*ticks as usize, "tick"), (*notes, "note")].map(|(n, what)| counted(n, what));
+            let bars = in_bars(bars);
+            writeln!(f, "Short: {lane} {key} sounds for {long}, less than the gate of {notes} ({bars})")?;
+        }
 
         write!(f, "\n{}", self.whole)?;
         // The one section of a short song is the whole song.
@@ -602,7 +648,7 @@ impl fmt::Display for Clash {
             _ => (format!("{times} times"), " in all"),
         };
         let between: Vec<_> = self.between.iter().map(|[one, two]| format!("{one} and {two}")).collect();
-        let long = counted(ticks.div_ceil(TICKS_PER_BEAT / 4) as usize, "row");
+        let long = counted(ticks.div_ceil(ROW) as usize, "row");
         writeln!(
             f,
             "{one} {key} with {two} {other}, {often} in {}, for {long}{all}: {}",
@@ -618,7 +664,7 @@ mod tests {
     use crate::{JUNGLE, TRIP_HOP};
 
     #[test]
-    fn the_built_in_songs_have_no_equal_bars_and_no_cut_notes() {
+    fn the_built_in_songs_have_no_equal_bars_and_no_cut_or_short_notes() {
         // tracker/scores.py refuses a note that begins while its lane still holds one.
         for bytes in [JUNGLE, TRIP_HOP] {
             let song = Song::from_midi(bytes).unwrap().song;
@@ -627,7 +673,7 @@ mod tests {
             assert!(map.len() == 8 && map.iter().all(|lane| lane.len() == 96 && lane.contains('x')));
             let heard = sounding(&song, &Kit::default());
             assert_eq!(2 * heard.len(), song.events().len());
-            assert!(heard.iter().all(|note| !note.cut));
+            assert!(heard.iter().all(|note| !note.cut) && short(&heard).is_empty());
         }
     }
 
