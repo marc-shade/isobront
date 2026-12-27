@@ -1,0 +1,32 @@
+[
+  {
+    "name": "Claude",
+    "kind": "claude",
+    "command": ["~/.local/bin/claude", "--print", "--output-format", "json", "--safe-mode", "--tools", "",
+                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+                "--system-prompt", "You write and judge music as text for a tracker program. You have no tools.",
+                "--model", "claude-opus-5-6", "--effort", "high"],
+    "reads": ["~/.local/bin/claude", "~/.local/share/claude"],
+    "keeps": ["~/.claude", "~/.claude.json"],
+    "covers": ["~/.claude/CLAUDE.md", "~/.claude/rules", "~/.claude/skills", "~/.claude/projects"]
+  },
+  {
+    "name": "Codex",
+    "kind": "codex",
+    "command": ["~/.local/bin/codex", "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+                "--skip-git-repo-check", "--sandbox", "read-only", "--web-search", "disabled",
+                "--no-read-memories", "--no-subagents", "--model", "gpt-6.3-astra", "--effort", "high", "-"],
+    "reads": ["~/.local/bin/codex"],
+    "keeps": ["~/.codex"],
+    "covers": ["~/.codex/AGENTS.md", "~/.codex/memories_v2", "~/.codex/skills", "~/.codex/sessions"]
+  },
+  {
+    "name": "Antigravity",
+    "kind": "agy",
+    "command": ["~/.local/bin/agy", "--input-format", "stream-json", "--output-format", "stream-json", "--sandbox",
+                "--disable-slash-commands", "--no-server", "--new-project", "--model", "gemini-4-neon-high"],
+    "reads": ["~/.local/bin/agy"],
+    "keeps": ["~/.gemini", "~/.config/antigravity"],
+    "covers": ["~/.gemini/GEMINI.md", "~/.gemini/antigravity-cli/brain", "~/.gemini/antigravity-cli/conversations"]
+  }
+]
