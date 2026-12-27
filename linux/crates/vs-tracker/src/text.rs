@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, str};
 use vs_engine::{Event, Note, Song, TEMPI, TICKS_PER_BAR, key_name, key_named};
 use vs_link::SongFiles;
 
-use crate::{LANES, Step};
+use crate::{Cell, LANES, Pattern, Step};
 
 /// What is wrong or to be noted, and in which line, counted from 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +41,47 @@ pub fn read(text: &[u8]) -> Result<Written, Vec<Fault>> {
         }
     }
     reader.finish()
+}
+
+/// The song in the text form. An error says what the text cannot hold, and
+/// where.
+pub fn write(song: &Song, title: Option<&str>, kit: Option<&str>) -> Result<String, String> {
+    if let Some(why) = song.too_big_for_atari() {
+        return Err(why);
+    }
+    let bars = patterns_of(song)?;
+    let mut text = String::from("vs-tracker-song 1\n");
+    let tempo = song.bpm().to_string();
+    for (head, rest) in HEADS.into_iter().zip([title, Some(&*tempo), kit]) {
+        if let Some(rest) = rest {
+            text += &format!("{head} {rest}\n");
+        }
+    }
+    // The first bar of each pattern, and the bars from one change to the next.
+    let mut first: Vec<usize> = Vec::new();
+    let mut order = Vec::new();
+    let mut from = 0;
+    for same in bars.chunk_by(|a, b| a.steps == b.steps) {
+        let steps = &same[0].steps;
+        let name = if *steps == Pattern::default().steps {
+            ".".to_owned()
+        } else {
+            let known = first.iter().copied().find(|bar| bars[*bar].steps == *steps);
+            let bar = known.unwrap_or(from);
+            if known.is_none() {
+                first.push(bar);
+            }
+            format!("bar{}", bar + 1)
+        };
+        let to = from + same.len();
+        let numbers = if same.len() == 1 { to.to_string() } else { format!("{}-{to}", from + 1) };
+        order.push(vec![numbers, name]);
+        from = to;
+    }
+    for bar in first {
+        text += &format!("\npattern bar{}{}", bar + 1, written(&bars[bar]));
+    }
+    Ok(text + "\norder\n" + &columns(&order))
 }
 
 /// What parts the words of a line.
@@ -519,6 +560,93 @@ fn tempo(text: &str) -> Option<u16> {
 fn bar(text: &str) -> Option<u32> {
     let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     digits.then(|| text.parse().unwrap_or(u32::MAX)).filter(|bar| *bar > 0)
+}
+
+/// The patterns of all bars, or why the text cannot hold a note.
+fn patterns_of(song: &Song) -> Result<Vec<Pattern>, String> {
+    let far = (LANES.len() as u8..16).flat_map(|channel| song.notes(channel, 0, song.end()));
+    let far: Vec<_> = far.collect();
+    if let Some(first) = far.iter().min() {
+        let notes = counted(far.len(), "note");
+        let (is, them) = if far.len() == 1 { ("It is", "it") } else { ("The first is", "them") };
+        let (bar, channel) = (first.start / TICKS_PER_BAR + 1, first.channel + 1);
+        return Err(format!(
+            "{notes} on channels 9 to 16 cannot be written as text. {is} in bar {bar} on channel {channel}. Move {them} into lanes 1 to 8 in Arrange."
+        ));
+    }
+    let bars: Vec<_> = (0..song.bars()).map(|bar| Pattern::read(song, bar)).collect();
+    let mut places = Vec::new();
+    let mut empty = true;
+    for (bar, pattern) in (1..).zip(&bars) {
+        for (row, cells) in (1..).zip(&pattern.steps) {
+            for (lane, cell) in LANES.iter().zip(cells) {
+                empty &= *cell == Cell::Empty;
+                if *cell == Cell::Complex {
+                    places.push(format!("{lane} in bar {bar}, row {row:02}"));
+                }
+            }
+        }
+    }
+    if empty {
+        return Err("The song has no note on lanes 1 to 8.".to_owned());
+    }
+    if !places.is_empty() {
+        let more = places.len().saturating_sub(NAMED);
+        places.truncate(NAMED);
+        let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+        return Err(format!(
+            "Cells that the Tracker shows as MULTI cannot be written as text: {}{more}. Edit their notes in Arrange.",
+            places.join("; ")
+        ));
+    }
+    Ok(bars)
+}
+
+/// What stands behind the name of a pattern: the lanes with a note, when some
+/// have none, and the lines below.
+fn written(pattern: &Pattern) -> String {
+    let used = |lane: &usize| pattern.steps.iter().any(|row| row[*lane] != Cell::Empty);
+    let lanes: Vec<_> = (0..LANES.len()).filter(used).collect();
+    let names = || lanes.iter().map(|lane| LANES[*lane].to_owned());
+    let mut lines = vec![std::iter::once("#".to_owned()).chain(names()).collect::<Vec<_>>()];
+    for (row, cells) in (1..).zip(&pattern.steps) {
+        let cells = lanes.iter().map(|lane| cell(cells[*lane], *lane));
+        lines.push(std::iter::once(format!("{row:02}")).chain(cells).collect());
+    }
+    let some = lanes.len() < LANES.len();
+    let head = if some { format!(" lanes {}", names().collect::<Vec<_>>().join(" ")) } else { String::new() };
+    format!("{head}\n{}", columns(&lines))
+}
+
+/// A cell with what differs from a step that one click writes.
+fn cell(cell: Cell, lane: usize) -> String {
+    let Cell::Hit(step) = cell else { return ".".to_owned() };
+    let brush = Step::brush(lane);
+    let mut text = slice(step.key).filter(|_| lane == BREAK).unwrap_or_else(|| key_name(step.key));
+    let mut say = |sign, value: u8, usual| {
+        if value != usual {
+            text += &format!("{sign}{value}");
+        }
+    };
+    say('/', step.velocity, brush.velocity);
+    // A roll sets its gate and its delay itself.
+    if step.hits == 1 {
+        say('~', step.gate, brush.gate);
+        say('+', step.delay, brush.delay);
+    }
+    say('*', step.hits, brush.hits);
+    text
+}
+
+/// Lines whose words stand below each other, two spaces apart.
+fn columns(lines: &[Vec<String>]) -> String {
+    let widest = |place: usize| lines.iter().map(|line| line[place].len()).max().unwrap_or(0);
+    let widths: Vec<_> = (0..lines.first().map_or(0, Vec::len)).map(widest).collect();
+    let line = |words: &Vec<String>| {
+        let words = words.iter().zip(&widths).map(|(word, width)| format!("{word:<width$}  "));
+        words.collect::<String>().trim_end().to_owned() + "\n"
+    };
+    lines.iter().map(line).collect()
 }
 
 /// "1 row", "2 rows".

@@ -1,8 +1,8 @@
 //! Songs as text: what a text says is what the song has, and what the page
 //! can edit.
 use std::time::Duration;
-use vs_engine::{Command, Engine, Song, SongCommand, key_name};
-use vs_tracker::{Cell, LANES, Pattern, Step, edit, text};
+use vs_engine::{Command, Engine, Note, Song, SongCommand, key_name};
+use vs_tracker::{Cell, JUNGLE, LANES, Pattern, Step, TRIP_HOP, edit, text};
 
 /// A pattern of 16 rows. `head` stands behind "pattern ". `cells`: the row
 /// from 1, the place in the row from 0, the cell. Every other cell is a dot.
@@ -614,4 +614,130 @@ fn the_text_and_the_page_take_the_same_songs() {
         }
     }
     assert!(taken >= 50 && refused >= 50, "{taken} taken, {refused} refused");
+}
+
+#[test]
+fn the_built_in_songs_come_back_byte_for_byte() {
+    for bytes in [JUNGLE, TRIP_HOP] {
+        let song = Song::from_midi(bytes).unwrap().song;
+        let text = text::write(&song, Some("Night"), Some("My Set / 01-Dark")).unwrap();
+        let read = text::read(text.as_bytes()).unwrap();
+        assert_eq!(read.song.to_midi(), bytes);
+        assert_eq!((read.title.as_deref(), read.notes), (Some("Night"), vec![]));
+        assert_eq!(read.kit, Some((4, "My Set / 01-Dark".to_owned())));
+        assert_eq!(text::write(&read.song, Some("Night"), Some("My Set / 01-Dark")), Ok(text));
+    }
+}
+
+/// The 16 rows of a pattern as they are written: these where they are given by
+/// their number, and for every other one its number and `dots`.
+fn rows(given: &[&str], dots: &str) -> String {
+    let row = |row: usize| {
+        let number = format!("{row:02}");
+        given
+            .iter()
+            .find(|line| line.starts_with(&number))
+            .map_or(format!("{number}  {dots}"), |line| (*line).into())
+    };
+    (1..=16).map(|n| row(n) + "\n").collect()
+}
+
+#[test]
+fn a_song_is_written_in_one_form() {
+    let one = pattern("one", 8, &[(1, 0, "C4+0~5"), (5, 2, "c4*3/70")]);
+    let two = pattern("two lanes Sub Break", 2, &[(1, 0, "Db2~11/90"), (3, 1, "R16+2/104")]);
+    let read = text::read(song(&[two, one], "1 one\n2 one\n3 .\n4 two").replace("120", "84").as_bytes());
+    let song = read.unwrap().song;
+    let patterns = [
+        "pattern bar1 lanes Kick Hats\n#   Kick  Hats\n",
+        &rows(&["01  C4    .", "05  .     C4/70*3"], ".     ."),
+        "\npattern bar4 lanes Break Sub\n#   Break  Sub\n",
+        &rows(&["01  .      C#2/90~11", "03  R16+2  ."], ".      ."),
+        "\norder\n1-2  bar1\n3    .\n4    bar4\n",
+    ];
+    let patterns = patterns.concat();
+    assert_eq!(text::write(&song, None, None), Ok(format!("vs-tracker-song 1\ntempo 84\n\n{patterns}")));
+    let head = "vs-tracker-song 1\ntitle Night bus\ntempo 84\nkit /home/a b/Dark";
+    let text = text::write(&song, Some("Night bus"), Some("/home/a b/Dark"));
+    assert_eq!(text, Ok(format!("{head}\n\n{patterns}")));
+
+    // All eight lanes have a note: they are not named behind the pattern. A
+    // column is as wide as its longest cell.
+    let all: Vec<_> = (0..8).map(|lane| (2, lane, if lane == 3 { "S01" } else { "C4/1~10" })).collect();
+    let all = text::read(self::song(&[pattern("all", 8, &all)], "1 all").as_bytes()).unwrap().song;
+    let dots = ".        .        .        .      .        .        .        .";
+    let names = "#   Kick     Snare    Hats     Break  Sub      Reese    Keys     Air";
+    let cells = "02  C4/1~10  C4/1~10  C4/1~10  S01    C4/1~10  C4/1~10  C4/1~10  C4/1~10";
+    let all = text::write(&all, None, None).unwrap();
+    let rows = rows(&[cells], dots);
+    assert_eq!(
+        all,
+        format!("vs-tracker-song 1\ntempo 120\n\npattern bar1\n{names}\n{rows}\norder\n1  bar1\n")
+    );
+}
+
+#[test]
+fn every_song_that_the_text_takes_comes_back() {
+    let (mut dice, mut taken) = (Dice(2), 0);
+    for _ in 0..400 {
+        let (text, ..) = dice.song();
+        let Ok(read) = text::read(text.as_bytes()) else { continue };
+        let written = text::write(&read.song, None, None).unwrap();
+        let again = text::read(written.as_bytes()).unwrap();
+        assert_eq!(again.song, read.song, "{text}\n{written}");
+        assert_eq!(text::write(&again.song, None, None), Ok(written));
+        taken += 1;
+    }
+    assert!(taken >= 50, "{taken} taken");
+}
+
+#[test]
+fn what_the_text_cannot_hold_is_refused_with_its_place() {
+    let note = |start, channel, key| Note { start, channel, key, velocity: 100, length: 5 };
+    let refused = |bars, add: Vec<Note>| {
+        let mut engine = Engine::new(16);
+        for change in [SongCommand::Bars { bars }, SongCommand::Notes { remove: vec![], add }] {
+            engine.command(Command::Song(change), Duration::ZERO).unwrap();
+        }
+        text::write(&engine.state().session.song, None, None).unwrap_err()
+    };
+    let chord = |start, channel| [note(start, channel, 60), note(start, channel, 64)];
+    let multi = |places: &str| {
+        format!(
+            "Cells that the Tracker shows as MULTI cannot be written as text: {places}. Edit their notes in Arrange."
+        )
+    };
+    assert_eq!(refused(4, chord(6, 6).into()), multi("Keys in bar 1, row 02"));
+    // By their time and then by their lane, however many notes are in one.
+    let mut two = [chord(582, 7), chord(576, 7), chord(6, 6)].concat();
+    two.extend([note(576, 0, 60), note(576, 0, 62), note(576, 0, 64), note(12, 0, 60)]);
+    let places = "Keys in bar 1, row 02; Kick in bar 7, row 01; Air in bar 7, row 01; Air in bar 7, row 02";
+    assert_eq!(refused(8, two), multi(places));
+    let chords = |count| (0..count).flat_map(|n| chord(n * 6, 6)).collect::<Vec<_>>();
+    let place = |n: usize| format!("Keys in bar {}, row {:02}", n / 16 + 1, n % 16 + 1);
+    let places = (0..20).map(place).collect::<Vec<_>>().join("; ");
+    assert_eq!(refused(4, chords(20)), multi(&places));
+    assert_eq!(refused(4, chords(25)), multi(&format!("{places}; and 5 more")));
+
+    let far = "cannot be written as text.";
+    assert_eq!(
+        refused(4, vec![note(0, 0, 60), note(102, 12, 60)]),
+        format!(
+            "1 note on channels 9 to 16 {far} It is in bar 2 on channel 13. Move it into lanes 1 to 8 in Arrange."
+        )
+    );
+    assert_eq!(
+        refused(4, vec![note(0, 0, 60), note(300, 8, 60), note(102, 12, 60), note(102, 15, 60)]),
+        format!(
+            "3 notes on channels 9 to 16 {far} The first is in bar 2 on channel 13. Move them into lanes 1 to 8 in Arrange."
+        )
+    );
+    assert_eq!(
+        refused(129, vec![note(0, 0, 60)]),
+        "The Atari opens songs of up to 128 bars. This one has 129."
+    );
+    assert_eq!(
+        text::write(&Song::default(), None, None),
+        Err("The song has no note on lanes 1 to 8.".into())
+    );
 }
