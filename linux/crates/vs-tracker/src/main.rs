@@ -1,12 +1,11 @@
 //! Headless renderer and MIDI sampler for the same songs as the Tracker page.
 use clap::{Parser, Subcommand};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
-use vs_engine::Song;
-use vs_tracker::{Bus, Device, JUNGLE, Kit, Playback, Render, Result, TRIP_HOP, devices, export, listen};
+use std::{path::PathBuf, process::ExitCode};
+use vs_tracker::{Bus, Device, Kit, Playback, Render, devices, export, listen};
+
+mod tools;
+
+use tools::Stop;
 
 #[derive(Parser)]
 #[command(version, about = "VS Studio tracker for Linux and Atari ST")]
@@ -36,11 +35,23 @@ struct Output {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Write a song as text. SONG is jungle, triphop, a MIDI file or a song text.
+    Text { song: String },
+    /// Say whether a song text is valid, or what is wrong in which line.
+    Check { file: String },
+    /// Make a MIDI file of a song text.
+    Build {
+        file: String,
+        out: PathBuf,
+        /// Replace the file when it is there already.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List ALSA PCM outputs and MIDI input names.
     Ports,
     /// Write the stereo mix, four isolated pairs, eight mono WAVs and MIDI.
     Export { song: String, folder: PathBuf },
-    /// Audition a MIDI file or either built-in song (jungle, triphop).
+    /// Audition a song in any form: jungle, triphop, a MIDI file or a song text.
     Play {
         song: String,
         #[command(flatten)]
@@ -54,48 +65,30 @@ enum Action {
     },
 }
 
-fn read_song(name: &str) -> Result<Song> {
-    let data = match name {
-        "jungle" => JUNGLE.to_vec(),
-        "triphop" => TRIP_HOP.to_vec(),
-        _ => {
-            let path = Path::new(name);
-            let len = path.metadata().map_err(|e| e.to_string())?.len();
-            if len > 4 << 20 {
-                return Err("MIDI file exceeds 4 MiB.".into());
-            }
-            fs::read(path).map_err(|e| e.to_string())?
-        }
-    };
-    let opened = Song::from_midi(&data).map_err(|e| e.to_string())?;
-    for change in opened.changes {
-        eprintln!("MIDI import: {change}");
-    }
-    Ok(opened.song)
-}
-
 impl Output {
     fn route(self) -> (Device, Bus) {
         (Device { name: self.device, digital: self.spdif }, self.pair.map_or(Bus::Mix, |n| Bus::Pair(n - 1)))
     }
 }
 
-fn run(args: Args) -> Result<()> {
-    if matches!(args.action, Action::Ports) {
-        for d in devices()? {
-            println!("PCM   {d}");
-        }
-        let inputs = midir::MidiInput::new("VS Studio inputs").map_err(|e| e.to_string())?;
-        for port in inputs.ports() {
-            println!("MIDI  {}", inputs.port_name(&port).map_err(|e| e.to_string())?);
-        }
-        return Ok(());
-    }
-    let kit = args.kit.as_deref().map(Kit::load).transpose()?.unwrap_or_default();
+fn run(args: Args) -> Result<(), Stop> {
+    let kit = || args.kit.as_deref().map(Kit::load).transpose().map(Option::unwrap_or_default);
     match args.action {
+        Action::Text { song } => tools::text(&song)?,
+        Action::Check { file } => tools::check(&file)?,
+        Action::Build { file, out, yes } => tools::build(&file, &out, yes)?,
+        Action::Ports => {
+            for d in devices()? {
+                println!("PCM   {d}");
+            }
+            let inputs = midir::MidiInput::new("VS Studio inputs").map_err(|e| e.to_string())?;
+            for port in inputs.ports() {
+                println!("MIDI  {}", inputs.port_name(&port).map_err(|e| e.to_string())?);
+            }
+        }
         Action::Export { song, folder } => {
-            let song = read_song(&song)?;
-            let frames = export(&song, kit, args.rate, &folder)?;
+            let song = tools::open(&song)?.song;
+            let frames = export(&song, kit()?, args.rate, &folder)?;
             println!(
                 "{} bars at {} BPM. {frames} frames per WAV at {} Hz, 24-bit. {}",
                 song.bars(),
@@ -103,27 +96,33 @@ fn run(args: Args) -> Result<()> {
                 args.rate,
                 folder.display()
             );
-            Ok(())
         }
         Action::Play { song, output } => {
+            let song = tools::open(&song)?.song;
             let (device, bus) = output.route();
-            let render = Render::new(&read_song(&song)?, kit, args.rate, None, false)?;
-            Playback::start(device, render, bus, false)?.finish()
+            let render = Render::new(&song, kit()?, args.rate, None, false)?;
+            Playback::start(device, render, bus, false)?.finish()?;
         }
         Action::Listen { port, output } => {
             let (device, bus) = output.route();
-            listen(&port, device, kit, args.rate, bus)
+            listen(&port, device, kit()?, args.rate, bus)?;
         }
-        Action::Ports => unreachable!(),
     }
+    Ok(())
 }
 
 fn main() -> ExitCode {
     match run(Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(why) => {
+        Err(Stop::Why(why)) => {
             eprintln!("vs-tracker: {why}");
             ExitCode::FAILURE
+        }
+        Err(Stop::Faults(lines)) => {
+            for line in lines {
+                eprintln!("{line}");
+            }
+            ExitCode::from(3)
         }
     }
 }
