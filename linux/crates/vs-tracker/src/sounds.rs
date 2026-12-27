@@ -36,6 +36,9 @@ pub struct Sound {
     pub bands_percent: Option<[u32; 5]>,
     /// None for the lane Break, which has a drum in each slice.
     pub notes: Option<Notes>,
+    /// Only for the lane Break.
+    #[serde(rename = "break")]
+    pub tempo: Option<Tempo>,
 }
 
 /// The tones that are strong in a sound. A strong overtone is one of them.
@@ -58,6 +61,19 @@ pub struct Tone {
     pub cents: i32,
 }
 
+/// The tempo at which the 16 slices of a break fill one bar, and whether its hits
+/// are where the slices begin.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tempo {
+    pub bpm: f64,
+    /// Four hits or more are on slices, and they are at least three quarters of all.
+    pub sure: bool,
+    /// The strokes that are louder than what still rings.
+    pub hits: usize,
+    /// The hits within 10 ms of the start of a slice.
+    pub on_slices: usize,
+}
+
 /// What the sampler plays of the sound alone. The lane Break: its 16 slices in turn.
 pub(crate) fn played(kit: &Kit, lane: usize) -> Result<Vec<f64>> {
     let wave = kit.slots.get(lane).ok_or("Select a lane first.")?;
@@ -77,16 +93,18 @@ pub(crate) fn played(kit: &Kit, lane: usize) -> Result<Vec<f64>> {
     Ok(frames)
 }
 
-/// The energy of each block of 10 ms. One that the end of the sound cuts is
-/// filled with silence.
-fn blocks(frames: &[f64]) -> Vec<f64> {
-    frames.chunks(BLOCK).map(|block| block.iter().map(|x| x * x).sum()).collect()
+/// The energy of each block, this many in a second. One that the end of the
+/// sound cuts is filled with silence.
+fn blocks(frames: &[f64], a_second: usize) -> Vec<f64> {
+    let begin = |at: usize| (at * RATE as usize / a_second).min(frames.len());
+    let blocks = (0..).map(|at| begin(at)..begin(at + 1)).take_while(|block| !block.is_empty());
+    blocks.map(|block| frames[block].iter().map(|x| x * x).sum()).collect()
 }
 
 /// The frames from the first to the last block that has at least this part of
 /// the energy of the loudest one. Silence has none.
 fn loud(frames: &[f64], part: f64) -> Range<usize> {
-    let blocks = blocks(frames);
+    let blocks = blocks(frames, RATE as usize / BLOCK);
     let loudest = blocks.iter().copied().fold(0.0, f64::max);
     let loud = |&block: &f64| block > 0.0 && block >= part * loudest;
     let (first, last) = (blocks.iter().position(loud), blocks.iter().rposition(loud));
@@ -98,7 +116,7 @@ pub fn sound(kit: &Kit, lane: usize) -> Result<Sound> {
     let wave = &kit.slots[lane];
     // 20 dB are a hundredth of the energy.
     let rings_seconds = hundredths(loud(&frames, 1.0e-2).end as f64 / f64::from(RATE));
-    let blocks = blocks(&frames);
+    let blocks = blocks(&frames, RATE as usize / BLOCK);
     let loudest = (0..blocks.len()).map(|at| blocks[at..].iter().take(5).sum()).fold(0.0, f64::max);
     let mut bands = Bands::new();
     frames.iter().for_each(|&x| bands.push(x));
@@ -116,7 +134,47 @@ pub fn sound(kit: &Kit, lane: usize) -> Result<Sound> {
         loud_db: db((loudest / (5 * BLOCK) as f64).sqrt()),
         bands_percent: percent(bands.finish()),
         notes: (lane != BREAK).then(|| notes(&frames)),
+        tempo: (lane == BREAK).then(|| tempo(&frames, wave.pcm.len() as f64 / f64::from(wave.rate))),
     })
+}
+
+/// The hits of a break: the blocks of 5 ms in which they begin.
+fn hits(blocks: &[f64]) -> Vec<usize> {
+    let after = |at: usize| blocks[at..].iter().take(2).sum::<f64>();
+    let before = |at: usize| blocks[at.saturating_sub(4)..at].iter().sum::<f64>();
+    let loudest = (0..blocks.len()).map(after).fold(0.0, f64::max);
+    // From a hit on, 10 ms have at least four times the mean energy of the
+    // 20 ms before it. A shorter time would follow the waves of a low drum.
+    // They are at most 30 dB, a thousandth of the energy, below the loudest.
+    let rise = |at: usize| {
+        let rise = after(at) - 2.0 * before(at);
+        (rise >= 0.0 && after(at) > 0.0 && after(at) >= loudest / 1000.0).then_some(rise)
+    };
+    let rises: Vec<Option<f64>> = (0..blocks.len()).map(rise).collect();
+    // It counts when no stronger one is within 30 ms.
+    let counts = |&at: &usize| {
+        let mut near = at.saturating_sub(6)..rises.len().min(at + 7);
+        rises[at].is_some() && near.all(|other| (rises[other], other) <= (rises[at], at))
+    };
+    (0..rises.len()).filter(counts).collect()
+}
+
+/// The tempo of a break of so many seconds, and how its slices cut it.
+fn tempo(frames: &[f64], seconds: f64) -> Tempo {
+    let hits = hits(&blocks(frames, 200));
+    // From the middle of its block to the nearest start of a slice.
+    let on_slice = |&&at: &&usize| {
+        let middle = (at as f64 + 0.5) * f64::from(RATE) / 200.0;
+        let begin = |slice: u8| f64::from(slice) * frames.len() as f64 / 16.0;
+        (0..16).any(|slice| (middle - begin(slice)).abs() <= f64::from(RATE) / 100.0)
+    };
+    let on_slices = hits.iter().filter(on_slice).count();
+    Tempo {
+        bpm: (240.0 / seconds * 10.0).round() / 10.0,
+        sure: on_slices >= 4 && 4 * on_slices >= 3 * hits.len(),
+        hits: hits.len(),
+        on_slices,
+    }
 }
 
 fn hundredths(x: f64) -> f64 {

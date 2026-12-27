@@ -328,3 +328,103 @@ fn the_built_in_sounds_have_the_notes_that_their_author_used() {
     assert_eq!(keys(2), (false, String::new()));
     assert_eq!(sounds::sound(&kit, 3).unwrap().notes, None);
 }
+
+/// A tone of 900 Hz that fades fast, at each of these times.
+fn clicks(times: &[f64], seconds: f64) -> Vec<f32> {
+    let click = |t: f64| 0.6 * (-60.0 * t).exp() * (TAU * 900.0 * t).sin();
+    made(RATE, seconds, |t| times.iter().filter(|&&at| t >= at).map(|at| click(t - at)).sum())
+}
+
+/// The tempo of a break: its BPM, whether it is sure, its hits, and those on slices.
+fn tempo(samples: Vec<f32>) -> (f64, bool, usize, usize) {
+    let tempo = told(3, samples).tempo.unwrap();
+    (tempo.bpm, tempo.sure, tempo.hits, tempo.on_slices)
+}
+
+#[test]
+fn a_break_is_sure_only_when_its_hits_are_on_slices() {
+    let grid = |step: f64, n: u32, from: f64| (0..n).map(|k| from + f64::from(k) * step).collect::<Vec<_>>();
+    let slice = 1.5 / 16.0;
+    assert_eq!(tempo(clicks(&grid(slice, 16, 0.0), 1.5)), (160.0, true, 16, 16));
+    assert_eq!(tempo(clicks(&grid(2.0 * slice, 8, 0.0), 1.5)), (160.0, true, 8, 8));
+    // Not cut to the bar: silence behind it, silence before it, and two bars in one file.
+    let (bpm, sure, hits, _) = tempo(clicks(&grid(slice, 16, 0.0), 1.8));
+    assert_eq!((bpm, sure, hits), (133.3, false, 16));
+    let (bpm, sure, hits, _) = tempo(clicks(&grid(slice, 16, 0.04), 1.54));
+    assert_eq!((bpm, sure, hits), (155.8, false, 16));
+    assert_eq!(tempo(clicks(&grid(slice, 32, 0.0), 3.0)), (80.0, false, 32, 16));
+    // Every second hit comes 20 ms late.
+    let late = |k: u32| f64::from(k) * slice + f64::from(k % 2) * 0.02;
+    assert_eq!(tempo(clicks(&(0..16).map(late).collect::<Vec<_>>(), 1.5)), (160.0, false, 16, 8));
+    // A held tone has one hit. Three hits are too few to say it.
+    assert_eq!(tempo(sine(200.0, 0.5, 1.5)), (160.0, false, 1, 1));
+    assert_eq!(tempo(clicks(&grid(4.0 * slice, 3, 0.0), 1.5)), (160.0, false, 3, 3));
+    // The built-in break has one of its 16 parts of 1.5 seconds in each slice.
+    let built_in = sounds::sound(&Kit::default(), 3).unwrap();
+    let tempo = built_in.tempo.as_ref().unwrap();
+    assert_eq!((tempo.bpm, tempo.sure), (160.0, true));
+    // The other lanes have no tempo. In JSON its name is "break".
+    let kick = sounds::sound(&Kit::default(), 0).unwrap();
+    assert_eq!(kick.tempo, None);
+    assert_eq!(serde_json::to_value(&built_in).unwrap()["break"]["bpm"], 160.0);
+}
+
+/// Bursts of 2000 Hz: from when to when, and how strong. Each block of 5 ms has 10 waves.
+fn bursts(parts: &[(f64, f64, f64)], seconds: f64) -> Vec<f32> {
+    made(RATE, seconds, |t| {
+        let strong = parts.iter().filter(|(from, to, _)| (*from..*to).contains(&t)).map(|part| part.2);
+        strong.sum::<f64>() * (TAU * 2000.0 * t).sin()
+    })
+}
+
+#[test]
+fn the_waves_of_a_low_drum_are_no_hits() {
+    // In 5 ms the energy of a tone of 30 to 50 Hz goes up and down by more than four times.
+    for hz in [30.0, 42.0, 50.0] {
+        assert_eq!(tempo(sine(hz, 0.9, 1.5)), (160.0, false, 1, 1), "{hz} Hz");
+    }
+    // Four strokes that fall from 170 Hz to 45 and ring until the next one, each on a slice.
+    let kick = |t: f64| 0.8 * (TAU * (45.0 * t + 2.75 * (1.0 - (-t / 0.022).exp()))).sin() * (-5.0 * t).exp();
+    assert_eq!(tempo(made(RATE, 1.5, |t| kick(t % 0.375))), (160.0, true, 4, 4));
+}
+
+#[test]
+fn each_limit_of_the_hits_is_where_it_is_said() {
+    let hits = |parts: &[(f64, f64, f64)]| tempo(bursts(parts, 1.6)).2;
+    let floor = 0.2;
+    let level = |times: f64| floor * f64::sqrt(times);
+    // From a hit on, 10 ms have four times the mean energy of the 20 ms before it.
+    let step = |times: f64| hits(&[(0.0, 0.53, floor), (0.53, 1.6, level(times))]);
+    assert_eq!([step(3.6), step(4.4)], [1, 2]);
+    let short = |times: f64| hits(&[(0.0, 0.53, floor), (0.53, 0.535, level(times)), (0.535, 1.6, floor)]);
+    assert_eq!([short(6.6), short(7.4)], [1, 2]);
+    // What is louder 20 to 25 ms before the step is not asked, what is louder after that is.
+    let before = |at: f64| {
+        let louder = (at, at + 0.005, level(3.0));
+        hits(&[(0.0, at, floor), louder, (at + 0.005, 0.53, floor), (0.53, 1.6, level(4.4))])
+    };
+    assert_eq!([before(0.505), before(0.51)], [2, 1]);
+    // At most 30 dB below the loudest 10 ms. So silence at the beginning is no hit.
+    let quiet = |db: f64| hits(&[(0.13, 0.15, 0.8), (0.23, 0.25, 0.8 * 10f64.powf(db / 20.0))]);
+    assert_eq!([quiet(-29.0), quiet(-31.0)], [2, 1]);
+    // It counts when no stronger one is within 30 ms.
+    let burst = |at: f64, strength: f64| (at, at + 0.01, strength);
+    assert_eq!(hits(&[burst(0.13, 0.8), burst(0.16, 0.7)]), 1);
+    assert_eq!(hits(&[burst(0.13, 0.8), burst(0.165, 0.7)]), 2);
+    assert_eq!(hits(&[burst(0.12, 0.8), burst(0.15, 0.7), burst(0.18, 0.8)]), 2);
+    assert_eq!(hits(&[burst(0.12, 0.7), burst(0.15, 0.8), burst(0.18, 0.7)]), 1);
+    // Within 10 ms of the start of a slice, here every 100 ms. The end is no start.
+    let off = |by: &[f64]| {
+        let at = |k: usize| 0.1 * (k + 1) as f64 + by[k];
+        let parts: Vec<_> = (0..by.len()).map(|k| burst(at(k), 0.8)).collect();
+        let (_, sure, hits, on_slices) = tempo(bursts(&parts, 1.6));
+        (sure, hits, on_slices)
+    };
+    assert_eq!(off(&[0.008, -0.008, 0.012, -0.012]), (false, 4, 2));
+    assert_eq!(tempo(bursts(&[burst(1.59, 0.8)], 1.6)), (150.0, false, 1, 0));
+    // Four hits on slices, and three quarters of all.
+    assert_eq!(off(&[0.0, 0.0, 0.0, 0.0]), (true, 4, 4));
+    assert_eq!(off(&[0.0, 0.0, 0.0, 0.05]), (false, 4, 3));
+    assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05]), (true, 8, 6));
+    assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05, 0.05]), (false, 8, 5));
+}
