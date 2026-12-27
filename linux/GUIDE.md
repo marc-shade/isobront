@@ -373,7 +373,9 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 `vs-tracker` checks, saves, exports and plays Tracker songs that are written as
 text files, by you or by an agent. `vs-tracker guide` tells how such a song is
-written. The commands are in [the Tracker's guide](../tracker/README.md#command-line-on-linux).
+written. `vs-tracker kit` and `vs-tracker report SONG` tell in numbers what a kit
+and a song sound like: levels, notes, repeats, and lanes that clash. They measure.
+They do not know whether a song is good. The commands are in [the Tracker's guide](../tracker/README.md#command-line-on-linux).
 
 ## Gaps / not covered
 

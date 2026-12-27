@@ -159,6 +159,19 @@ bin/vs-tracker save jungle.txt --name "Night bus" --kit "My Set / 01-Dark"
 
 `export` and `play` take a song text too, and then the kit that it names. With a song of the library they take the kit that is noted beside it. `--kit` wins over both. It takes a name of the **Kit** list or a folder. A kit that is not there or cannot be loaded stops `export`, `play` and `save`. `check` and `build` need no sound, so they note it and go on.
 
+Two commands measure what the sampler plays, for somebody who cannot hear it:
+
+```sh
+bin/vs-tracker kit --list
+bin/vs-tracker kit --kit "My Set / 01-Dark"
+bin/vs-tracker report jungle.txt
+bin/vs-tracker report jungle.txt --json
+```
+
+`kit` tells of each sound its length, level and notes, where its energy is, and the tempo of the break. Without `--kit` it is the built-in kit. `kit --list` prints the names of the **Kit** list. `report` measures a whole song and then each 8 bars of it: the levels of the lanes and of the mix, the limiter, repeated bars, cut notes, kicks that sound with a bass, and notes of two lanes that are a semitone apart. It takes the same songs and the same kit as `export`, and refuses what `export` refuses. Both calculate at 44.1 kHz, whatever `--rate` says, and open no output. `--json` prints the same numbers as one JSON value. The text shows 8 clashes and 8 cut notes of a part, the JSON all.
+
+**Not sure** stands beside a note when much of the sound is noise, when two keys are neighbours, or when the strongest tone is more than 35 cents from its key. A lane without a sure note takes no part in the search for clashes, and the report names it. The notes are the tones that are strong in a sound, so an overtone can be told in place of the note that a musician would name. The tempo of a break is exact for its length. It is not sure when the hits are not where its 16 slices begin. The report measures. It does not know whether a song is good.
+
 The exit code is 0 for done, 1 for not done or not all of it, 2 for a command line that is not understood and 3 for a song text with faults. With 3 nothing was written and no output was opened.
 
 Export requires a new folder. `play` and `listen` use the preview mix unless `--pair 1` through `--pair 4` selects an isolated stereo pair. Stop the sampler with **Ctrl+C**. The digital option requests a two-channel PCM at the song rate, disables ALSA rate conversion and requires an `iec958`, `spdif` or explicit `hw:` device. Verify that a hardware name actually selects the optical connector. A desktop mixer can hold that device open. Resolve that conflict before recording. A playback error never switches the device automatically. Check the negotiated format displayed by Tracker. A 16-bit output cannot preserve a 24-bit export's full resolution.
@@ -199,4 +212,4 @@ To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the a
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. No command lists the kits. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.`
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.`
