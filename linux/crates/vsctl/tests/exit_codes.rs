@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 use vs_engine::{Control, Link as Status, Motion, Value};
-use vs_link::{Desk, Link, MikroAt, Options, Target, Wire};
+use vs_link::{Desk, KitNote, Link, MikroAt, Options, SongFiles, Target, Wire};
 use vs_proto::Param;
 
 struct Bench {
@@ -393,6 +393,55 @@ fn the_song_is_driven_from_the_command_line() {
     assert!(code == 1 && output.contains("VS Studio is not open"), "{output}");
     let (code, output) = alone("song list");
     assert!(code == 0 && output.contains("First"), "{output}");
+}
+
+/// `vsctl` has no kit of its own: a song keeps the note that it came with.
+#[test]
+fn song_save_keeps_the_kit_note_and_takes_it_to_a_new_name() {
+    let bench = Bench::new("song-kit");
+    let songs = bench.dir.join("data/songs");
+    let files = SongFiles::at(songs.clone());
+    let bright = KitNote::Folder("/kits/Bright".into());
+
+    bench.check(&[("song save Night", 0, "Night.mid")]);
+    files.note_kit("Night", Some(&bright)).unwrap();
+    bench.check(&[("song save", 0, "Night.mid")]);
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())), "saved again under its own name");
+    bench.check(&[("song save Night", 0, "Night.mid")]);
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())), "saved again with its name given");
+    bench.check(&[("song save Copy", 0, "Copy.mid")]);
+    assert_eq!(files.kit("Copy"), Ok(Some(bright.clone())), "the note goes to the new name");
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())), "and stays with the old one");
+
+    // A song without a name has no note to give.
+    bench.check(&[("song new", 0, "without a name"), ("song save Old", 0, "Old.mid")]);
+    files.note_kit("Old", Some(&KitNote::BuiltIn)).unwrap();
+    bench.check(&[("song new", 0, "without a name"), ("song save Old --yes", 0, "Old.mid")]);
+    assert_eq!(files.kit("Old"), Ok(None), "the note of the replaced file is gone");
+
+    // Nor has a saved song without a note.
+    files.note_kit("Old", Some(&KitNote::BuiltIn)).unwrap();
+    bench.check(&[("song new", 0, "without a name"), ("song save Bare", 0, "Bare.mid")]);
+    bench.check(&[("song save Old --yes", 0, "Old.mid")]);
+    assert_eq!(files.kit("Old"), Ok(None), "the note of the replaced file is gone");
+
+    // A note that cannot be read is not carried. The song is saved all the
+    // same, the reason is told, and the file that it replaced loses its note.
+    files.note_kit("Old", Some(&KitNote::BuiltIn)).unwrap();
+    fs::write(songs.join("Night.kit"), "what is this\n").unwrap();
+    bench.check(&[("song open Night", 0, "Night")]);
+    let (code, output) = bench.run("song save Old --yes");
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("Old.mid") && output.contains("The kit of \"Old\" is not noted: "), "{output}");
+    assert!(output.contains("Night.kit: This file does not say which kit the song has."), "{output}");
+    assert_eq!(files.kit("Old"), Ok(None), "no note stays");
+    bench.check(&[("song", 0, "Song \"Old\"")]);
+
+    // What cannot be taken away either is told too.
+    bench.check(&[("song open Night", 0, "Night")]);
+    fs::create_dir(songs.join("Other.kit")).unwrap();
+    bench.check(&[("song save Other", 0, "The note that was there before stays.")]);
+    bench.check(&[("song", 0, "Song \"Other\"")]);
 }
 
 #[test]

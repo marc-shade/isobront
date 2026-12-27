@@ -170,7 +170,11 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
                 return Err(format!("Another song is saved as {name}. Add --yes to replace it."));
             }
             let path = files.save(&name, song, now.moves)?;
-            let lines = [Some(format!("Saved {}.", path.display())), song.too_big_for_atari()];
+            // This program has no kit of its own: the song keeps the note that
+            // it came with, also under a new name. A note that is not carried
+            // leaves the song saved, and the reason is told.
+            let kit = files.carry_kit_or_none(now.name.as_deref(), &name).err();
+            let lines = [Some(format!("Saved {}.", path.display())), song.too_big_for_atari(), kit];
             let saved = SongCommand::Saved { name, revision: now.revision };
             (Command::Song(saved), lines.into_iter().flatten().collect())
         }
