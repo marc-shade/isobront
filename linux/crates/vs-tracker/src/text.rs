@@ -2,10 +2,13 @@
 //! writes it: a head, patterns of one bar, and the order in which they play.
 //!
 //! Its notes are those that a click on the page writes ([`Step::strikes`]), so
-//! the page can edit every cell of a song that came from a text.
-use std::str;
+//! the page can edit every cell of a song that came from a text. What is wrong
+//! in a text is said with its line and with what is allowed there, because the
+//! one who mends it may see no more than that.
+use std::{collections::BTreeMap, str};
 
 use vs_engine::{Event, Song, TEMPI, TICKS_PER_BAR, key_named};
+use vs_link::SongFiles;
 
 use crate::{LANES, Step};
 
@@ -31,26 +34,32 @@ pub struct Written {
 /// lines.
 pub fn read(text: &[u8]) -> Result<Written, Vec<Fault>> {
     let mut reader = Reader::default();
-    for (index, bytes) in text.split(|byte| *byte == b'\n').enumerate() {
-        let line = index + 1;
-        let Ok(text) = str::from_utf8(bytes) else {
-            reader.fault(line, UNCLEAR);
-            break;
-        };
-        let text = text.strip_suffix('\r').unwrap_or(text).trim_matches(BLANKS);
-        if !text.is_empty() && !text.starts_with('#') && !reader.line(line, text) {
-            break;
+    for line in text.strip_suffix(b"\n").unwrap_or(text).split(|byte| *byte == b'\n') {
+        reader.line += 1;
+        if !reader.take(line) {
+            return Err(reader.told());
         }
     }
     reader.finish()
 }
 
-const UNCLEAR: &str = "this line is not understood.";
 /// What parts the words of a line.
 const BLANKS: [char; 2] = [' ', '\t'];
-/// The lane whose keys are slices.
-const BREAK: usize = 3;
+/// The lines that stand once above the order, and what a cell can say behind
+/// its key.
+const HEADS: [&str; 3] = ["title", "tempo", "kit"];
+const SIGNS: [char; 4] = ['/', '~', '+', '*'];
+const LONGEST_NAME: usize = 24;
 const ROWS: usize = 16;
+/// What the Tracker holds.
+const BARS: u32 = 128;
+/// The lane whose keys are slices: 60 and up forward, 76 and up backwards.
+const BREAK: usize = 3;
+const FORWARD: u8 = 60;
+const BACKWARDS: u8 = 76;
+const SLICES: u8 = 16;
+/// So many things are named in one sentence, and then the number of the rest.
+const NAMED: usize = 20;
 
 /// A cell with a note, and where it stands.
 struct Filled {
@@ -61,131 +70,329 @@ struct Filled {
 
 /// A pattern: one bar of some lanes.
 struct Part<'t> {
+    line: usize,
     name: &'t str,
-    lanes: Vec<usize>,
+    /// None when they were not understood.
+    lanes: Option<Vec<usize>>,
     rows: usize,
+    /// One of its rows had not its number.
+    astray: bool,
     cells: Vec<Filled>,
+    /// The lanes with a cell that is no dot, understood or not.
+    used: [bool; LANES.len()],
 }
 
 /// Bars of the order, counted from 1, and the patterns that play there.
 struct Bars {
-    from: u16,
-    to: u16,
+    from: u32,
+    to: u32,
     parts: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Reader<'t> {
+    /// The line that is read, and the one that begins the song.
+    line: usize,
+    begun: Option<usize>,
     faults: Vec<Fault>,
-    begun: bool,
-    title: Option<String>,
-    tempo: Option<u16>,
-    kit: Option<(usize, String)>,
+    /// The lines of [`HEADS`], and what stands behind their word.
+    heads: [Option<(usize, &'t str)>; HEADS.len()],
     parts: Vec<Part<'t>>,
-    /// The last pattern still takes rows.
-    open: bool,
+    /// The first pattern of each name.
+    names: BTreeMap<&'t str, usize>,
+    /// The pattern that takes rows.
+    open: Option<Part<'t>>,
     order: Option<usize>,
     bars: Vec<Bars>,
+    /// The bar that the next line of the order begins with, when it is known.
+    next: Option<u32>,
+    /// It was said that the song is too long.
+    long: bool,
 }
 
 impl<'t> Reader<'t> {
-    fn fault(&mut self, line: usize, why: impl Into<String>) {
-        self.faults.push(Fault { line, why: why.into() });
+    fn fault(&mut self, why: impl Into<String>) {
+        self.faults.push(Fault { line: self.line, why: why.into() });
     }
 
-    /// Takes a line that means something. False when nothing below it is read.
-    fn line(&mut self, line: usize, text: &'t str) -> bool {
-        let (word, rest) = first(text);
-        if !self.begun {
-            self.begun = word == "vs-tracker-song" && rest == "1";
-            if !self.begun {
-                self.fault(line, UNCLEAR);
-            }
-            return self.begun;
-        }
-        if self.order.is_some() {
-            self.play(line, word, rest);
+    fn told(mut self) -> Vec<Fault> {
+        self.faults.sort_by_key(|fault| fault.line);
+        self.faults
+    }
+
+    /// Takes the next line. False when nothing below it is read.
+    fn take(&mut self, line: &'t [u8]) -> bool {
+        let Ok(text) = str::from_utf8(line) else {
+            self.fault("this line is not UTF-8 text.");
+            return false;
+        };
+        let text = text.strip_suffix('\r').unwrap_or(text).trim_matches(BLANKS);
+        if text.is_empty() || text.starts_with('#') {
             return true;
         }
-        let head = ["title", "tempo", "kit", "pattern", "order"].contains(&word);
-        self.open &= !head;
-        match word {
-            "title" => self.title = Some(rest.to_owned()),
-            "tempo" => match number(rest).filter(|tempo| TEMPI.contains(tempo)) {
-                Some(tempo) => self.tempo = Some(tempo),
-                None => self.fault(line, UNCLEAR),
-            },
-            "kit" => self.kit = Some((line, rest.to_owned())),
-            "pattern" => self.pattern(line, rest),
-            "order" => self.order = Some(line),
-            _ if self.open => self.row(line, word, rest),
-            _ => self.fault(line, UNCLEAR),
+        let (word, rest) = text.split_once(BLANKS).unwrap_or((text, ""));
+        let rest = rest.trim_matches(BLANKS);
+        if self.begun.is_none() {
+            if (word, rest) != ("vs-tracker-song", "1") {
+                self.fault(NO_SONG);
+                return false;
+            }
+            self.begun = Some(self.line);
+            return true;
+        }
+        let head = HEADS.iter().position(|head| *head == word);
+        let begins = head.is_some() || word == "pattern" || word == "order";
+        if self.order.is_some() {
+            if begins {
+                self.fault(format!(
+                    "\"{word}\" stands below \"order\". The order is the last part of a song."
+                ));
+            } else {
+                self.play(word, rest);
+            }
+            return !begins;
+        }
+        if begins {
+            self.close();
+        }
+        match (head, word) {
+            (Some(head), _) => self.head(head, rest),
+            (_, "pattern") => self.pattern(rest),
+            (_, "order") => {
+                (self.order, self.next) = (Some(self.line), Some(1));
+                if !rest.is_empty() {
+                    self.fault(format!(
+                        "\"{rest}\" is not understood here. Behind \"order\" stands nothing: its bars are the lines below."
+                    ));
+                }
+            }
+            _ => self.row(word, rest),
         }
         true
     }
 
-    fn pattern(&mut self, line: usize, text: &'t str) {
-        let mut names = words(text);
-        let name = names.next().unwrap_or_default();
-        let lanes = match names.next() {
-            None => Some((0..LANES.len()).collect()),
-            Some("lanes") => names.map(|name| LANES.iter().position(|lane| *lane == name)).collect(),
-            Some(_) => None,
-        };
-        match lanes {
-            Some(lanes) => self.parts.push(Part { name, lanes, rows: 0, cells: Vec::new() }),
-            None => self.fault(line, UNCLEAR),
+    fn head(&mut self, head: usize, rest: &'t str) {
+        let word = HEADS[head];
+        if let Some((line, _)) = self.heads[head] {
+            return self.fault(format!("this is the second line \"{word}\". The first is line {line}."));
         }
-        self.open = true;
+        self.heads[head] = Some((self.line, rest));
+        let why = match word {
+            "title" => SongFiles::check_name(rest).err(),
+            "tempo" if tempo(rest).is_none() => {
+                let (first, last) = (TEMPI.start(), TEMPI.end());
+                Some(format!("\"{rest}\" is no tempo. Write a whole number from {first} to {last}."))
+            }
+            "kit" if rest.is_empty() => {
+                Some("the line \"kit\" needs a name from the Kit list or a folder.".to_owned())
+            }
+            _ => None,
+        };
+        if let Some(why) = why {
+            self.fault(why);
+        }
     }
 
-    fn row(&mut self, line: usize, word: &str, rest: &str) {
-        let Some(part) = self.parts.last_mut() else { return };
-        part.rows += 1;
-        let mut understood = number(word) == Some(part.rows) && part.rows <= ROWS;
-        let cells: Vec<_> = words(rest).collect();
-        understood &= cells.len() == part.lanes.len();
-        for (cell, lane) in cells.iter().zip(&part.lanes) {
-            match step(cell, *lane) {
-                Ok(Some(step)) => part.cells.push(Filled { row: part.rows - 1, lane: *lane, step }),
-                Ok(None) => {}
-                Err(_) => understood = false,
+    fn pattern(&mut self, text: &'t str) {
+        let mut words = words(text);
+        let name = words.next().unwrap_or_default();
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+        if !(1..=LONGEST_NAME).contains(&name.len()) || !name.bytes().all(plain) {
+            self.fault(format!(
+                "\"{name}\" is no name for a pattern. Use 1 to {LONGEST_NAME} letters, digits, \"-\" and \"_\"."
+            ));
+        }
+        match self.names.get(name) {
+            Some(first) => {
+                let line = self.parts[*first].line;
+                self.fault(format!("the pattern \"{name}\" is there already, in line {line}."));
+            }
+            None => _ = self.names.insert(name, self.parts.len()),
+        }
+        let lanes = match words.next() {
+            None => Some((0..LANES.len()).collect()),
+            Some("lanes") => self.lanes(words),
+            Some(word) => {
+                self.fault(format!(
+                    "\"{word}\" is not understood here. Behind the name of a pattern stands nothing, or \"lanes\" and its lanes."
+                ));
+                None
+            }
+        };
+        let (line, used) = (self.line, [false; LANES.len()]);
+        self.open = Some(Part { line, name, lanes, rows: 0, astray: false, cells: Vec::new(), used });
+    }
+
+    /// The lanes with these names, when each is one and stands there once.
+    fn lanes(&mut self, names: impl Iterator<Item = &'t str>) -> Option<Vec<usize>> {
+        let (mut lanes, faults) = (Vec::new(), self.faults.len());
+        for name in names {
+            match LANES.iter().position(|lane| *lane == name) {
+                Some(lane) if lanes.contains(&lane) => self.fault(format!("the lane {name} is named twice.")),
+                Some(lane) => lanes.push(lane),
+                None => self.no_lane(name),
             }
         }
-        if !understood {
-            self.fault(line, UNCLEAR);
+        if lanes.is_empty() && self.faults.len() == faults {
+            self.no_lane("");
         }
+        (self.faults.len() == faults).then_some(lanes)
+    }
+
+    fn no_lane(&mut self, word: &str) {
+        self.fault(format!("\"{word}\" is no lane. The lanes are {}.", LANES.join(" ")));
+    }
+
+    /// A line of the pattern that is open: its number, and a cell for each lane.
+    fn row(&mut self, word: &str, rest: &'t str) {
+        let Some(part) = &mut self.open else {
+            return if word.starts_with(|c: char| c.is_ascii_digit()) {
+                self.fault(
+                    "this row belongs to no pattern: a pattern has 16 rows, 01 to 16, below its line \"pattern NAME\".",
+                );
+            } else {
+                self.fault(format!(
+                    "\"{word}\" begins no line of a song. The lines begin with title, tempo, kit, pattern and order."
+                ));
+            };
+        };
+        let mut faults = Vec::new();
+        part.rows += 1;
+        let (row, name) = (part.rows, part.name);
+        if !part.astray && (row > ROWS || number(word) != Some(row)) {
+            part.astray = true;
+            faults.push(format!(
+                "this is row {row:02} of the pattern \"{name}\", and the line begins with \"{word}\". Rows go from 01 to {ROWS}."
+            ));
+        }
+        let cells: Vec<_> = words(rest).collect();
+        match &part.lanes {
+            Some(lanes) if lanes.len() != cells.len() => {
+                let names: Vec<_> = lanes.iter().map(|lane| LANES[*lane]).collect();
+                faults.push(format!(
+                    "this row has {} for the {} {}. An empty cell is a dot.",
+                    counted(cells.len(), "cell"),
+                    counted(lanes.len(), "lane"),
+                    names.join(" ")
+                ));
+            }
+            Some(lanes) => {
+                for (cell, lane) in
+                    cells.into_iter().zip(lanes.iter().copied()).filter(|(cell, _)| *cell != ".")
+                {
+                    part.used[lane] = true;
+                    match step(cell, lane) {
+                        Ok(step) => part.cells.push(Filled { row: row - 1, lane, step }),
+                        Err(why) => faults.push(format!("{} \"{cell}\": {why}", LANES[lane])),
+                    }
+                }
+            }
+            None => {}
+        }
+        faults.into_iter().for_each(|why| self.fault(why));
+    }
+
+    /// The pattern that took rows until here has all of them, or that is told.
+    fn close(&mut self) {
+        let Some(part) = self.open.take() else { return };
+        if part.rows != ROWS {
+            let (name, rows) = (part.name, counted(part.rows, "row"));
+            let why = format!("the pattern \"{name}\" has {rows}. It needs {ROWS}, from 01 to {ROWS}.");
+            self.faults.push(Fault { line: part.line, why });
+        }
+        self.parts.push(part);
     }
 
     /// A line of the order: bars, and what plays in them.
-    fn play(&mut self, line: usize, word: &str, rest: &str) {
+    fn play(&mut self, word: &str, rest: &str) {
         let (from, to) = word.split_once('-').unwrap_or((word, word));
-        let next = self.bars.last().map_or(1, |bars| bars.to + 1);
-        let bars = number(from).zip(number(to)).filter(|(from, to)| *from == next && from <= to);
-        let parts = match rest {
-            "." => Some(Vec::new()),
-            _ => rest
-                .split('+')
-                .map(|name| self.parts.iter().position(|part| part.name == name.trim_matches(BLANKS)))
-                .collect(),
-        };
-        match bars.zip(parts) {
-            Some(((from, to), parts)) => self.bars.push(Bars { from, to, parts }),
-            None => self.fault(line, UNCLEAR),
+        let bars = bar(from).zip(bar(to)).filter(|(from, to)| from <= to);
+        match bars {
+            None => {
+                self.fault(format!("\"{word}\" is no bar. Write 5, or 5-8 for the first and the last."));
+            }
+            Some((from, to)) => {
+                if let Some(next) = self.next.filter(|next| *next != from) {
+                    self.fault(format!("the next bar is {next}, and this line begins with {from}."));
+                }
+                if to > BARS && !self.long {
+                    self.long = true;
+                    self.fault(format!("a song has at most {BARS} bars."));
+                }
+            }
         }
+        // A line with a fault is told once: the one below is held against it.
+        self.next = bars.map(|(_, to)| to.saturating_add(1));
+        let parts = if rest == "." { Vec::new() } else { self.together(rest) };
+        self.bars.extend(bars.map(|(from, to)| Bars { from, to, parts }));
     }
 
-    fn finish(self) -> Result<Written, Vec<Fault>> {
-        let Self { mut faults, title, tempo, kit, parts, order, bars, .. } = self;
-        let (Some(bpm), Some(order), true) = (tempo, order, faults.is_empty()) else {
-            faults.push(Fault { line: 1, why: UNCLEAR.to_owned() });
-            return Err(faults);
+    /// The patterns with these names. Two of them have no note in one lane.
+    fn together(&mut self, names: &str) -> Vec<usize> {
+        let (mut parts, mut unnamed) = (Vec::new(), false);
+        let mut owner = [None; LANES.len()];
+        for name in names.split('+').map(|name| name.trim_matches(BLANKS)) {
+            if name.is_empty() {
+                unnamed = true;
+                continue;
+            }
+            let Some(&index) = self.names.get(name) else {
+                let all = named(self.names.keys(), ", ");
+                let which = if all.is_empty() {
+                    "The song has none.".into()
+                } else {
+                    format!("The patterns are {all}.")
+                };
+                self.fault(format!("there is no pattern \"{name}\". {which}"));
+                continue;
+            };
+            let used = self.parts[index].used;
+            let clash =
+                (0..LANES.len()).filter(|lane| used[*lane]).find_map(|lane| Some((lane, owner[lane]?)));
+            if let Some((lane, first)) = clash {
+                let first: &str = first;
+                let lane = LANES[lane];
+                self.fault(format!(
+                    "\"{first}\" and \"{name}\" both have notes in the lane {lane}. Patterns that play together must not."
+                ));
+            }
+            for (owner, _) in owner.iter_mut().zip(used).filter(|(owner, used)| *used && owner.is_none()) {
+                *owner = Some(name);
+            }
+            parts.push(index);
+        }
+        if unnamed {
+            self.fault("no pattern is named. Write names with \"+\" between them, or a dot for empty bars.");
+        }
+        parts
+    }
+
+    /// The whole song, when every line was understood.
+    fn finish(mut self) -> Result<Written, Vec<Fault>> {
+        self.close();
+        let [title, tempo_line, kit] = self.heads;
+        let Some(begun) = self.begun else {
+            return Err(vec![Fault { line: 1, why: NO_SONG.to_owned() }]);
+        };
+        if tempo_line.is_none() {
+            self.faults.push(Fault { line: begun, why: "the song has no line \"tempo N\".".to_owned() });
+        }
+        if self.order.is_none() {
+            self.fault("the song has no \"order\". It says which patterns play in which bars.");
+        }
+        if self.next == Some(1) {
+            self.faults
+                .extend(self.order.map(|line| Fault { line, why: "the order names no bar.".to_owned() }));
+        }
+        let bpm = tempo_line.and_then(|(_, text)| tempo(text));
+        let (Some(bpm), Some(order), true) = (bpm, self.order, self.faults.is_empty()) else {
+            return Err(self.told());
         };
         let mut events = Vec::new();
-        for Bars { from, to, parts: playing } in &bars {
+        for Bars { from, to, parts } in &self.bars {
             for bar in *from..=*to {
-                for Filled { row, lane, step } in playing.iter().flat_map(|part| &parts[*part].cells) {
-                    let at = u32::from(bar - 1) * TICKS_PER_BAR + 6 * *row as u32;
+                for Filled { row, lane, step } in parts.iter().flat_map(|part| &self.parts[*part].cells) {
+                    let at = (bar - 1) * TICKS_PER_BAR + 6 * *row as u32;
                     for note in step.strikes(at, *lane as u8).into_iter().flatten() {
                         let (on, off) = (0x90 | note.channel, 0x80 | note.channel);
                         events.push(Event { tick: note.start, status: on, a: note.key, b: note.velocity });
@@ -197,18 +404,25 @@ impl<'t> Reader<'t> {
         }
         // At one tick the releases come first, as in the built-in songs.
         events.sort_unstable_by_key(|e| (e.tick, e.status, e.a, e.b));
-        let bars = bars.last().map_or(0, |bars| bars.to);
-        serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": bpm, "events": events }))
-            .map(|song| Written { song, title, kit, notes: Vec::new() })
-            .map_err(|why| vec![Fault { line: order, why: why.to_string() }])
+        let bars = self.bars.last().map_or(0, |bars| bars.to);
+        let song = serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": bpm, "events": events }))
+            .map_err(|why| vec![Fault { line: order, why: why.to_string() }])?;
+        let plays = |index| self.bars.iter().any(|bars| bars.parts.contains(&index));
+        let silent = self.parts.iter().enumerate().filter(|(index, _)| !plays(*index));
+        let note = |part: &Part| Fault {
+            line: part.line,
+            why: format!("the pattern \"{}\" plays in no bar.", part.name),
+        };
+        Ok(Written {
+            song,
+            title: title.map(|(_, text)| text.to_owned()),
+            kit: kit.map(|(line, text)| (line, text.to_owned())),
+            notes: silent.map(|(_, part)| note(part)).collect(),
+        })
     }
 }
 
-/// The first word of a line, and the rest without spaces at its ends.
-fn first(text: &str) -> (&str, &str) {
-    let (word, rest) = text.split_once(BLANKS).unwrap_or((text, ""));
-    (word, rest.trim_matches(BLANKS))
-}
+const NO_SONG: &str = "a song begins with the line \"vs-tracker-song 1\".";
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(BLANKS).filter(|word| !word.is_empty())
@@ -216,32 +430,90 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 
 /// Digits and nothing else.
 fn number<N: str::FromStr>(text: &str) -> Option<N> {
-    text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok()).flatten()
+    text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse().ok()).flatten()
 }
 
-/// What a cell says: a dot is nothing, else a key with its options.
-fn step(cell: &str, lane: usize) -> Result<Option<Step>, String> {
-    if cell == "." {
-        return Ok(None);
+fn tempo(text: &str) -> Option<u16> {
+    number(text).filter(|tempo| TEMPI.contains(tempo))
+}
+
+/// A bar, counted from 1. A number with too many digits is a very late one.
+fn bar(text: &str) -> Option<u32> {
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| text.parse().unwrap_or(u32::MAX)).filter(|bar| *bar > 0)
+}
+
+/// "1 row", "2 rows".
+fn counted(number: usize, what: &str) -> String {
+    format!("{number} {what}{}", if number == 1 { "" } else { "s" })
+}
+
+/// These names, or the first of them and the number of the rest.
+fn named(names: impl ExactSizeIterator<Item = impl ToString>, between: &str) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let mut names: Vec<_> = names.take(NAMED).map(|name| name.to_string()).collect();
+    if more > 0 {
+        names.push(format!("and {more} more"));
     }
-    let end = cell.find(['/', '~', '+', '*']).unwrap_or(cell.len());
-    let (key, mut options) = cell.split_at(end);
-    let slice = |sign, first| {
-        key.strip_prefix(sign).and_then(number::<u8>).filter(|n| (1..=16).contains(n)).map(|n| first + n - 1)
+    names.join(between)
+}
+
+/// The name that a slice has on the page: S01 to S16, and R01 to R16 backwards.
+fn slice(key: u8) -> Option<String> {
+    match key.checked_sub(FORWARD)? {
+        n @ 0..SLICES => Some(format!("S{:02}", n + 1)),
+        _ => key.checked_sub(BACKWARDS).filter(|n| *n < SLICES).map(|n| format!("R{:02}", n + 1)),
+    }
+}
+
+/// The key that stands in a cell of this lane.
+fn key(text: &str, lane: usize) -> Result<u8, String> {
+    if lane != BREAK {
+        return key_named(text).ok_or_else(|| {
+            format!("\"{text}\" is no key. Keys are written like C4 or F#3, from C-1 to G9.")
+        });
+    }
+    let slices = |sign, first: u8| {
+        let number = text.strip_prefix(sign).and_then(number::<u8>);
+        number.filter(|n| (1..=SLICES).contains(n)).map(|n| first + n - 1)
     };
-    let slice = slice('S', 60).or_else(|| slice('R', 76)).filter(|_| lane == BREAK);
-    let mut step = Step { key: slice.or_else(|| key_named(key)).ok_or(UNCLEAR)?, ..Step::brush(lane) };
-    while let Some(sign) = options.chars().next() {
-        let rest = &options[1..];
-        let end = rest.find(['/', '~', '+', '*']).unwrap_or(rest.len());
-        let value = number(&rest[..end]).ok_or(UNCLEAR)?;
-        match sign {
-            '/' => step.velocity = value,
-            '~' => step.gate = value,
-            '+' => step.delay = value,
-            _ => step.hits = value,
-        }
-        options = &rest[end..];
+    if let Some(key) = slices('S', FORWARD).or_else(|| slices('R', BACKWARDS)) {
+        return Ok(key);
     }
-    step.strikes(0, 0).map(|_| Some(step))
+    match key_named(text) {
+        None => Err(format!(
+            "\"{text}\" is no slice. The slices are S01 to S16 forward and R01 to R16 backwards."
+        )),
+        Some(key) => {
+            slice(key).map_or(Ok(key), |name| Err(format!("this key is the slice {name}. Write {name}.")))
+        }
+    }
+}
+
+/// What a cell with a note says: a key, and behind it what differs from a step
+/// that one click writes.
+fn step(cell: &str, lane: usize) -> Result<Step, String> {
+    let (name, mut rest) = cell.split_at(cell.find(SIGNS).unwrap_or(cell.len()));
+    let mut step = Step { key: key(name, lane)?, ..Step::brush(lane) };
+    let mut said = Vec::new();
+    while let Some(sign) = rest.chars().next() {
+        if said.contains(&sign) {
+            return Err(format!("\"{sign}\" stands twice."));
+        }
+        said.push(sign);
+        let behind = &rest[1..];
+        let (text, next) = behind.split_at(behind.find(SIGNS).unwrap_or(behind.len()));
+        rest = next;
+        let (value, allowed, why) = match sign {
+            '/' => (&mut step.velocity, 1..=127, "the velocity goes from 1 to 127."),
+            '~' => (&mut step.gate, 1..=95, "the gate goes from 1 to 95 ticks."),
+            '+' => (&mut step.delay, 0..=5, "the delay goes from 0 to 5 ticks."),
+            _ => (&mut step.hits, 1..=3, "a roll has 1 to 3 hits."),
+        };
+        *value = number(text).filter(|number| allowed.contains(number)).ok_or(why)?;
+    }
+    if step.hits > 1 && (said.contains(&'~') || said.contains(&'+')) {
+        return Err("a roll has no gate and no delay of its own.".to_owned());
+    }
+    Ok(step)
 }

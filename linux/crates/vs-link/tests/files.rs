@@ -69,6 +69,23 @@ fn song(bars: u16, events: &[[u32; 4]]) -> vs_engine::Song {
     serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": 100, "events": events })).unwrap()
 }
 
+/// A song can be refused for its name before there is anything to save.
+#[test]
+fn a_name_is_checked_by_the_rule_that_saves() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-names", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    for bad in ["", "..", ".hidden", "a/b", " a", "a\n", &"x".repeat(61)] {
+        let why = vs_link::SongFiles::check_name(bad).unwrap_err();
+        assert_eq!(files.save(bad, &song(2, &[]), false), Err(why), "{bad:?}");
+    }
+    assert!(!dir.exists(), "a refused name leaves nothing behind");
+    for good in ["Night bus", &"x".repeat(60), "a.b", "\u{e9}t\u{e9}"] {
+        assert_eq!(vs_link::SongFiles::check_name(good), Ok(()), "{good:?}");
+        files.save(good, &song(2, &[]), false).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The window and another program can save the same song at one moment.
 #[test]
 fn songs_saved_at_the_same_time_are_whole() {

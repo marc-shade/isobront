@@ -48,7 +48,8 @@ impl Folder {
         Ok(Self { path: data.join(name), ending })
     }
 
-    fn file(&self, name: &str) -> Result<PathBuf, String> {
+    /// Why no file here can have this name, if so.
+    fn check(name: &str) -> Result<(), String> {
         let bad = |c: char| c.is_control() || c == '/';
         if name.trim() != name || name.is_empty() || name.starts_with('.') || name.contains(bad) {
             return Err(format!("\"{name}\" cannot be the name of a file."));
@@ -56,6 +57,11 @@ impl Folder {
         if name.len() > LONGEST {
             return Err(format!("The name is longer than {LONGEST} bytes."));
         }
+        Ok(())
+    }
+
+    fn file(&self, name: &str) -> Result<PathBuf, String> {
+        Self::check(name)?;
         // Files from the Atari's disk have their ending in capitals, and
         // those of other programs in any case.
         let capitals = self.path.join(format!("{name}.{}", self.ending.to_uppercase()));
@@ -446,6 +452,11 @@ impl SongFiles {
     /// All names, in order.
     pub fn names(&self) -> Result<Vec<String>, String> {
         self.0.names()
+    }
+
+    /// Why a song cannot be saved under this name, if so.
+    pub fn check_name(name: &str) -> Result<(), String> {
+        Folder::check(name)
     }
 
     /// Whether a song of this name is saved.

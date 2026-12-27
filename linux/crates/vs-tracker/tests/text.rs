@@ -101,3 +101,330 @@ fn comments_empty_lines_tabs_and_line_ends_change_nothing() {
         assert_eq!(read.notes, []);
     }
 }
+
+/// The faults of a text: the line and the sentence.
+fn faults(text: &str) -> Vec<(usize, String)> {
+    let faults = text::read(text.as_bytes()).err();
+    assert_ne!(faults.as_deref(), Some(&[][..]), "refused without a fault:\n{text}");
+    faults.unwrap_or_default().into_iter().map(|fault| (fault.line, fault.why)).collect()
+}
+
+/// A song of one bar with one note. Its lines are counted at [`song`].
+fn good() -> String {
+    song(&[pattern("a", 8, &[(1, 0, "C4")])], "1 a")
+}
+
+#[test]
+fn a_cell_that_is_not_understood_is_told_with_what_is_allowed() {
+    for (lane, cell, why) in [
+        (2, "H4", r#"Hats "H4": "H4" is no key. Keys are written like C4 or F#3, from C-1 to G9."#),
+        (0, "S01", r#"Kick "S01": "S01" is no key. Keys are written like C4 or F#3, from C-1 to G9."#),
+        (4, "/90", r#"Sub "/90": "" is no key. Keys are written like C4 or F#3, from C-1 to G9."#),
+        (
+            3,
+            "S17",
+            r#"Break "S17": "S17" is no slice. The slices are S01 to S16 forward and R01 to R16 backwards."#,
+        ),
+        (
+            3,
+            "S/9",
+            r#"Break "S/9": "S" is no slice. The slices are S01 to S16 forward and R01 to R16 backwards."#,
+        ),
+        (3, "C4", r#"Break "C4": this key is the slice S01. Write S01."#),
+        (3, "E5/90", r#"Break "E5/90": this key is the slice R01. Write R01."#),
+        (3, "G6", r#"Break "G6": this key is the slice R16. Write R16."#),
+        (2, "C4/200", r#"Hats "C4/200": the velocity goes from 1 to 127."#),
+        (2, "C4/", r#"Hats "C4/": the velocity goes from 1 to 127."#),
+        (2, "C4/-9", r#"Hats "C4/-9": the velocity goes from 1 to 127."#),
+        (4, "F1~96", r#"Sub "F1~96": the gate goes from 1 to 95 ticks."#),
+        (4, "F1+6", r#"Sub "F1+6": the delay goes from 0 to 5 ticks."#),
+        (2, "C4*4", r#"Hats "C4*4": a roll has 1 to 3 hits."#),
+        (2, "C4*999", r#"Hats "C4*999": a roll has 1 to 3 hits."#),
+        (2, "C4/90/80", r#"Hats "C4/90/80": "/" stands twice."#),
+        (2, "C4*2~3", r#"Hats "C4*2~3": a roll has no gate and no delay of its own."#),
+        (2, "C4+1*3", r#"Hats "C4+1*3": a roll has no gate and no delay of its own."#),
+    ] {
+        let text = song(&[pattern("a", 8, &[(5, lane, cell)])], "1 a");
+        assert_eq!(faults(&text), [(8, why.to_owned())]);
+    }
+    // One hit is no roll, and a key of the lane Break that is no slice is
+    // taken by its name: C3 is key 48, B3 is 59 and G#6 is 92.
+    let fine = [(1, 3, "C3"), (2, 3, "B3"), (3, 3, "G#6"), (4, 0, "C4*1~3+1")];
+    let read = text::read(song(&[pattern("a", 8, &fine)], "1 a").as_bytes()).unwrap();
+    assert_eq!(notes(&read.song, 3).iter().map(|n| n.2).collect::<Vec<_>>(), [48, 59, 92]);
+    assert_eq!(notes(&read.song, 0), [(19, 3, 60, 104)]);
+}
+
+#[test]
+fn the_text_takes_the_numbers_that_the_page_takes() {
+    let brush = Step::brush(0);
+    let mut taken = 0;
+    for number in 0..=200u8 {
+        for (sign, step) in [
+            ('/', Step { velocity: number, ..brush }),
+            ('~', Step { gate: number, ..brush }),
+            ('+', Step { delay: number, ..brush }),
+            ('*', Step { hits: number, ..brush }),
+        ] {
+            let text = song(&[pattern("a", 8, &[(1, 0, &format!("C4{sign}{number}"))])], "1 a\n2 .");
+            let read = text::read(text.as_bytes()).ok().map(|read| notes(&read.song, 0));
+            let page = step.strikes(0, 0).ok();
+            taken += u32::from(page.is_some());
+            let page = page.map(|notes| {
+                notes.iter().map(|n| (n.start, n.length, n.key, n.velocity)).collect::<Vec<_>>()
+            });
+            assert_eq!(read, page, "C4{sign}{number}");
+        }
+    }
+    assert_eq!(taken, 127 + 95 + 6 + 3);
+}
+
+#[test]
+fn every_fault_of_a_line_has_its_sentence() {
+    let good = good();
+    assert_eq!(faults(&good), []);
+    // What stands in place of what, the line of the fault, and its sentence.
+    for (old, new, line, why) in [
+        // The head.
+        (
+            "tempo 120",
+            "tempo 120\nbpm 90",
+            3,
+            r#""bpm" begins no line of a song. The lines begin with title, tempo, kit, pattern and order."#,
+        ),
+        (
+            "tempo 120",
+            "tempo 120\n01 C4",
+            3,
+            r#"this row belongs to no pattern: a pattern has 16 rows, 01 to 16, below its line "pattern NAME"."#,
+        ),
+        ("tempo 120", "tempo 120\ntempo 90", 3, r#"this is the second line "tempo". The first is line 2."#),
+        ("\norder", "\ntempo 90\norder", 20, r#"this is the second line "tempo". The first is line 2."#),
+        (
+            "tempo 120",
+            "tempo 120\ntitle a\ntitle a",
+            4,
+            r#"this is the second line "title". The first is line 3."#,
+        ),
+        ("tempo 120", "tempo 120\nkit a\nkit b", 4, r#"this is the second line "kit". The first is line 3."#),
+        ("tempo 120", "tempo 84.5", 2, r#""84.5" is no tempo. Write a whole number from 30 to 250."#),
+        ("tempo 120", "tempo 29", 2, r#""29" is no tempo. Write a whole number from 30 to 250."#),
+        ("tempo 120", "tempo 251", 2, r#""251" is no tempo. Write a whole number from 30 to 250."#),
+        ("tempo 120", "tempo", 2, r#""" is no tempo. Write a whole number from 30 to 250."#),
+        ("tempo 120\n", "", 1, r#"the song has no line "tempo N"."#),
+        ("tempo 120", "tempo 120\ntitle a/b", 3, r#""a/b" cannot be the name of a file."#),
+        ("tempo 120", "tempo 120\nkit", 3, r#"the line "kit" needs a name from the Kit list or a folder."#),
+        // The line "pattern".
+        (
+            "pattern a",
+            "pattern a 8",
+            3,
+            r#""8" is not understood here. Behind the name of a pattern stands nothing, or "lanes" and its lanes."#,
+        ),
+        (
+            "pattern a",
+            "pattern a lanes",
+            3,
+            r#""" is no lane. The lanes are Kick Snare Hats Break Sub Reese Keys Air."#,
+        ),
+        (
+            "pattern a",
+            "pattern a lanes Bass",
+            3,
+            r#""Bass" is no lane. The lanes are Kick Snare Hats Break Sub Reese Keys Air."#,
+        ),
+        ("pattern a", "pattern a lanes Keys Air Keys", 3, "the lane Keys is named twice."),
+        // The rows.
+        ("\n16 . . . . . . . .", "", 3, r#"the pattern "a" has 15 rows. It needs 16, from 01 to 16."#),
+        (
+            "\n05 ",
+            "\n5th ",
+            8,
+            r#"this is row 05 of the pattern "a", and the line begins with "5th". Rows go from 01 to 16."#,
+        ),
+        (
+            "\n05 . . . . . . . .",
+            "\n05 . . . . . . .",
+            8,
+            "this row has 7 cells for the 8 lanes Kick Snare Hats Break Sub Reese Keys Air. An empty cell is a dot.",
+        ),
+        (
+            "\n05 . . . . . . . .",
+            "\n05",
+            8,
+            "this row has 0 cells for the 8 lanes Kick Snare Hats Break Sub Reese Keys Air. An empty cell is a dot.",
+        ),
+        // The order.
+        ("\n1 a", "\nall a", 21, r#""all" is no bar. Write 5, or 5-8 for the first and the last."#),
+        ("\n1 a", "\n0 a", 21, r#""0" is no bar. Write 5, or 5-8 for the first and the last."#),
+        ("\n1 a", "\n8-5 a", 21, r#""8-5" is no bar. Write 5, or 5-8 for the first and the last."#),
+        ("\n1 a", "\n1-2-3 a", 21, r#""1-2-3" is no bar. Write 5, or 5-8 for the first and the last."#),
+        ("\n1 a", "\n2 a", 21, "the next bar is 1, and this line begins with 2."),
+        ("\n1 a", "\n1-4 a\n4-6 a\n7 a", 22, "the next bar is 5, and this line begins with 4."),
+        ("\n1 a", "\n1-129 a", 21, "a song has at most 128 bars."),
+        ("\n1 a", "\n1-60000 a", 21, "a song has at most 128 bars."),
+        ("\n1 a", "\n1-99999999999 a", 21, "a song has at most 128 bars."),
+        (
+            "\n1 a",
+            "\n1",
+            21,
+            r#"no pattern is named. Write names with "+" between them, or a dot for empty bars."#,
+        ),
+        (
+            "\n1 a",
+            "\n1 a +",
+            21,
+            r#"no pattern is named. Write names with "+" between them, or a dot for empty bars."#,
+        ),
+        ("\n1 a", "\n1 b", 21, r#"there is no pattern "b". The patterns are a."#),
+        (
+            "\n1 a",
+            "\n1 a+a",
+            21,
+            r#""a" and "a" both have notes in the lane Kick. Patterns that play together must not."#,
+        ),
+        (
+            "\n1 a",
+            "\n1 a\ntempo 90",
+            22,
+            r#""tempo" stands below "order". The order is the last part of a song."#,
+        ),
+        (
+            "\n1 a",
+            "\n1 a\npattern b\n01 . . . . . . . .",
+            22,
+            r#""pattern" stands below "order". The order is the last part of a song."#,
+        ),
+        (
+            "\norder",
+            "\norder 1-4 a",
+            20,
+            r#""1-4 a" is not understood here. Behind "order" stands nothing: its bars are the lines below."#,
+        ),
+        ("\n1 a", "", 20, "the order names no bar."),
+        ("\norder\n1 a", "", 19, r#"the song has no "order". It says which patterns play in which bars."#),
+    ] {
+        assert_eq!(good.matches(old).count(), 1, "{old:?}");
+        let text = good.replace(old, new);
+        assert_eq!(faults(&text), [(line, why.to_owned())], "{text}");
+    }
+    let (longest, long) = ("Az-_09".repeat(4), "x".repeat(25));
+    let named = |name: &str, order: &str| faults(&song(&[pattern(name, 8, &[(1, 0, "C4")])], order));
+    assert_eq!(named(&longest, &format!("1 {longest}")), []);
+    for name in ["", "a!", "caf\u{e9}", &long] {
+        let order = if name.is_empty() { "1 .".to_owned() } else { format!("1 {name}") };
+        let why =
+            format!("\"{name}\" is no name for a pattern. Use 1 to 24 letters, digits, \"-\" and \"_\".");
+        assert_eq!(named(name, &order), [(3, why)]);
+    }
+    // The names that there are, as long as a reader can use them.
+    let empty: Vec<_> = (1..=25).map(|n| pattern(&format!("p{n:02}"), 8, &[])).collect();
+    let missing = |patterns: &[String]| {
+        let [(_, why)] = <[_; 1]>::try_from(faults(&song(patterns, "1 tune"))).unwrap();
+        why
+    };
+    let known: Vec<_> = (1..=20).map(|n| format!("p{n:02}")).collect();
+    let known = known.join(", ");
+    assert_eq!(missing(&[]), r#"there is no pattern "tune". The song has none."#);
+    assert_eq!(missing(&empty[..20]), format!(r#"there is no pattern "tune". The patterns are {known}."#));
+    assert_eq!(
+        missing(&empty),
+        format!(r#"there is no pattern "tune". The patterns are {known}, and 5 more."#)
+    );
+    // Two lanes that are none, a 17th row, a missing row, and a cell too many
+    // beside a lane of its own.
+    let no_lane =
+        |word| (3, format!("\"{word}\" is no lane. The lanes are Kick Snare Hats Break Sub Reese Keys Air."));
+    assert_eq!(named("a lanes Bass Kick Drum", "1 a"), [no_lane("Bass"), no_lane("Drum")]);
+    let over = good.replace("\norder", "\n17 . . . . . . . .\norder");
+    let gone = good.replace("\n05 . . . . . . . .", "");
+    let wide = song(&[pattern("a lanes Air", 1, &[(5, 0, "F4 F4")])], "1 a");
+    let row = |n, word| {
+        format!(
+            "this is row {n} of the pattern \"a\", and the line begins with \"{word}\". Rows go from 01 to 16."
+        )
+    };
+    let rows = |n| format!("the pattern \"a\" has {n} rows. It needs 16, from 01 to 16.");
+    assert_eq!(faults(&over), [(3, rows(17)), (20, row("17", "17"))]);
+    assert_eq!(faults(&gone), [(3, rows(15)), (8, row("05", "06"))]);
+    let why = "this row has 2 cells for the 1 lane Air. An empty cell is a dot.";
+    assert_eq!(faults(&wide), [(8, why.to_owned())]);
+}
+
+#[test]
+fn a_fault_is_told_beside_those_of_other_lines_in_the_order_of_the_lines() {
+    let beat = pattern("beat lanes Kick Sub", 2, &[(1, 0, "C4"), (3, 1, "F1~99"), (4, 1, "F1")]);
+    let keys = pattern("keys lanes Keys Sub", 2, &[(1, 0, "F3"), (9, 1, "F1")]);
+    let bass = pattern("beat lanes Sub", 1, &[(2, 0, "Q1")]);
+    let text = song(&[beat, keys, bass], "1-2 beat+keys\n4 beat+tune\n5-6 keys\n8 .")
+        .replace("tempo 120", "tempo fast");
+    let told: Vec<_> = faults(&text);
+    assert_eq!(
+        told,
+        [
+            (2, r#""fast" is no tempo. Write a whole number from 30 to 250."#),
+            (6, r#"Sub "F1~99": the gate goes from 1 to 95 ticks."#),
+            (37, r#"the pattern "beat" is there already, in line 3."#),
+            (39, r#"Sub "Q1": "Q1" is no key. Keys are written like C4 or F#3, from C-1 to G9."#),
+            (
+                55,
+                r#""beat" and "keys" both have notes in the lane Sub. Patterns that play together must not."#
+            ),
+            (56, "the next bar is 3, and this line begins with 4."),
+            (56, r#"there is no pattern "tune". The patterns are beat, keys."#),
+            (58, "the next bar is 7, and this line begins with 8."),
+        ]
+        .map(|(line, why)| (line, why.to_owned()))
+    );
+}
+
+#[test]
+fn an_answer_that_is_not_only_a_song_has_one_fault() {
+    let good = good();
+    let begins = r#"a song begins with the line "vs-tracker-song 1"."#.to_owned();
+    for (text, line) in [
+        (format!("Here is the song:\n{good}"), 1),
+        (format!("\n```\n{good}```\n"), 2),
+        (good.replace("song 1", "song 2"), 1),
+        (String::new(), 1),
+    ] {
+        assert_eq!(faults(&text), [(line, begins.clone())]);
+    }
+    // Bytes that are no text, in row 6 of the pattern: nothing is said about
+    // what stands below them.
+    let mut bytes = good.replace("tempo 120\n", "tempo 120\n\n").into_bytes();
+    let at = bytes.windows(4).position(|four| four == b"\n06 ").unwrap();
+    bytes[at + 4] = 0xff;
+    let why = "this line is not UTF-8 text.".to_owned();
+    assert_eq!(text::read(&bytes), Err(vec![text::Fault { line: 10, why }]));
+}
+
+#[test]
+fn a_mistake_in_every_row_is_told_once_and_other_faults_are_still_found() {
+    // Rows counted from 0, as the page of another tracker has them.
+    let from_0 = |name: &str| {
+        let mut rows: Vec<_> = pattern(name, 8, &[(3, 2, "H4")]).lines().map(str::to_owned).collect();
+        for (row, line) in rows.iter_mut().skip(1).enumerate() {
+            line.replace_range(..2, &format!("{row:02}"));
+        }
+        rows.join("\n")
+    };
+    let row = |name| {
+        format!(
+            "this is row 01 of the pattern \"{name}\", and the line begins with \"00\". Rows go from 01 to 16."
+        )
+    };
+    let cell = r#"Hats "H4": "H4" is no key. Keys are written like C4 or F#3, from C-1 to G9."#.to_owned();
+    assert_eq!(
+        faults(&song(&[from_0("a"), from_0("b")], "1 a\n2 b")),
+        [(4, row("a")), (6, cell.clone()), (21, row("b")), (23, cell)]
+    );
+}
+
+#[test]
+fn a_pattern_that_plays_in_no_bar_is_noted() {
+    let note = [(1, 0, "C4")];
+    let read = text::read(song(&[pattern("a", 8, &note), pattern("b", 8, &note)], "1 a").as_bytes()).unwrap();
+    let why = r#"the pattern "b" plays in no bar."#.to_owned();
+    assert_eq!(read.notes, [text::Fault { line: 20, why }]);
+}
