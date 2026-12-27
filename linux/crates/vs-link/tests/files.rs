@@ -1,5 +1,5 @@
 use std::fs;
-use vs_link::{JoyFile, RouteFiles};
+use vs_link::{JoyFile, KitNote, RouteFiles};
 use vs_proto::{JoyLoad, JoyMap, Routes, Strip};
 
 fn routes(bus: u8) -> Routes {
@@ -183,6 +183,144 @@ fn what_a_song_may_do_to_the_mixer_belongs_to_that_very_file() {
     fs::create_dir(dir.join("Take.moves")).unwrap();
     assert!(files.save("Take", &second, true).unwrap_err().contains("Take.moves"));
     assert_eq!(files.load("Take").map(|(opened, may)| (opened.song, may)), Ok((first.clone(), false)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn left_in(dir: &std::path::Path) -> Vec<String> {
+    let mut left: Vec<_> =
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    left
+}
+
+/// A song notes the kit it was made with, in a file of its own beside it.
+#[test]
+fn a_song_keeps_the_kit_it_was_saved_with() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-kit", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    let bright = KitNote::Folder("/kits/Bright One".into());
+    files.save("Night", &song(2, &[]), false).unwrap();
+    assert_eq!(files.kit("Night"), Ok(None));
+    files.note_kit("Night", Some(&bright)).unwrap();
+    assert_eq!(files.kit("Night"), Ok(Some(bright.clone())));
+    // A program that knows no kit saves the song: the note stays.
+    files.save("Night", &song(3, &[]), false).unwrap();
+    assert_eq!(files.kit("Night"), Ok(Some(bright)));
+    // The note is no song.
+    assert_eq!(files.names().unwrap(), ["Night"]);
+    assert_eq!(left_in(&dir), ["Night.bak", "Night.kit", "Night.mid", "Night.moves"]);
+    // The built-in kit is a note too, and no folder is taken for it.
+    files.note_kit("Night", Some(&KitNote::BuiltIn)).unwrap();
+    assert_eq!(files.kit("Night"), Ok(Some(KitNote::BuiltIn)));
+    for folder in ["built-in", "/kits/ends with a space ", " "] {
+        let odd = KitNote::Folder(folder.into());
+        files.note_kit("Night", Some(&odd)).unwrap();
+        assert_eq!(files.kit("Night"), Ok(Some(odd)), "{folder:?}");
+    }
+    // Taken away, also twice, and nothing else is left of it.
+    files.note_kit("Night", None).unwrap();
+    assert_eq!(files.kit("Night"), Ok(None));
+    files.note_kit("Night", None).unwrap();
+    assert_eq!(left_in(&dir), ["Night.bak", "Night.mid", "Night.moves"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A song that is saved under another name has the same sounds.
+#[test]
+fn the_kit_note_goes_with_a_song_to_a_new_name() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-carry", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    let soft = KitNote::Folder("/kits/Soft".into());
+    for name in ["A", "Bare", "B"] {
+        files.save(name, &song(2, &[]), false).unwrap();
+    }
+    files.note_kit("A", Some(&soft)).unwrap();
+    // B was another song's file, with that song's note.
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    files.carry_kit(Some("A"), "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(Some(soft.clone())));
+    // A song without a note leaves none behind it.
+    files.carry_kit(Some("Bare"), "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(None));
+    // So does a song that never had a name.
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    files.carry_kit(None, "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(None));
+    // Onto itself changes nothing.
+    files.carry_kit(Some("A"), "A").unwrap();
+    assert_eq!(files.kit("A"), Ok(Some(soft)));
+    // The note of a song that cannot be read is not carried as "none".
+    fs::write(dir.join("Bare.kit"), "what is this\n").unwrap();
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    assert!(files.carry_kit(Some("Bare"), "B").is_err());
+    assert_eq!(files.kit("B"), Ok(Some(KitNote::BuiltIn)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_kit_note_that_cannot_be_written_or_read_says_so() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-badkit", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    files.save("Night", &song(2, &[]), false).unwrap();
+    // A note is one line of text.
+    let no_text = std::ffi::OsString::from_vec(vec![b'/', b'k', 0xff]);
+    for folder in ["/kits/two\nlines".into(), "/kits/two\rlines".into(), no_text, "".into()] {
+        let bad = KitNote::Folder(folder.into());
+        let why = files.note_kit("Night", Some(&bad)).unwrap_err();
+        assert!(why.contains("Night"), "{why}");
+        assert_eq!(files.kit("Night"), Ok(None), "nothing was written");
+    }
+    assert!(files.note_kit("a/b", Some(&KitNote::BuiltIn)).is_err());
+    assert!(files.kit("a/b").is_err());
+    assert_eq!(left_in(&dir), ["Night.mid", "Night.moves"]);
+    // What another program left there is not taken for a kit, nor for none.
+    for other in ["what is this\n", "", "folder \n", "folder\n", "built-in and more\n", "folder /a\0b\n"] {
+        fs::write(dir.join("Night.kit"), other).unwrap();
+        let why = files.kit("Night").unwrap_err();
+        assert!(why.contains("Night.kit"), "{other:?}: {why}");
+    }
+    fs::write(dir.join("Night.kit"), [b'f', b'o', b'l', b'd', b'e', b'r', b' ', b'/', 0xff, b'\n']).unwrap();
+    assert!(files.kit("Night").is_err(), "a path that is no text was not written by us");
+    // A note that is much too long is not read to its end.
+    fs::write(dir.join("Night.kit"), format!("folder /{}\n", "x".repeat(100_000))).unwrap();
+    assert!(files.kit("Night").unwrap_err().contains("Night.kit"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The window notes the kit while another program saves the song.
+#[test]
+fn a_song_and_its_kit_note_written_at_the_same_time_are_whole() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-kit-together", std::process::id()));
+    let songs: Vec<_> = (1..=2u16)
+        .map(|n| song(n, &(0..2000).map(|i| [i / 21, 0x90, 60, u32::from(n)]).collect::<Vec<_>>()))
+        .collect();
+    let kits = [KitNote::Folder("/kits/Bright".into()), KitNote::Folder("/kits/Soft".into())];
+    std::thread::scope(|scope| {
+        for (song, kit) in songs.iter().zip(&kits) {
+            let files = vs_link::SongFiles::at(dir.clone());
+            scope.spawn(move || {
+                for _ in 0..25 {
+                    files.save("Same", song, true).unwrap();
+                }
+            });
+            let files = vs_link::SongFiles::at(dir.clone());
+            scope.spawn(move || {
+                for _ in 0..25 {
+                    files.note_kit("Same", Some(kit)).unwrap();
+                }
+            });
+        }
+    });
+    let files = vs_link::SongFiles::at(dir.clone());
+    let (saved, moves) = files.load("Same").unwrap();
+    assert!(moves && songs.contains(&saved.song));
+    assert!(kits.contains(&files.kit("Same").unwrap().unwrap()));
+    assert_eq!(
+        left_in(&dir),
+        ["Same.bak", "Same.kit", "Same.mid", "Same.moves"],
+        "nothing half written is left"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -21,6 +21,14 @@ const MOVES: &str = "moves";
 const NO_MOVES: &str = "nomoves";
 /// More than such a note takes.
 const NOTE_LIMIT: u64 = 400;
+/// The ending of the file that names the kit a song was saved with. It is a
+/// file of its own, so that a program that does not know it leaves it alone.
+const KIT: &str = "kit";
+/// More than the longest path takes.
+const KIT_LIMIT: u64 = 8192;
+/// The line of that file for the built-in kit, and how the one for a folder begins.
+const BUILT_IN: &str = "built-in";
+const FOLDER: &str = "folder ";
 
 fn not_there(error: io::Error) -> io::Result<()> {
     if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
@@ -358,6 +366,47 @@ fn spelled(path: &Path) -> PathBuf {
     others.into_iter().next().unwrap_or_else(|| path.into())
 }
 
+/// The kit that a saved song was made with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KitNote {
+    BuiltIn,
+    Folder(PathBuf),
+}
+
+impl KitNote {
+    /// The line of the file. None for a folder that is not one line of text.
+    fn line(&self) -> Option<String> {
+        match self {
+            Self::BuiltIn => Some(BUILT_IN.into()),
+            Self::Folder(folder) => {
+                folder.to_str().filter(|text| one_line(text)).map(|text| format!("{FOLDER}{text}"))
+            }
+        }
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        if line == BUILT_IN {
+            return Some(Self::BuiltIn);
+        }
+        line.strip_prefix(FOLDER).filter(|text| one_line(text)).map(|text| Self::Folder(text.into()))
+    }
+}
+
+fn one_line(text: &str) -> bool {
+    !text.is_empty() && !text.contains(char::is_control)
+}
+
+/// Writes the note or takes it away, for whoever holds the folder's lock.
+fn put_kit(path: &Path, name: &str, kit: Option<&KitNote>) -> Result<(), String> {
+    let Some(kit) = kit else {
+        return fs::remove_file(path).or_else(not_there).map_err(|e| told(path, &e));
+    };
+    let line = kit.line().ok_or_else(|| {
+        format!("The kit of \"{name}\" is not noted: the name of its folder is not one line of text.")
+    })?;
+    put(path, format!("{line}\nThe kit that the song beside this file was saved with.\n").as_bytes(), false)
+}
+
 /// Saved songs by name: MIDI files.
 pub struct SongFiles(Folder);
 
@@ -423,6 +472,42 @@ impl SongFiles {
             Err(_) => false,
         };
         Ok((opened, moves))
+    }
+
+    /// Writes the note of the song `name`, or takes it away with `None`.
+    /// [`save`](Self::save) leaves the note as it is: who saves a song does
+    /// not always know the kit.
+    pub fn note_kit(&self, name: &str, kit: Option<&KitNote>) -> Result<(), String> {
+        let path = self.0.file(name)?.with_extension(KIT);
+        let _locked = lock(&path)?;
+        put_kit(&path, name, kit)
+    }
+
+    /// The note of `name`. `Ok(None)`: the song has none. A file that is no
+    /// such note is told, and is taken neither for a kit nor for none.
+    pub fn kit(&self, name: &str) -> Result<Option<KitNote>, String> {
+        let path = self.0.file(name)?.with_extension(KIT);
+        if !path.try_exists().map_err(|e| told(&path, &e))? {
+            return Ok(None);
+        }
+        let bytes = read(&path, KIT_LIMIT)?;
+        let line = bytes.split(|byte| *byte == b'\n').next().filter(|_| bytes.len() as u64 <= KIT_LIMIT);
+        line.and_then(|line| std::str::from_utf8(line).ok())
+            .and_then(KitNote::read)
+            .map(Some)
+            .ok_or_else(|| format!("{}: This file does not say which kit the song has.", path.display()))
+    }
+
+    /// `to` gets the note of `from`. Without `from`, or when `from` has none,
+    /// `to` has none after it.
+    pub fn carry_kit(&self, from: Option<&str>, to: &str) -> Result<(), String> {
+        if from == Some(to) {
+            return Ok(());
+        }
+        let path = self.0.file(to)?.with_extension(KIT);
+        let _locked = lock(&path)?;
+        let note = from.map(|from| self.kit(from)).transpose()?.flatten();
+        put_kit(&path, to, note.as_ref())
     }
 
     /// Reads a file from anywhere.
