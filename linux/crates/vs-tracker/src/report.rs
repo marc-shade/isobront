@@ -65,6 +65,10 @@ pub struct Sounding {
 
 /// Bars `from` to `to`, counted from 1. What fades after the last bar of the
 /// song is in no part.
+///
+/// A note sounds to its end, to the next strike of its lane, or until its sound
+/// stays 40 dB below its loudest 10 ms, whichever comes first. The fade after
+/// its end is not counted.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Part {
     pub from: u16,
@@ -203,14 +207,13 @@ fn repeats(song: &Song) -> (usize, Run, Vec<String>) {
 struct Heard {
     lane: usize,
     key: u8,
-    /// Until it stops to sound. What fades after its end does not count.
+    /// While it sounds.
     ticks: Range<u32>,
     /// The next note of its lane stops it.
     cut: bool,
 }
 
-/// The notes of the song in the order in which they begin. Each one sounds to
-/// its end, to the next strike of its lane, or until its sound is over.
+/// The notes of a song that can be printed, in the order in which they begin.
 fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
     let mut known = BTreeMap::new();
     let mut lasts = |lane: usize, key: u8| {
@@ -222,7 +225,7 @@ fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
     let events = song.events();
     let strikes = |event: &&Event| event.key().is_some_and(|(_, velocity)| velocity > 0);
     let mut heard = Vec::new();
-    for (i, event) in events.iter().enumerate().filter(|(_, event)| strikes(event) && event.channel() < 8) {
+    for (i, event) in events.iter().enumerate().filter(|(_, event)| strikes(event)) {
         let (lane, key) = (event.channel(), event.a);
         let mut later =
             events[i + 1..].iter().filter(|event| event.channel() == lane && event.key().is_some());

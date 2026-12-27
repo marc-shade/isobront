@@ -181,6 +181,12 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "3 frames for a spectrum")]
+    fn a_spectrum_of_another_length_is_refused() {
+        spectrum(&[0.5; 3]);
+    }
+
+    #[test]
     fn a_tone_is_in_its_band_and_no_energy_is_lost() {
         for (band, hz) in [30.0, 120.0, 500.0, 2000.0, 9000.0].into_iter().enumerate() {
             let parts = bands(&sine(hz, 0.5, 44100));

@@ -99,6 +99,12 @@ fn a_sound_has_the_level_that_the_sampler_gives_it() {
     assert_eq!((sound.seconds, sound.rings_seconds, sound.kind), (1.0, 1.0, "held"));
     assert_eq!((sound.lane, sound.sound.as_str()), ("Kick", "01.wav"));
     assert_eq!(sound.bands_percent, Some([0, 100, 0, 0, 0]));
+    // What is below zero is as loud as what is above. 300 frames at the end are no whole
+    // block of 10 ms, and count too.
+    let below = told(0, vec![-0.5; 44100 + 300]);
+    near(below.peak_db, -7.5);
+    near(below.loud_db, -7.5);
+    assert_eq!((below.seconds, below.rings_seconds), (1.01, 1.01)); // 1.0068 seconds
 }
 
 #[test]
@@ -241,6 +247,12 @@ fn each_limit_of_the_notes_is_where_it_is_said() {
     assert_eq!(verdict(tones(&[(hz(69.37), 1.0)])), "between two keys A4+37");
     assert_eq!(verdict(tones(&[(hz(68.67), 1.0)])), "sure A4-33");
     assert_eq!(verdict(tones(&[(hz(68.63), 1.0)])), "between two keys A4-37");
+    // It is the strongest one that has to be near its key.
+    assert_eq!(verdict(tones(&[(a4, 1.0), (hz(72.45), 0.6)])), "sure A4 C5+45");
+    // The notes have 40 percent of the first 1.49 seconds, also when they have more of the whole.
+    let mut later = share(0.35);
+    later.extend(sine(a4, 0.3, 1.5));
+    assert_eq!(verdict(later), "no clear note");
     // Five notes are heard as notes, six are not. Below 25 Hz and above 5000 Hz nothing is.
     let five: Vec<_> = [60.0, 62.0, 64.0, 67.0, 69.0].map(|key| (hz(key), 1.0)).into();
     assert_eq!(verdict(tones(&five)), "sure C4 D4 E4 G4 A4");
@@ -296,6 +308,26 @@ fn notes_are_told_only_when_the_whole_sound_has_them() {
     };
     assert_eq!(verdict(second(0.45)), "sure A4");
     assert_eq!(verdict(second(0.55)), "no clear note");
+    // The window has 1.49 seconds also when the sound is longer: here a note in each half of it.
+    let in_turn = |t: f64| {
+        let hz = if t % 1.486 < 0.743 { 440.0 } else { hz(72.0) };
+        0.9 * (TAU * hz * t).sin()
+    };
+    assert_eq!(verdict(made(RATE, 4.0 * 0.743, in_turn)), "sure A4 C5");
+    // The window ends where the sound stays 40 dB below its loudest 10 ms. Here two notes of 0.3
+    // seconds have a faint tail. A window over the tail too nearly leaves out the first note.
+    let tail = |db: f64| {
+        made(RATE, 1.6, |t| {
+            let (hz, strength) = match t {
+                0.0..0.3 => (440.0, 0.9),
+                0.3..0.6 => (hz(72.0), 0.9),
+                _ => (1000.0, 0.9 * 10f64.powf(db / 20.0)),
+            };
+            strength * (TAU * hz * t).sin()
+        })
+    };
+    assert_eq!(verdict(tail(-42.0)), "sure A4 C5");
+    assert_eq!(verdict(tail(-38.0)), "no clear note");
     // What is 40 dB below the sound before it begins is not measured.
     let late = |t: f64| if t < 1.6 { 0.004 * (TAU * 100.0 * t).sin() } else { 0.9 * (TAU * 440.0 * t).sin() };
     assert_eq!(verdict(made(RATE, 3.0, late)), "sure A4");
@@ -356,6 +388,9 @@ fn a_break_is_sure_only_when_its_hits_are_on_slices() {
     // Every second hit comes 20 ms late.
     let late = |k: u32| f64::from(k) * slice + f64::from(k % 2) * 0.02;
     assert_eq!(tempo(clicks(&(0..16).map(late).collect::<Vec<_>>(), 1.5)), (160.0, false, 16, 8));
+    // One click on the first frame, which the sampler begins with at zero: nothing is heard.
+    let silent = (0..3 * RATE / 2).map(|i| if i == 0 { 0.9 } else { 0.0 }).collect();
+    assert_eq!(tempo(silent), (160.0, false, 0, 0));
     // A held tone has one hit. Three hits are too few to say it.
     assert_eq!(tempo(sine(200.0, 0.5, 1.5)), (160.0, false, 1, 1));
     assert_eq!(tempo(clicks(&grid(4.0 * slice, 3, 0.0), 1.5)), (160.0, false, 3, 3));
@@ -407,10 +442,13 @@ fn each_limit_of_the_hits_is_where_it_is_said() {
     // At most 30 dB below the loudest 10 ms. So silence at the beginning is no hit.
     let quiet = |db: f64| hits(&[(0.13, 0.15, 0.8), (0.23, 0.25, 0.8 * 10f64.powf(db / 20.0))]);
     assert_eq!([quiet(-29.0), quiet(-31.0)], [2, 1]);
+    // A stroke of 4 ms is one hit, although the 10 ms that begin a block before it are as loud.
+    assert_eq!(hits(&[(0.1305, 0.1345, 0.8)]), 1);
     // It counts when no stronger one is within 30 ms.
     let burst = |at: f64, strength: f64| (at, at + 0.01, strength);
     assert_eq!(hits(&[burst(0.13, 0.8), burst(0.16, 0.7)]), 1);
     assert_eq!(hits(&[burst(0.13, 0.8), burst(0.165, 0.7)]), 2);
+    assert_eq!(hits(&[burst(0.13, 0.7), burst(0.165, 0.8)]), 2);
     assert_eq!(hits(&[burst(0.12, 0.8), burst(0.15, 0.7), burst(0.18, 0.8)]), 2);
     assert_eq!(hits(&[burst(0.12, 0.7), burst(0.15, 0.8), burst(0.18, 0.7)]), 1);
     // Within 10 ms of the start of a slice, here every 100 ms. The end is no start.
@@ -426,5 +464,5 @@ fn each_limit_of_the_hits_is_where_it_is_said() {
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0]), (true, 4, 4));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.05]), (false, 4, 3));
     assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05]), (true, 8, 6));
-    assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05, 0.05]), (false, 8, 5));
+    assert_eq!(off(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.05, 0.05]), (false, 10, 7));
 }
