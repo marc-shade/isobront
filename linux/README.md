@@ -204,6 +204,7 @@ same files. On the TRACKER page the list **Song** names the saved songs, then
 **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**, and the field **Name**
 with the button **Save** stores the open song. The list and **Save** wait while
 the song plays, and **Save** asks before it replaces the file of another song.
+Both pages show a song of more than 128 bars as it is.
 
 A saved song notes its kit:
 
@@ -224,6 +225,9 @@ A saved song notes its kit:
   Save says so.
 - Opening a song does not change the kit that is kept for the next start. Only
   the **Kit** list, a dropped kit folder and **Factory** do.
+- A kit that you chose and did not save with the song counts as an edit that is
+  not saved: `Not saved.` stands on both pages, and they ask before another song
+  takes that choice away.
 
 The [guide](GUIDE.md#2-read-the-window) says what the page tells you, also when
 a song or its note cannot be read or written.

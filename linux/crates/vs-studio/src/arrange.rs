@@ -5,6 +5,7 @@ use crate::{
     adjust::presses,
     notes::{self, Roll},
     theme,
+    tracker::Tracker,
     widgets::{self, Lit},
 };
 use egui::{
@@ -30,7 +31,8 @@ const RECORDER: &str = "Recorder's port";
 /// Rows of the channels are between these heights.
 const LINES: std::ops::RangeInclusive<f32> = 13.0..=20.0;
 
-/// A song that waits for a yes, because the one from now has unsaved changes.
+/// A song that waits for a yes, because the one from now has unsaved changes,
+/// or a kit that was chosen for it and not saved.
 enum Pending {
     New,
     /// `moves` says whether its controllers may move the recorder's mixer.
@@ -39,6 +41,16 @@ enum Pending {
         opened: Opened,
         moves: bool,
     },
+}
+
+impl Pending {
+    /// The name that it has in the library.
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::New => None,
+            Self::Open { name, .. } => Some(name),
+        }
+    }
 }
 
 /// A question that is open.
@@ -177,8 +189,16 @@ impl Arrange {
         }
     }
 
-    /// `free` is whether the keyboard belongs to the page.
-    pub fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, free: bool) -> Vec<Command> {
+    /// `free` is whether the keyboard belongs to the page. `tracker` knows the
+    /// kit of the song.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        state: &State,
+        desk: &dyn Desk,
+        tracker: &Tracker,
+        free: bool,
+    ) -> Vec<Command> {
         let session = &state.session;
         let (mut wishes, mut commands) = (Vec::new(), Vec::new());
         self.follow(session);
@@ -188,7 +208,7 @@ impl Arrange {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            self.files_ui(ui, session, &mut wishes);
+            self.files_ui(ui, session, tracker, &mut wishes);
             ui.add_space(10.0);
             self.settings(ui, session, &mut wishes);
             ui.add_space(10.0);
@@ -209,7 +229,7 @@ impl Arrange {
                 }
             });
         });
-        self.status(ui, state);
+        self.status(ui, state, tracker);
 
         // Low windows show the bars or the notes, not both.
         let room = ui.available_height();
@@ -227,7 +247,7 @@ impl Arrange {
             wishes.extend(self.roll.ui(ui, session, channel, &mut self.bar, in_notes, free, low));
             self.reveal |= self.bar != bar;
         }
-        self.ask(ui, session, &mut wishes);
+        self.ask(ui, session, tracker, &mut wishes);
         commands.extend(wishes.into_iter().map(Command::Song));
         commands
     }
@@ -308,7 +328,7 @@ impl Arrange {
         Some(SongCommand::Paste { bar: self.bar, clip: clip.clone() })
     }
 
-    fn files_ui(&mut self, ui: &mut Ui, session: &Session, wishes: &mut Vec<SongCommand>) {
+    fn files_ui(&mut self, ui: &mut Ui, session: &Session, tracker: &Tracker, wishes: &mut Vec<SongCommand>) {
         let files = match &self.files {
             Ok(files) => files,
             Err(why) => {
@@ -370,7 +390,7 @@ impl Arrange {
             self.tell(good, text, session);
         }
         match wanted {
-            Some(pending) if session.unsaved => {
+            Some(pending) if session.unsaved || tracker.loses_kit(session, pending.name()) => {
                 self.asking = Some(Asking::Discard(session.revision, pending));
             }
             Some(pending) => self.replace(pending, false, session, wishes),
@@ -403,14 +423,16 @@ impl Arrange {
         (self.bar, self.in_notes, self.reveal) = (0, false, true);
     }
 
-    /// The question before a song with unsaved changes is replaced, or the
-    /// file of another song.
-    fn ask(&mut self, ui: &Ui, session: &Session, wishes: &mut Vec<SongCommand>) {
+    /// The question before a song with unsaved changes or an unsaved kit is
+    /// replaced, or the file of another song.
+    fn ask(&mut self, ui: &Ui, session: &Session, tracker: &Tracker, wishes: &mut Vec<SongCommand>) {
         let stopped = session.playback == Playback::Stopped;
-        let lost = if stopped {
-            "The song has changes that are not saved. They would be lost."
-        } else {
+        let lost = if !stopped {
             "Stop the song first."
+        } else if !session.unsaved && tracker.kit_unsaved() {
+            "The song is not saved with the kit that you chose for it."
+        } else {
+            "The song has changes that are not saved. They would be lost."
         };
         let (title, text, yes, possible) = match &self.asking {
             None => return,
@@ -550,12 +572,12 @@ impl Arrange {
             .on_hover_text("Bar and beat of the song");
     }
 
-    fn status(&self, ui: &mut Ui, state: &State) {
+    fn status(&self, ui: &mut Ui, state: &State, tracker: &Tracker) {
         let session = &state.session;
         ui.horizontal(|ui| {
             ui.set_min_height(18.0);
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-            if session.unsaved {
+            if session.unsaved || tracker.kit_unsaved() {
                 ui.label(RichText::new("Not saved.").color(theme::MUTE));
             }
             if let Some(trouble) = state.ports.troubles.first() {

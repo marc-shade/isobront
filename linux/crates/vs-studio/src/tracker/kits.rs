@@ -15,6 +15,15 @@ const NOT_LOADED: &str = "The Tracker's kit was not loaded, so the built-in soun
 pub(super) struct Kits {
     /// The folder of the kit that plays. Without one it is the built-in kit.
     chosen: Option<KitFolder>,
+    /// The kit of the open song: the one that it came with, or that it was
+    /// last saved with here. It does not always play.
+    of_song: Option<KitFolder>,
+    /// The note of the open song cannot be read: every kit is another one.
+    unread: bool,
+    /// The user chose the kit that plays. The other kits came with a song.
+    by_user: bool,
+    /// The user did that for a song before this one, and it went on.
+    went_on: bool,
     /// A single sound was put on a lane since that kit was loaded.
     changed: bool,
     /// The kit folders that were there when the list opened.
@@ -52,6 +61,44 @@ impl Kits {
     pub fn plays(&mut self, folder: Option<&Path>) {
         self.chosen = folder.map(|folder| KitFolder::named(kits_folder().as_deref(), folder));
         (self.changed, self.trouble, self.untold) = (false, None, false);
+        (self.by_user, self.went_on) = (false, false);
+    }
+
+    /// The kit that plays is the user's choice for the open song.
+    pub fn is_the_users(&mut self) {
+        self.by_user = true;
+    }
+
+    /// The open song came with the kit that plays, or was saved with it.
+    pub fn is_the_songs(&mut self) {
+        self.of_song.clone_from(&self.chosen);
+        (self.unread, self.by_user, self.went_on) = (false, false, false);
+    }
+
+    /// The kit of the open song does not play. This is what its note says.
+    pub fn is_missing(&mut self, note: &Result<KitNote, String>) {
+        self.unread = note.is_err();
+        self.of_song = match note {
+            Ok(KitNote::Folder(folder)) => Some(KitFolder::named(kits_folder().as_deref(), folder)),
+            _ => None,
+        };
+    }
+
+    /// A song came that brings no kit, so the one that plays goes on. When the
+    /// user chose it and no song is saved with it, that is still so.
+    pub fn goes_on(&mut self) {
+        if self.unsaved() { self.went_on = true } else { self.is_the_songs() }
+    }
+
+    /// The user chose another kit than the song has. A single sound on a lane
+    /// does not count, because no save keeps it.
+    pub fn unsaved(&self) -> bool {
+        self.by_user && (self.unread || self.chosen != self.of_song)
+    }
+
+    /// And chose it for this song.
+    pub fn unsaved_here(&self) -> bool {
+        self.unsaved() && !self.went_on
     }
 
     /// One lane has another sound than the kit that was loaded.

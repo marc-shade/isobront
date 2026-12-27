@@ -57,6 +57,8 @@ pub(super) struct Songs {
     files: Result<SongFiles, String>,
     /// The number of the song that this window saw last: [`Session::since`].
     seen: u64,
+    /// That song had a name.
+    had_name: bool,
     /// The number of a song whose kit was not loaded. The built-in sounds
     /// that play in its place are not its kit, so a save leaves its note as
     /// it is until a kit is chosen.
@@ -98,18 +100,34 @@ impl Default for Songs {
 
 impl Songs {
     pub fn at(files: Result<SongFiles, String>) -> Self {
-        Self { files, seen: 0, unloaded: None, list: List::default(), naming: Naming::default() }
+        Self {
+            files,
+            seen: 0,
+            had_name: false,
+            unloaded: None,
+            list: List::default(),
+            naming: Naming::default(),
+        }
     }
 
-    /// Another song came since the last call, and a kit is noted for it. A
-    /// song without a name or without a note leaves the kit as it is.
-    pub fn came(&mut self, session: &Session) -> Option<Noted> {
-        if std::mem::replace(&mut self.seen, session.since) == session.since {
-            return None;
-        }
+    /// Another song came since the last call: whether the one before had a
+    /// name.
+    pub fn came(&mut self, session: &Session) -> Option<bool> {
+        let before = std::mem::replace(&mut self.had_name, session.name.is_some());
+        (std::mem::replace(&mut self.seen, session.since) != session.since).then_some(before)
+    }
+
+    /// What is noted for the open song. One without a name or without a note
+    /// leaves the kit as it is.
+    pub fn noted(&self, session: &Session) -> Option<Noted> {
         let name = session.name.as_ref()?;
-        let note = self.files.as_ref().ok()?.kit(name).transpose()?;
-        Some((session.since, name.clone(), note))
+        Some((session.since, name.clone(), self.brings(name)?))
+    }
+
+    /// The kit that this song of the library brings, or why its note cannot
+    /// be read.
+    pub fn brings(&self, name: &str) -> Option<Result<KitNote, String>> {
+        self.files.as_ref().ok()?.kit(name).transpose()
     }
 
     /// The kit that is noted for the song of this number does not play.

@@ -22,7 +22,9 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use vs_engine::{Clip, Command, Playback, PrintTarget, Session, SongCommand, State, TEMPI, key_name};
+use vs_engine::{
+    Clip, Command, MAX_BARS, Playback, PrintTarget, Session, SongCommand, State, TEMPI, key_name,
+};
 use vs_link::{Desk, KitNote, OutputKeeper, SongFiles, Sounds};
 use vs_tracker::{Cell, JUNGLE, Kit, LANES, Pattern, Result, Step, TRIP_HOP, export};
 
@@ -294,7 +296,25 @@ impl Tracker {
     /// What comes back is for the window to say.
     pub(super) fn song_saved(&mut self, name: &str, before: Option<&str>) -> Result<Option<String>> {
         let kit = self.kit.is_some().then(|| self.kits.playing());
-        self.songs.saved_elsewhere(name, before, kit.as_ref())
+        let told = self.songs.saved_elsewhere(name, before, kit.as_ref())?;
+        self.kits.is_the_songs();
+        Ok(told)
+    }
+
+    /// The user chose a kit that the song is not saved with. Only this window
+    /// knows that: to the engine a kit is no part of the song.
+    pub(super) fn kit_unsaved(&self) -> bool {
+        self.kits.unsaved()
+    }
+
+    /// That choice is lost when the next song comes: the one with this name,
+    /// or one without a name. The note of an open song that has a name says
+    /// another kit than the one that was chosen for it. Otherwise the kit goes
+    /// on playing, unless the next song brings another one.
+    pub(super) fn loses_kit(&self, session: &Session, next: Option<&str>) -> bool {
+        let brings = next.and_then(|name| self.songs.brings(name));
+        let another = brings.is_some_and(|kit| kit != Ok(self.kits.playing().note));
+        self.kits.unsaved() && another || self.kits.unsaved_here() && session.name.is_some()
     }
 
     /// A song that is opened brings the kit it was saved with: on every page,
@@ -302,11 +322,14 @@ impl Tracker {
     /// the kit waits until it is set up. The kit that the settings keep for
     /// the next start stays the user's own choice.
     fn song_came(&mut self, session: &Session) {
-        let Some(noted) = self.songs.came(session) else { return };
-        if self.kit.is_some() {
-            self.song_kit(noted);
-        } else {
-            self.due = Some(noted);
+        let Some(before_had_name) = self.songs.came(session) else { return };
+        match self.songs.noted(session) {
+            Some(noted) if self.kit.is_some() => self.song_kit(noted),
+            Some(noted) => self.due = Some(noted),
+            // The kit goes on. The user gave up the choice for a song with a
+            // name, and the kit is the one of this song now.
+            None if before_had_name && self.kits.unsaved_here() => self.kits.is_the_songs(),
+            None => self.kits.goes_on(),
         }
     }
 
@@ -314,21 +337,25 @@ impl Tracker {
     /// kit of the song before is not the one of this song. They are not its
     /// kit either: a save leaves its note as it is until a kit is chosen.
     fn song_kit(&mut self, (since, song, note): Noted) {
-        let (which, loaded) = match note {
+        let (which, loaded) = match &note {
             Ok(KitNote::BuiltIn) => (String::new(), Ok((Kit::default(), None))),
             Ok(KitNote::Folder(folder)) => {
-                (format!(" {}", folder.display()), Kit::load(&folder).map(|kit| (kit, Some(folder))))
+                (format!(" {}", folder.display()), Kit::load(folder).map(|kit| (kit, Some(&**folder))))
             }
-            Err(why) => (String::new(), Err(why)),
+            Err(why) => (String::new(), Err(why.clone())),
         };
         match loaded {
-            Ok((kit, folder)) => self.play_kit(kit, folder.as_deref()),
+            Ok((kit, folder)) => {
+                self.play_kit(kit, folder);
+                self.kits.is_the_songs();
+            }
             Err(why) => {
                 self.play_kit(Kit::default(), None);
                 let told = format!(
                     "The kit{which} of the song {song} was not loaded, so the built-in sounds play. {why}"
                 );
                 self.kits.not_loaded(told);
+                self.kits.is_missing(&note);
                 self.songs.kit_not_loaded(since);
             }
         }
@@ -345,6 +372,7 @@ impl Tracker {
     /// is gone leaves the built-in kit, and the settings as they are: it is
     /// perhaps on a drive that is not there today. The window says so on
     /// the page that is open, and below the list for as long as it is so.
+    /// It is no choice for the song that is open now.
     fn kept_kit(&mut self) {
         if self.kit.is_none() {
             // It is loaded when the Tracker is set up.
@@ -352,7 +380,10 @@ impl Tracker {
         }
         let Some(folder) = self.kits.kept.take() else { return };
         match Kit::load(&folder) {
-            Ok(kit) => self.play_kit(kit, Some(&folder)),
+            Ok(kit) => {
+                self.play_kit(kit, Some(&folder));
+                self.kits.is_the_songs();
+            }
             Err(why) => {
                 let folder = folder.display();
                 let told = format!("The kit {folder} was not loaded, so the built-in sounds play. {why}");
@@ -379,6 +410,7 @@ impl Tracker {
     /// path is no text cannot be kept.
     fn choose_kit(&mut self, kit: Kit, folder: Option<&Path>) -> bool {
         self.play_kit(kit, folder);
+        self.kits.is_the_users();
         let text = folder.map_or(Some(""), Path::to_str);
         if let Some(text) = text {
             self.deck.outputs.keep_kit(text);
@@ -598,13 +630,16 @@ impl Tracker {
                 Some(Did::Chose(song)) => self.pending = Some(song),
                 Some(Did::Saved(saved, told)) => {
                     cmd.push(Command::Song(saved));
+                    if told.is_ok() {
+                        self.kits.is_the_songs();
+                    }
                     self.deck.tell(told);
                     ui.ctx().request_repaint();
                 }
                 Some(Did::Failed(why)) => self.deck.tell(Err(why)),
                 None => {}
             }
-            if session.unsaved {
+            if session.unsaved || self.kit_unsaved() {
                 ui.label(RichText::new("Not saved.").color(theme::MUTE));
             }
             ui.separator();
@@ -632,7 +667,7 @@ impl Tracker {
                 .add_enabled(
                     can_edit,
                     DragValue::new(&mut bars)
-                        .range(1..=128)
+                        .range(1..=MAX_BARS)
                         .speed(0.1)
                         .suffix(" bars")
                         .update_while_editing(false),
@@ -663,7 +698,7 @@ impl Tracker {
             }
         });
         if let Some(opened) = self.pending.take() {
-            if session.unsaved {
+            if session.unsaved || self.loses_kit(session, opened.name.as_deref()) {
                 self.need_discard = Some((session.revision, opened));
             } else {
                 self.open(opened, false, cmd);
@@ -674,10 +709,17 @@ impl Tracker {
                 self.need_discard = None;
                 return;
             }
+            let (heading, text) = if !session.unsaved && self.kit_unsaved() {
+                let kit = self.kits.playing().named;
+                let text = format!("This song is not saved with {kit}. Cancel and save to keep it.");
+                ("Discard the choice of the kit?", text)
+            } else {
+                ("Discard the unsaved edits?", "Cancel and save to keep this song.".to_owned())
+            };
             let mut load = false;
             let modal = egui::Modal::new(egui::Id::unique("tracker-song")).show(ui.ctx(), |ui| {
-                ui.heading("Discard the unsaved edits?");
-                ui.label("Cancel and save to keep this song.");
+                ui.heading(heading);
+                ui.label(text);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         ui.close();

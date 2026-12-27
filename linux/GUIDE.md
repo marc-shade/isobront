@@ -45,12 +45,20 @@ says what to check, and it connects by itself when the recorder is back.
   same songs: there is one library.
 - The list shows the name of the open song, or `Untitled`. It reads the folder
   each time it opens. `Not saved.` beside **Save** means the song has edits that
-  are not saved. A saved song from the list gives `Opened NAME.` A built-in song
-  or a dropped MIDI file has no name, and the page says `Save keeps this song
-  under a name.` or what it changed in the file.
+  are not saved, or that you chose another kit than the song has. A saved song
+  from the list gives `Opened NAME.` A built-in song or a dropped MIDI file has
+  no name, and the page says `Save keeps this song under a name.` or what it
+  changed in the file.
 - Before unsaved edits are lost the page asks `Discard the unsaved edits?` with
-  `Cancel and save to keep this song.` Choose **Cancel** or **Discard and
-  load**.
+  `Cancel and save to keep this song.` When only your choice of a kit would be
+  lost, it asks `Discard the choice of the kit?` with `This song is not saved
+  with KIT. Cancel and save to keep it.` Choose **Cancel** or **Discard and
+  load**. When the open song has no name and the next song brings no kit of its
+  own, your kit goes on playing and the page does not ask. `Not saved.` stays,
+  because no song is saved with that kit yet, and the page asks before a song
+  with another kit takes it away.
+- The field for the bars takes 1 to 999, as in ARRANGE. A song that is longer
+  than the 128 bars of the Atari version keeps all its bars on this page.
 - A song file that cannot be read says why, and the open song stays. If the
   folder of songs cannot be read, the list says why, and the two built-in songs
   stay. With no place for files at all, the reason stands in place of the list
@@ -180,7 +188,8 @@ The ARRANGE page is a sequencer: 16 channels by bars.
 - A keyboard with MIDI sockets of its own can stand twice in the list of the
   keyboard: its name is its keys, and the same name with "(2)" is the instrument
   at its MIDI IN. For a channel that plays the instrument at its MIDI OUT, choose
-  the keyboard's name.
+  the keyboard's name. An instrument that then sounds twice from its own keys
+  needs its Local switched off.
 - "Keys" beside the keyboard's port chooses the channel that such a keyboard
   plays on. Choose the channel of a synthesizer when the keys are silent. "As
   played" is the channel that the keyboard sends.
@@ -194,7 +203,8 @@ The ARRANGE page is a sequencer: 16 channels by bars.
 Songs are MIDI files that the Atari version opens too, up to 128 bars and 4096
 events. A save says when a song is larger than that. The **Song** list on the
 Tracker page shows the same songs, and a Save here looks after the kit note too
-(section 2).
+(section 2). A kit that you chose and did not save with the song gives `Not
+saved.` here too, and ARRANGE asks before **Open...** or **New** takes it away.
 
 ## 7. The recorder itself (SESSION)
 

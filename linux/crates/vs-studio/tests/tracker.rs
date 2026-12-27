@@ -25,8 +25,8 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Button, Command, Control, Engine, Link as Status, Local, MikroMode, Motion, Pass, Playback, PrintPlan,
-    PrintTarget, Question, Record, Refusal, Song, SongCommand, State, Touch, Value,
+    Button, Command, Control, Engine, Link as Status, Local, MAX_BARS, MikroMode, Motion, Pass, Playback,
+    PrintPlan, PrintTarget, Question, Record, Refusal, Song, SongCommand, State, Touch, Value,
 };
 use vs_link::{
     Desk, JoyFile, Kept, KitNote, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target,
@@ -2730,6 +2730,612 @@ fn a_song_or_a_folder_of_songs_that_cannot_be_read_says_so() {
         room.until("the answer", |room| room.shows(&folder));
         let session = room.bench.state().session.clone();
         assert_eq!((session.name, session.unsaved), (None, true));
+    });
+}
+
+/// What stands on the Tracker page and in ARRANGE while something of the
+/// song is not in its file.
+const NOT_SAVED: &str = "Not saved.";
+/// The question of the Tracker page when only the choice of the kit would be lost.
+const DISCARD_KIT: &str = "Discard the choice of the kit?";
+/// And what ARRANGE says then.
+const KIT_LOST: &str = "The song is not saved with the kit that you chose for it.";
+/// Something that the user does, with the folder of the test.
+type Act = fn(&mut Room, &Path);
+
+/// The user chooses this kit in the list.
+fn choose_kit(room: &mut Room, kit: &str) {
+    room.click(KIT);
+    room.click(kit);
+    room.until("the kit", |room| room.value(KIT) == kit);
+    room.draw(40);
+}
+
+/// This line of the list of the songs, on the Tracker page.
+fn from_list(room: &mut Room, line: &str) {
+    room.click(SONG);
+    room.click(line);
+}
+
+/// Whether the mark is on the Tracker page, and whether it is in ARRANGE.
+/// The Tracker page is open before and after.
+fn marks(room: &mut Room) -> [bool; 2] {
+    let here = room.shows(NOT_SAVED);
+    press(&mut room.w, Key::Num6);
+    let arrange = room.shows(NOT_SAVED);
+    press(&mut room.w, Key::Num8);
+    [here, arrange]
+}
+
+/// The open song: its name, its length and its tempo.
+fn open_song(room: &Room) -> (Option<String>, u16, u16) {
+    let session = room.bench.state().session.clone();
+    (session.name, session.song.bars(), session.song.bpm())
+}
+
+/// The page asks whether this kit is to be lost.
+fn asks_about_kit(room: &mut Room, kit: &str) {
+    room.until("the question", |room| room.w.query_by_label(DISCARD_KIT).is_some());
+    let text = format!("This song is not saved with {kit}. Cancel and save to keep it.");
+    assert!(room.w.query_by_label(&text).is_some(), "{text}");
+    assert!(!room.shows("Discard the unsaved edits?") && !room.shows("to keep this song."));
+}
+
+/// Only the window knows of the choice: the song itself has no edits.
+#[test]
+fn a_kit_that_is_chosen_is_not_saved_until_the_first_one_plays_again() {
+    alone("a_kit_that_is_chosen_is_not_saved_until_the_first_one_plays_again", file_and_null, |dir| {
+        let (soft, away) = (dir.join("kits/Soft"), dir.join("elsewhere/Loud Room"));
+        kit_at(&dir.join("kits/Bright"), 100);
+        kit_at(&soft, 37);
+        kit_at(&away, 70);
+        // The list, a folder that is dropped, and both ways to the built-in kit.
+        let ways: [(&str, Act); 4] = [
+            ("Bright", |room, _| choose_kit(room, "Bright")),
+            ("Loud Room", drop_on),
+            (FACTORY_KIT, |room, _| room.click("Factory")),
+            (FACTORY_KIT, |room, _| choose_kit(room, FACTORY_KIT)),
+        ];
+        for offline in [false, true] {
+            // The kit of the last time is no choice of this time.
+            kept_kit(dir, &soft);
+            let mut room = Room::started(dir, offline, false);
+            press(&mut room.w, Key::Num8);
+            assert_eq!(room.value(KIT), "Soft", "offline {offline}");
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+            for (kit, choose) in ways {
+                choose(&mut room, &away);
+                room.until("the kit", |room| room.value(KIT) == kit);
+                assert_eq!(marks(&mut room), [true, true], "{kit}, offline {offline}");
+                assert!(!room.bench.state().session.unsaved);
+                choose_kit(&mut room, "Soft");
+                assert_eq!(marks(&mut room), [false, false], "after {kit}, offline {offline}");
+            }
+            // No save can keep a single sound on a lane.
+            drop_on(&mut room, &away.join("01.wav"));
+            room.until("the dropped file", |room| room.value(KIT) == "Soft (changed)");
+            assert_eq!(marks(&mut room), [false, false], "a single sound, offline {offline}");
+        }
+    });
+}
+
+#[test]
+fn save_on_both_pages_keeps_the_kit_that_was_chosen() {
+    alone("save_on_both_pages_keeps_the_kit_that_was_chosen", file_and_null, |dir| {
+        let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+        kit_at(&bright, 100);
+        kit_at(&soft, 37);
+        let noted = |folder: &Path| library(dir).kit("Night") == Ok(Some(KitNote::Folder(folder.into())));
+        for offline in [false, true] {
+            _ = fs::remove_dir_all(dir.join("songs"));
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            choose_kit(&mut room, "Bright");
+            assert_eq!(marks(&mut room), [true, true], "offline {offline}");
+            type_name(&mut room, "Night");
+            room.click("Save");
+            room.until("the note", |_| noted(&bright));
+            room.draw(40);
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+            // Save in ARRANGE is the same Save.
+            choose_kit(&mut room, "Soft");
+            assert_eq!(marks(&mut room), [true, true], "offline {offline}");
+            press(&mut room.w, Key::Num6);
+            room.click("Save");
+            room.until("the note", |_| noted(&soft));
+            room.draw(40);
+            assert!(!room.shows(NOT_SAVED), "offline {offline}");
+            press(&mut room.w, Key::Num8);
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+            // The song has the kit of its last save, and not the one before.
+            choose_kit(&mut room, "Bright");
+            assert_eq!(marks(&mut room), [true, true], "offline {offline}");
+            choose_kit(&mut room, "Soft");
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+        }
+    });
+}
+
+/// "Cancel and save to keep it" has to be true: a save that did not note the
+/// kit leaves the mark, and the page asks.
+#[test]
+fn a_kit_that_a_save_did_not_note_is_still_not_saved() {
+    alone("a_kit_that_a_save_did_not_note_is_still_not_saved", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        saved(dir, "Night", 2, None);
+        let mut room = Room::connected(dir);
+        from_list(&mut room, "Night");
+        room.until("the song", |room| open_song(room).0.as_deref() == Some("Night"));
+        choose_kit(&mut room, "Bright");
+        // Something is in the place of the note.
+        let note = dir.join("songs/Night.kit");
+        fs::create_dir(&note).unwrap();
+        let not_noted = "The kit of \"Night\" is not noted: ";
+        room.click("Save");
+        room.until("the reason", |room| room.shows(not_noted));
+        room.draw(40);
+        assert_eq!(marks(&mut room), [true, true]);
+        press(&mut room.w, Key::Num6);
+        room.click("Save");
+        room.until("the reason", |room| room.shows(not_noted));
+        room.draw(40);
+        assert!(room.shows(NOT_SAVED));
+        press(&mut room.w, Key::Num8);
+        room.click("Jungle 172");
+        asks_about_kit(&mut room, "the kit Bright");
+        room.click("Cancel");
+        room.draw(40);
+        // The way is free again.
+        fs::remove_dir(&note).unwrap();
+        room.click("Save");
+        room.until("the note", |_| library(dir).kit("Night") == Ok(Some(KitNote::Folder(bright.clone()))));
+        room.draw(40);
+        assert_eq!(marks(&mut room), [false, false]);
+    });
+}
+
+/// A song that another program opens is not asked about. The kit that plays
+/// when it has come is its own, and nobody chose it for this song.
+#[test]
+fn a_song_that_comes_has_the_kit_that_plays_then() {
+    alone("a_song_that_comes_has_the_kit_that_plays_then", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        kit_at(&dir.join("kits/Soft"), 37);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright)));
+        saved(dir, "Plain", 3, None);
+        saved(dir, "Away", 2, Some(KitNote::Folder(dir.join("kits/Gone"))));
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            // The song, the kit that was chosen before it came, the one that
+            // plays then, and another one.
+            for (song, before, plays, other) in [
+                (Some("Night"), "Soft", "Bright", "Soft"),
+                // Without a note the kit goes on.
+                (Some("Plain"), "Soft", "Soft", "Bright"),
+                (None, "Bright", "Bright", "Soft"),
+                // The built-in sounds play in place of a kit that is gone.
+                (Some("Away"), "Soft", FACTORY_KIT, "Soft"),
+            ] {
+                let what = format!("{song:?}, offline {offline}");
+                choose_kit(&mut room, before);
+                assert_eq!(marks(&mut room), [true, true], "before {what}");
+                match song {
+                    Some(name) => opened_from_outside(&mut room, dir, name),
+                    None => room.bench.change(SongCommand::New { confirmed: true }),
+                }
+                room.draw(40);
+                assert!(!room.shows("Discard"), "{what}");
+                assert_eq!((open_song(&room).0.as_deref(), room.value(KIT).as_str()), (song, plays));
+                assert_eq!(marks(&mut room), [false, false], "{what}");
+                choose_kit(&mut room, other);
+                assert_eq!(marks(&mut room), [true, true], "another kit for {what}");
+                choose_kit(&mut room, plays);
+                // The kit of "Away" is gone, so none that can be chosen is its own.
+                let gone = song == Some("Away");
+                assert_eq!(marks(&mut room), [gone, gone], "the kit of {what} again");
+            }
+        }
+    });
+}
+
+/// Its note names a kit that does not play, or cannot be read. The built-in
+/// sounds that play then are nobody's choice, until the user chooses them.
+#[test]
+fn a_kit_that_is_chosen_in_place_of_a_missing_one_is_not_saved() {
+    alone("a_kit_that_is_chosen_in_place_of_a_missing_one_is_not_saved", file_and_null, |dir| {
+        let gone = dir.join("kits/Gone");
+        kit_at(&dir.join("kits/Soft"), 100);
+        saved(dir, "Away", 2, Some(KitNote::Folder(gone.clone())));
+        saved(dir, "Odd", 3, None);
+        fs::write(dir.join("songs/Odd.kit"), "what is this\n").unwrap();
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            for (song, bars) in [("Away", 2), ("Odd", 3)] {
+                let what = format!("{song}, offline {offline}");
+                from_list(&mut room, song);
+                room.until("the song", |room| open_song(room).1 == bars);
+                room.draw(40);
+                assert_eq!(marks(&mut room), [false, false], "{what}");
+                choose_kit(&mut room, FACTORY_KIT);
+                assert_eq!(marks(&mut room), [true, true], "{what}");
+                room.click("Jungle 172");
+                asks_about_kit(&mut room, "the Factory kit");
+                room.click("Discard and load");
+                room.until("the song", |room| open_song(room).1 == 96);
+                room.draw(40);
+                assert_eq!(marks(&mut room), [false, false], "after {what}");
+                // The next song has a kit of its own again: the one that plays.
+                choose_kit(&mut room, "Soft");
+                choose_kit(&mut room, FACTORY_KIT);
+                assert_eq!(marks(&mut room), [false, false], "back after {what}");
+            }
+        }
+        // The kit is there again, and it is the one of the note.
+        let mut room = Room::connected(dir);
+        from_list(&mut room, "Away");
+        room.until("the song", |room| open_song(room).1 == 2);
+        kit_at(&gone, 37);
+        choose_kit(&mut room, "Gone");
+        assert_eq!(marks(&mut room), [false, false]);
+    });
+}
+
+/// The note of a song with a name still says the other kit, so the choice is
+/// lost with every song that comes next.
+#[test]
+fn every_way_to_another_song_asks_before_the_choice_of_a_kit_is_lost() {
+    alone("every_way_to_another_song_asks_before_the_choice_of_a_kit_is_lost", file_and_null, |dir| {
+        let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+        kit_at(&bright, 100);
+        kit_at(&soft, 37);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright)));
+        saved(dir, "Same", 4, Some(KitNote::Folder(soft.clone())));
+        saved(dir, "Plain", 3, None);
+        let (jungle, trip_hop) = ((None, 96, 172), (None, 96, 84));
+        let ways: [(Act, _); 9] = [
+            // Also one that brings the kit that plays.
+            (|room, _| from_list(room, "Same"), (Some("Same"), 4, 120)),
+            (|room, _| from_list(room, "Plain"), (Some("Plain"), 3, 120)),
+            (|room, _| from_list(room, JUNGLE_LINE), jungle),
+            (|room, _| from_list(room, TRIP_HOP_LINE), trip_hop),
+            (|room, _| room.click("Jungle 172"), jungle),
+            (|room, _| room.click("Trip hop 84"), trip_hop),
+            (|room, _| press(&mut room.w, Key::J), jungle),
+            (|room, _| press(&mut room.w, Key::H), trip_hop),
+            (|room, dir| drop_on(room, &dir.join("songs/Plain.mid")), (None, 3, 120)),
+        ];
+        let mut room = Room::connected(dir);
+        for (n, (way, (name, bars, bpm))) in ways.into_iter().enumerate() {
+            opened_from_outside(&mut room, dir, "Night");
+            room.draw(40);
+            let (kit, named) =
+                if n % 2 == 0 { ("Soft", "the kit Soft") } else { (FACTORY_KIT, "the Factory kit") };
+            choose_kit(&mut room, kit);
+            let night = open_song(&room);
+            way(&mut room, dir);
+            asks_about_kit(&mut room, named);
+            room.click("Cancel");
+            room.draw(40);
+            assert!(!room.shows("Discard"), "way {n}");
+            assert_eq!((open_song(&room), room.value(KIT).as_str()), (night, kit), "way {n}");
+            assert_eq!(marks(&mut room), [true, true], "way {n}");
+            way(&mut room, dir);
+            asks_about_kit(&mut room, named);
+            room.click("Discard and load");
+            room.until("the song", |room| open_song(room) == (name.map(str::to_owned), bars, bpm));
+            room.draw(40);
+            assert!(!room.shows("Discard"), "way {n}");
+            assert_eq!(marks(&mut room), [false, false], "way {n}");
+        }
+        // Cancel and save, as the question says: then nothing would be lost.
+        opened_from_outside(&mut room, dir, "Night");
+        choose_kit(&mut room, "Soft");
+        press(&mut room.w, Key::J);
+        asks_about_kit(&mut room, "the kit Soft");
+        room.click("Cancel");
+        room.click("Save");
+        room.until("the note", |_| library(dir).kit("Night") == Ok(Some(KitNote::Folder(soft.clone()))));
+        room.draw(40);
+        press(&mut room.w, Key::J);
+        room.until("the song", |room| open_song(room) == (None, 96, 172));
+    });
+}
+
+/// A song without a name has no note that says another kit. A song that brings
+/// no kit leaves the one that plays, so a kit is tried with one song after the
+/// other, with one click each.
+#[test]
+fn a_song_without_a_name_asks_only_when_another_kit_comes() {
+    alone("a_song_without_a_name_asks_only_when_another_kit_comes", file_and_null, |dir| {
+        let soft = dir.join("kits/Soft");
+        kit_at(&dir.join("kits/Bright"), 100);
+        kit_at(&soft, 37);
+        saved(dir, "Plain", 3, None);
+        saved(dir, "Same", 4, Some(KitNote::Folder(soft)));
+        saved(dir, "Stock", 5, Some(KitNote::BuiltIn));
+        saved(dir, "Away", 6, Some(KitNote::Folder(dir.join("kits/Gone"))));
+        saved(dir, "Odd", 7, None);
+        fs::write(dir.join("songs/Odd.kit"), "what is this\n").unwrap();
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            // The kit is chosen for the song that is open, and goes on with the
+            // next one. No song is saved with it, so the mark goes on too.
+            let goes_on = |room: &mut Room, kit: &str, way: &str, bars: u16, mark: bool| {
+                choose_kit(room, kit);
+                assert_eq!(marks(room), [true, true], "before {way}, offline {offline}");
+                if room.w.query_by_label(way).is_some() {
+                    room.click(way)
+                } else {
+                    from_list(room, way)
+                }
+                room.until("the song", |room| open_song(room).1 == bars);
+                room.draw(40);
+                assert_eq!(room.value(KIT), kit, "{way}, offline {offline}");
+                assert_eq!(marks(room), [mark, mark], "{way}, offline {offline}");
+            };
+            goes_on(&mut room, "Bright", "Jungle 172", 96, true);
+            goes_on(&mut room, "Soft", "Trip hop 84", 96, true);
+            assert_eq!(open_song(&room), (None, 96, 84));
+            // It is lost to a song with another kit, two songs later too.
+            press(&mut room.w, Key::J);
+            room.until("the song", |room| open_song(room) == (None, 96, 172));
+            from_list(&mut room, "Stock");
+            asks_about_kit(&mut room, "the kit Soft");
+            room.click("Cancel");
+            room.draw(40);
+            goes_on(&mut room, "Soft", "Plain", 3, true);
+            // Nobody chose it for "Plain", so a song that leaves it comes at once.
+            press(&mut room.w, Key::J);
+            room.until("the song", |room| open_song(room) == (None, 96, 172));
+            assert_eq!(room.value(KIT), "Soft");
+            assert_eq!(marks(&mut room), [true, true], "offline {offline}");
+            // But chosen for "Plain" it is asked about.
+            from_list(&mut room, "Plain");
+            room.until("the song", |room| open_song(room).1 == 3);
+            choose_kit(&mut room, "Bright");
+            press(&mut room.w, Key::J);
+            asks_about_kit(&mut room, "the kit Bright");
+            room.click("Discard and load");
+            room.until("the song", |room| open_song(room) == (None, 96, 172));
+            room.draw(40);
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+            // A song with another kit of its own takes the choice away. One
+            // whose kit cannot be loaded or read has the built-in sounds.
+            choose_kit(&mut room, "Soft");
+            for song in ["Stock", "Away", "Odd"] {
+                from_list(&mut room, song);
+                asks_about_kit(&mut room, "the kit Soft");
+                room.click("Cancel");
+                room.draw(40);
+                assert_eq!((open_song(&room).2, room.value(KIT).as_str()), (172, "Soft"), "{song}");
+                assert_eq!(marks(&mut room), [true, true], "{song}, offline {offline}");
+            }
+            // One with the kit that plays leaves it.
+            goes_on(&mut room, "Soft", "Same", 4, false);
+            press(&mut room.w, Key::H);
+            room.until("the song", |room| open_song(room) == (None, 96, 84));
+            goes_on(&mut room, FACTORY_KIT, "Stock", 5, false);
+            // The kit that was chosen last is lost only after a yes.
+            press(&mut room.w, Key::J);
+            room.until("the song", |room| open_song(room) == (None, 96, 172));
+            choose_kit(&mut room, "Bright");
+            from_list(&mut room, "Same");
+            asks_about_kit(&mut room, "the kit Bright");
+            room.click("Discard and load");
+            room.until("the song", |room| open_song(room).1 == 4);
+            room.draw(40);
+            assert_eq!(room.value(KIT), "Soft", "offline {offline}");
+            assert_eq!(marks(&mut room), [false, false], "offline {offline}");
+        }
+    });
+}
+
+/// Edits weigh more than a kit. The question is about what is not saved now:
+/// another program can save the song while it is open.
+#[test]
+fn the_question_is_about_the_edits_while_there_are_any() {
+    alone("the_question_is_about_the_edits_while_there_are_any", file_and_null, |dir| {
+        let bright = dir.join("kits/Bright");
+        kit_at(&bright, 100);
+        kit_at(&dir.join("kits/Soft"), 37);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright)));
+        let mut room = Room::connected(dir);
+        let about_edits = |room: &Room| {
+            room.w.query_by_label("Discard the unsaved edits?").is_some()
+                && room.w.query_by_label("Cancel and save to keep this song.").is_some()
+                && !room.shows(DISCARD_KIT)
+                && !room.shows("is not saved with")
+        };
+        let saved_from_outside = |room: &mut Room| {
+            let revision = room.bench.state().session.revision;
+            room.bench.change(SongCommand::Saved { name: "Night".into(), revision });
+            assert!(!room.bench.state().session.unsaved);
+            room.draw(40);
+        };
+        for chosen in [true, false] {
+            opened_from_outside(&mut room, dir, "Night");
+            room.draw(40);
+            if chosen {
+                choose_kit(&mut room, "Soft");
+            }
+            room.bench.kick(0, 0);
+            room.draw(40);
+            room.click("Jungle 172");
+            assert!(about_edits(&room), "chosen {chosen}");
+            saved_from_outside(&mut room);
+            if chosen {
+                asks_about_kit(&mut room, "the kit Soft");
+            } else {
+                // Nobody chose a kit, so nothing is said about one.
+                assert!(about_edits(&room));
+            }
+            room.click("Cancel");
+            room.draw(40);
+            assert_eq!(marks(&mut room), [chosen, chosen]);
+        }
+    });
+}
+
+#[test]
+fn arrange_asks_before_the_choice_of_a_kit_is_lost() {
+    alone("arrange_asks_before_the_choice_of_a_kit_is_lost", file_and_null, |dir| {
+        let (bright, soft) = (dir.join("kits/Bright"), dir.join("kits/Soft"));
+        kit_at(&bright, 100);
+        kit_at(&soft, 37);
+        saved(dir, "Night", 2, Some(KitNote::Folder(bright)));
+        saved(dir, "Plain", 3, None);
+        saved(dir, "Same", 4, Some(KitNote::Folder(soft.clone())));
+        // The way to another song, or without a name to a new one.
+        let to = |room: &mut Room, song: Option<&str>| match song {
+            Some(name) => {
+                room.click("Open...");
+                room.click(name);
+            }
+            None => room.click("New"),
+        };
+        let title = |song: Option<&str>| match song {
+            Some(name) => format!("Open \"{name}\"?"),
+            None => "Start a new song?".to_owned(),
+        };
+        let asked = |room: &Room, song: Option<&str>| room.w.query_by_label(&title(song)).is_some();
+        // The number of the open song: another one came when it is another.
+        let since = |room: &Room| room.bench.state().session.since;
+        // This kit is chosen on the Tracker page. ARRANGE is open before and after.
+        let choose = |room: &mut Room, kit: &str| {
+            press(&mut room.w, Key::Num8);
+            choose_kit(room, kit);
+            press(&mut room.w, Key::Num6);
+        };
+        // Another song comes with one click, and with no question. The mark
+        // stays while a kit goes on that no song is saved with.
+        let comes = |room: &mut Room, song: Option<&str>, mark: bool| {
+            let before = since(room);
+            to(room, song);
+            room.until("the song", |room| since(room) != before);
+            room.draw(40);
+            assert_eq!((asked(room, song), room.shows(NOT_SAVED)), (false, mark), "{song:?}");
+        };
+        for offline in [false, true] {
+            if !offline {
+                // A window that did not use the Tracker has no kit. The one of
+                // the last time waits for that.
+                kept_kit(dir, &soft);
+                let mut room = Room::started(dir, false, false);
+                press(&mut room.w, Key::Num6);
+                opened_from_outside(&mut room, dir, "Night");
+                room.draw(40);
+                assert!(!room.shows(NOT_SAVED));
+                comes(&mut room, None, false);
+            }
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            // A song with a name: its note still says the other kit.
+            opened_from_outside(&mut room, dir, "Night");
+            choose(&mut room, "Soft");
+            assert!(room.shows(NOT_SAVED), "offline {offline}");
+            let night = open_song(&room);
+            for song in [None, Some("Plain"), Some("Same")] {
+                to(&mut room, song);
+                room.until("the question", |room| asked(room, song));
+                assert!(room.w.query_by_label(KIT_LOST).is_some(), "{song:?}, offline {offline}");
+                assert!(!room.shows("They would be lost."), "{song:?}, offline {offline}");
+                room.click("Cancel");
+                room.draw(40);
+                assert!(!asked(&room, song) && room.shows(NOT_SAVED), "{song:?}, offline {offline}");
+                assert_eq!(open_song(&room), night, "{song:?}, offline {offline}");
+            }
+            for (kit, song) in [("Soft", Some("Plain")), ("Bright", None)] {
+                choose(&mut room, kit);
+                to(&mut room, song);
+                room.until("the question", |room| asked(room, song));
+                room.click("Discard the changes");
+                room.until("the song", |room| open_song(room).0.as_deref() == song);
+                room.draw(40);
+                assert!(!room.shows(NOT_SAVED), "{song:?}, offline {offline}");
+            }
+            // Without a name nothing is lost while the kit goes on.
+            for (kit, song) in [("Soft", None), (FACTORY_KIT, Some("Plain"))] {
+                choose(&mut room, kit);
+                assert!(room.shows(NOT_SAVED), "{song:?}, offline {offline}");
+                comes(&mut room, song, true);
+            }
+            // It was not chosen for "Plain", so nothing is asked here either.
+            comes(&mut room, None, true);
+            // A song with a kit of its own takes the choice away, unless it is the one that plays.
+            choose(&mut room, "Soft");
+            to(&mut room, Some("Night"));
+            room.until("the question", |room| asked(room, Some("Night")));
+            assert!(room.w.query_by_label(KIT_LOST).is_some(), "offline {offline}");
+            room.click("Cancel");
+            room.draw(40);
+            comes(&mut room, Some("Same"), false);
+            // Edits weigh more than a kit. Another program can save the song
+            // while the question is open: then the kit is left, if one was chosen.
+            let edits = "The song has changes that are not saved. They would be lost.";
+            for chosen in [false, true] {
+                if chosen {
+                    choose(&mut room, "Bright");
+                }
+                room.bench.kick(0, usize::from(chosen));
+                room.draw(40);
+                to(&mut room, None);
+                room.until("the question", |room| asked(room, None));
+                assert!(room.w.query_by_label(edits).is_some() && !room.shows(KIT_LOST), "chosen {chosen}");
+                let revision = room.bench.state().session.revision;
+                room.bench.change(SongCommand::Saved { name: "Same".into(), revision });
+                room.draw(40);
+                assert_eq!(room.w.query_by_label(KIT_LOST).is_some(), chosen, "offline {offline}");
+                assert_eq!(room.w.query_by_label(edits).is_some(), !chosen, "offline {offline}");
+                if !chosen {
+                    room.click("Cancel");
+                    room.draw(40);
+                }
+            }
+            // What plays is not replaced.
+            room.bench.change(SongCommand::Play);
+            room.draw(40);
+            assert!(room.shows("Stop the song first.") && !room.shows(KIT_LOST), "offline {offline}");
+            assert!(!room.enabled("Discard the changes"), "offline {offline}");
+            room.bench.change(SongCommand::Stop);
+            room.draw(40);
+            assert!(room.enabled("Discard the changes") && room.shows(KIT_LOST), "offline {offline}");
+        }
+    });
+}
+
+/// A page never changes a song by showing it. The field for the bars takes
+/// what a song can have, as the one in ARRANGE does.
+#[test]
+fn a_song_of_many_bars_stays_as_it_is_when_the_page_shows_it() {
+    alone("a_song_of_many_bars_stays_as_it_is_when_the_page_shows_it", file_and_null, |dir| {
+        // Notes only in bar 1. The 199 others are empty.
+        let events = [[0, 0x90, 60, 100], [6, 0x80, 60, 0]];
+        let song = serde_json::json!({ "bars": 200, "bpm": 120, "events": events });
+        let song: Song = serde_json::from_value(song).unwrap();
+        library(dir).save("Long", &song, true).unwrap();
+        for offline in [false, true] {
+            let mut room = if offline { Room::offline(dir) } else { Room::connected(dir) };
+            from_list(&mut room, "Long");
+            room.until("the song", |room| open_song(room).0.as_deref() == Some("Long"));
+            room.draw(200);
+            let session = room.bench.state().session.clone();
+            assert_eq!((session.song.bars(), &*session.song), (200, &song), "offline {offline}");
+            assert!(!session.unsaved && !session.can_undo, "offline {offline}");
+            assert_eq!(room.value("bars"), "200 bars");
+            assert!(!room.shows(NOT_SAVED), "offline {offline}");
+            for (typed, bars) in [("1000", MAX_BARS), ("0", 1)] {
+                room.w.get_by_label("bars").focus();
+                room.w.run_steps(2);
+                room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+                room.w.run_steps(2);
+                room.w.get_by_label("bars").type_text(typed);
+                room.w.run_steps(2);
+                press(&mut room.w, Key::Enter);
+                room.draw(40);
+                assert_eq!(open_song(&room).1, bars, "{typed}, offline {offline}");
+            }
+            assert_eq!(MAX_BARS, 999);
+        }
     });
 }
 

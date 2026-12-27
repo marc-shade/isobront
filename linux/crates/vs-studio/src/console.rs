@@ -567,7 +567,7 @@ impl Console {
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => {
-                    for command in self.arrange.ui(ui, &state, desk, free) {
+                    for command in self.arrange.ui(ui, &state, desk, &self.tracker, free) {
                         if let Command::Song(SongCommand::Saved { name, .. }) = &command {
                             match self.tracker.song_saved(name, state.session.name.as_deref()) {
                                 Ok(None) => {}
