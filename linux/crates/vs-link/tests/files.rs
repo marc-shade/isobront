@@ -257,6 +257,67 @@ fn the_kit_note_goes_with_a_song_to_a_new_name() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What a save does with the note. The note of the file from before names a
+/// kit that the song does not have, so it must not stay.
+#[test]
+fn a_note_that_a_save_cannot_write_leaves_none() {
+    const STAYS: &str = " The note that was there before stays.";
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-ornone", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    let soft = KitNote::Folder("/kits/Soft".into());
+    for name in ["A", "Bare", "B"] {
+        files.save(name, &song(2, &[]), false).unwrap();
+    }
+    // What can be written is written, as `note_kit` and `carry_kit` do it.
+    files.note_kit_or_none("A", &soft).unwrap();
+    assert_eq!(files.kit("A"), Ok(Some(soft.clone())));
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    files.carry_kit_or_none(Some("A"), "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(Some(soft.clone())));
+    files.carry_kit_or_none(Some("Bare"), "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(None));
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    files.carry_kit_or_none(None, "B").unwrap();
+    assert_eq!(files.kit("B"), Ok(None));
+
+    // A kit whose folder is no line of text: the note from before goes.
+    let bad = KitNote::Folder("/kits/two\nlines".into());
+    let why = files.note_kit_or_none("A", &bad).unwrap_err();
+    assert!(why.starts_with("The kit of \"A\" is not noted: ") && !why.ends_with(STAYS), "{why}");
+    assert_eq!(files.kit("A"), Ok(None));
+
+    // The note of the song that was open cannot be read. It is not carried,
+    // and the file that the song replaced loses its own.
+    fs::write(dir.join("Bare.kit"), "what is this\n").unwrap();
+    files.note_kit("B", Some(&KitNote::BuiltIn)).unwrap();
+    let why = files.carry_kit_or_none(Some("Bare"), "B").unwrap_err();
+    assert!(why.starts_with("The kit of \"B\" is not noted: ") && why.contains("Bare.kit"), "{why}");
+    assert!(!why.ends_with(STAYS), "{why}");
+    assert_eq!(files.kit("B"), Ok(None));
+    assert_eq!(fs::read_to_string(dir.join("Bare.kit")).unwrap(), "what is this\n", "left alone");
+    // Onto itself nothing is read and nothing changes.
+    files.carry_kit_or_none(Some("Bare"), "Bare").unwrap();
+    assert_eq!(fs::read_to_string(dir.join("Bare.kit")).unwrap(), "what is this\n");
+
+    // What cannot be taken away either is said.
+    fs::create_dir(dir.join("B.kit")).unwrap();
+    files.note_kit("A", Some(&soft)).unwrap();
+    for why in [
+        files.note_kit_or_none("B", &soft),
+        files.note_kit_or_none("B", &bad),
+        files.carry_kit_or_none(Some("A"), "B"),
+        files.carry_kit_or_none(Some("Bare"), "B"),
+    ] {
+        let why = why.unwrap_err();
+        assert!(why.starts_with("The kit of \"B\" is not noted: ") && why.ends_with(STAYS), "{why}");
+    }
+    // A song without a note finds the same thing in its way.
+    let why = files.carry_kit_or_none(None, "B").unwrap_err();
+    assert!(why.contains("B.kit") && why.ends_with(STAYS), "{why}");
+    assert!(dir.join("B.kit").is_dir());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_kit_note_that_cannot_be_written_or_read_says_so() {
     use std::os::unix::ffi::OsStringExt;

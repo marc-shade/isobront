@@ -409,7 +409,22 @@ fn put_kit(path: &Path, name: &str, kit: Option<&KitNote>) -> Result<(), String>
             false,
         )
     })
-    .map_err(|why| format!("The kit of \"{name}\" is not noted: {why}"))
+    .map_err(|why| not_noted(name, &why))
+}
+
+fn not_noted(name: &str, why: &str) -> String {
+    format!("The kit of \"{name}\" is not noted: {why}")
+}
+
+/// For a song that was saved a moment ago: a note that was not written must
+/// not leave the one of the file from before, which names a kit that the
+/// song does not have. When that one cannot be taken away, the reason says
+/// that it stays.
+fn or_none(path: &Path, name: &str, noted: Result<(), String>) -> Result<(), String> {
+    noted.map_err(|why| match put_kit(path, name, None) {
+        Ok(()) => why,
+        Err(_) => format!("{why} The note that was there before stays."),
+    })
 }
 
 /// Saved songs by name: MIDI files.
@@ -483,9 +498,7 @@ impl SongFiles {
     /// [`save`](Self::save) leaves the note as it is: who saves a song does
     /// not always know the kit.
     pub fn note_kit(&self, name: &str, kit: Option<&KitNote>) -> Result<(), String> {
-        let path = self.0.file(name)?.with_extension(KIT);
-        let _locked = lock(&path)?;
-        put_kit(&path, name, kit)
+        self.with_kit(name, |path| put_kit(path, name, kit))
     }
 
     /// The note of `name`. `Ok(None)`: the song has none. A file that is no
@@ -509,10 +522,36 @@ impl SongFiles {
         if from == Some(to) {
             return Ok(());
         }
-        let path = self.0.file(to)?.with_extension(KIT);
+        self.with_kit(to, |path| self.carried(from, to, path))
+    }
+
+    /// [`note_kit`](Self::note_kit) for a song that was saved a moment ago:
+    /// when the note cannot be written, the song has none after it. The note
+    /// of the file from before does not stay, or the reason says that it does.
+    pub fn note_kit_or_none(&self, name: &str, kit: &KitNote) -> Result<(), String> {
+        self.with_kit(name, |path| or_none(path, name, put_kit(path, name, Some(kit))))
+    }
+
+    /// [`carry_kit`](Self::carry_kit) in the same way, for a save by a
+    /// program that has no kit of its own.
+    pub fn carry_kit_or_none(&self, from: Option<&str>, to: &str) -> Result<(), String> {
+        if from == Some(to) {
+            return Ok(());
+        }
+        self.with_kit(to, |path| or_none(path, to, self.carried(from, to, path)))
+    }
+
+    /// Changes the note of the song `name` while no other program does.
+    fn with_kit(&self, name: &str, change: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+        let path = self.0.file(name)?.with_extension(KIT);
         let _locked = lock(&path)?;
-        let note = from.map(|from| self.kit(from)).transpose()?.flatten();
-        put_kit(&path, to, note.as_ref())
+        change(&path)
+    }
+
+    /// Writes the note of `from` into the file `path`, the note of `to`.
+    fn carried(&self, from: Option<&str>, to: &str, path: &Path) -> Result<(), String> {
+        let note = from.map(|from| self.kit(from)).transpose().map_err(|why| not_noted(to, &why))?;
+        put_kit(path, to, note.flatten().as_ref())
     }
 
     /// Reads a file from anywhere.

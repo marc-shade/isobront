@@ -133,9 +133,9 @@ impl Songs {
     ) -> Result<Option<String>, String> {
         let files = self.files.as_ref().map_err(Clone::clone)?;
         let Some(kit) = kit else {
-            return files.carry_kit(before, name).map(|()| None);
+            return files.carry_kit_or_none(before, name).map(|()| None);
         };
-        note(files, name, kit)?;
+        files.note_kit_or_none(name, &kit.note)?;
         Ok(kit.changed.then(|| format!("The song {name} notes {}. {NOT_KEPT}", kit.named)))
     }
 }
@@ -233,18 +233,6 @@ impl Naming {
 
 const STOP_FIRST: &str = "Stop the song first.";
 
-/// Notes the kit that plays for the song `name`.
-fn note(files: &SongFiles, name: &str, kit: &Playing) -> Result<(), String> {
-    files.note_kit(name, Some(&kit.note)).map_err(|why| {
-        // The note of the save before would name a kit that the song does
-        // not have any more.
-        match files.note_kit(name, None) {
-            Ok(()) => why,
-            Err(_) => format!("{why} The note that was there before stays."),
-        }
-    })
-}
-
 /// Writes the song with its note. A note that is not written leaves the
 /// song saved, and the page says both.
 fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing) -> Did {
@@ -252,7 +240,7 @@ fn write_song(files: &SongFiles, name: String, session: &Session, kit: &Playing)
         return Did::Failed(why);
     }
     let atari = session.song.too_big_for_atari().map(|text| format!(" {text}")).unwrap_or_default();
-    let told = match note(files, &name, kit) {
+    let told = match files.note_kit_or_none(&name, &kit.note) {
         Ok(()) if kit.changed => Ok(format!("Saved {name} with {}. {NOT_KEPT}{atari}", kit.named)),
         Ok(()) => Ok(format!("Saved {name}.{atari}")),
         Err(why) => Err(format!("Saved {name}. {why}{atari}")),

@@ -2220,7 +2220,7 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_
             kit_at(&bright, 100);
             kit_at(&soft, 37);
             let note = |name: &str| library(dir).kit(name);
-            let save_as = |room: &mut Room, name: &str| {
+            let ask = |room: &mut Room, name: &str| {
                 room.w.get_by_label("Song").focus();
                 room.w.run_steps(3);
                 room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
@@ -2228,11 +2228,23 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_
                 room.w.get_by_label("Song").type_text(name);
                 room.w.run_steps(3);
                 room.click("Save");
+            };
+            let done = |room: &mut Room, name: &str| {
                 room.until("the song", |room| {
                     let session = room.bench.state().session.clone();
                     session.name.as_deref() == Some(name) && !session.unsaved
                 });
                 room.draw(40);
+            };
+            let save_as = |room: &mut Room, name: &str| {
+                ask(room, name);
+                done(room, name);
+            };
+            let replace = |room: &mut Room, name: &str| {
+                ask(room, name);
+                room.until("the question", |room| room.shows(&format!("Replace \"{name}\"?")));
+                room.click("Replace");
+                done(room, name);
             };
             // The Tracker is in use with a kit, and the song is saved on page 6.
             let mut room = Room::connected(dir);
@@ -2272,18 +2284,19 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_keeps_the_note_
             assert_eq!(note("Copy"), Ok(Some(KitNote::Folder(bright.clone()))));
             // A song without a note leaves none of the song that it replaces.
             opened_from_outside(&mut room, dir, "Plain");
-            room.w.get_by_label("Song").focus();
-            room.w.run_steps(3);
-            room.w.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-            room.w.run_steps(2);
-            room.w.get_by_label("Song").type_text("Taken");
-            room.w.run_steps(3);
-            room.click("Save");
-            room.until("the question", |room| room.shows("Replace \"Taken\"?"));
-            room.click("Replace");
-            room.until("the song", |room| room.bench.state().session.name.as_deref() == Some("Taken"));
-            room.draw(40);
+            replace(&mut room, "Taken");
             assert_eq!(note("Taken"), Ok(None));
+            // A note that cannot be read is not carried, and the page says so.
+            // The file that the song replaces loses its own note: that names
+            // a kit which this song does not have.
+            saved(dir, "Odd", 3, None);
+            fs::write(dir.join("songs/Odd.kit"), "what is this\n").unwrap();
+            saved(dir, "Other", 3, Some(KitNote::BuiltIn));
+            opened_from_outside(&mut room, dir, "Odd");
+            replace(&mut room, "Other");
+            assert!(room.shows("The kit of \"Other\" is not noted: "), "the page does not say why");
+            assert!(room.shows("Odd.kit: This file does not say which kit the song has."));
+            assert_eq!(note("Other"), Ok(None));
             // The song that is open when the Tracker comes into use has its kit.
             opened_from_outside(&mut room, dir, "Copy");
             press(&mut room.w, Key::Num8);
