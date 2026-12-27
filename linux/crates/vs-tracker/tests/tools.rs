@@ -565,13 +565,13 @@ fn the_guide_is_true_and_short() {
     assert!(patterns.contains(" lanes ") && patterns.contains("\n#"));
     assert!(order.contains('+') && order.lines().any(|line| line.ends_with(" .")));
 
-    // Every command but those that need a sound device or a MIDI port.
+    // The table has every command but those that need a sound device or a MIDI port.
     let help = desk.run(&["--help"]).1;
     let below = help.lines().skip_while(|line| *line != "Commands:").skip(1);
     let commands: Vec<_> = below.map_while(|line| line.strip_prefix("  ")?.split(' ').next()).collect();
     assert!(commands.contains(&"check"), "{help}");
     for command in commands {
-        let told = guide.contains(&format!("`vs-tracker {command}"));
+        let told = guide.contains(&format!("\n| `vs-tracker {command}"));
         assert_eq!(told, !["ports", "play", "listen", "help"].contains(&command), "{command}");
     }
     for (lane, name) in LANES.iter().enumerate() {
@@ -582,6 +582,15 @@ fn the_guide_is_true_and_short() {
     for fact in ["30 to 250", "128 bars", "4096 events", "1 to 127", "1 to 95", "0 to 5", "1 to 3"] {
         assert!(guide.contains(fact), "{fact}");
     }
+    // Each lane is as loud in the mix as every other one, to half a decibel.
+    let gain = |lane: usize| {
+        let mut parts = [0.0; 8];
+        parts[lane] = 0.001;
+        10.0 * Bus::Mix.stereo(parts).iter().map(|side| side * side).sum::<f32>().log10()
+    };
+    let gains: Vec<_> = (0..8).map(gain).collect();
+    let [least, most] = [f32::min, f32::max].map(|of| gains.iter().copied().reduce(of).unwrap());
+    assert!(most - least < 0.55 && guide.contains("all lanes equally loud, to half a dB"), "{gains:?}");
     // The built-in kit stands in it as `kit` prints it.
     let table: String = desk.run(&["kit"]).1.lines().map(|line| format!("    {line}\n")).collect();
     assert!(guide.contains(&table), "{table}");
@@ -640,13 +649,14 @@ fn kit_prints_its_sounds_as_a_table_and_as_json() {
     let sub = "Sub    05.wav         1.00s   1.00s  held    -8.6  -11.4  100     0    0    0    0  F1";
     assert_eq!((lines[1], lines[6]), (head, sub), "{out}");
     assert!(lines[2].starts_with("Kick   Studio Kick   "), "{out}");
-    let end = "  160.0 BPM (16 of 16 hits are on slices)";
+    let end = "  160.0 BPM (16 of 16 slices begin with a hit)";
     assert!(lines[5].starts_with("Break  04.wav         1.50s") && lines[5].ends_with(end), "{out}");
     assert!(lines[9].starts_with("Air    08.wav") && lines[9].ends_with("  no clear note"), "{out}");
 
     let (code, out, err) = desk.run(&["kit", "--kit", "Bright", "--json"]);
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, err.as_str(), &json["kit"]), (0, "", &"Bright".into()));
+    assert!(out.ends_with("}\n") && out.lines().count() == 1, "{out}");
     let lanes: Vec<_> = json["lanes"].as_array().unwrap().iter().map(|lane| &lane["lane"]).collect();
     assert_eq!(lanes, LANES);
     assert_eq!(json["lanes"][4]["notes"]["keys"][0]["key"], "F1");
@@ -696,7 +706,8 @@ fn report_prints_the_whole_song_and_its_sections() {
     let desk = Desk::new("report");
     bright(&desk);
     // In each bar one of two kicks begins with a Sub. The sample of Keys is a minor seventh
-    // chord, so F3 has an F, a semitone below the F# of Reese. In bar 5 a C4 cuts a long F3.
+    // chord, so F3 has an F, a major seventh above the F# of Reese. Its gate has 5 ticks of the 6
+    // in a row, four times. In bar 5 a C4 cuts a long F3.
     let song = [
         "vs-tracker-song 1\ntempo 240\nkit Bright\n",
         &pattern("beat lanes Kick Sub", &[(1, "C4 F1~12"), (5, "C4 .")]),
@@ -743,7 +754,7 @@ Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 400
 Loudness:     # LUFS
 Limiter: 1 dB or more in # % of the time, at most   # dB
 Kick: 10 of 20 sound with Sub (bars 1-10), 0 with Reese
-Clash: Reese F#2 with Keys F3, 4 times in bars 2-4, 6: F#2 and F3
+Seventh: Reese F#2 with Keys F3, 4 times in bars 2-4, 6, for 4 rows in all: F#2 and F3
 Cut: Keys bar 5 row 01
 
 Bars 1 to 8
@@ -760,7 +771,7 @@ Mix               #      #  # % below 60 Hz, # % to 250, # % to 1000, # % to 400
 Loudness:     # LUFS
 Limiter: 1 dB or more in # % of the time, at most   # dB
 Kick: 8 of 16 sound with Sub (bars 1-8), 0 with Reese
-Clash: Reese F#2 with Keys F3, 4 times in bars 2-4, 6: F#2 and F3
+Seventh: Reese F#2 with Keys F3, 4 times in bars 2-4, 6, for 4 rows in all: F#2 and F3
 Cut: Keys bar 5 row 01
 
 Bars 9 to 10
@@ -869,7 +880,7 @@ fn a_text_and_its_midi_file_have_the_same_report() {
 }
 
 #[test]
-fn a_report_as_text_shows_the_first_eight_of_a_kind() {
+fn a_report_as_text_shows_eight_clashes_and_eight_cuts() {
     let desk = Desk::new("eight");
     bright(&desk);
     desk.write("song.txt", crowded());
@@ -877,21 +888,24 @@ fn a_report_as_text_shows_the_first_eight_of_a_kind() {
     // The one section of a short song is the whole song, and is not told twice.
     assert_eq!(out.lines().filter(|line| line.starts_with("Bar")).collect::<Vec<_>>(), ["Bars   1", "Bar 1"]);
     let lines = |start| out.lines().filter(|line| line.starts_with(start)).collect::<Vec<_>>();
-    // The key of Keys, and what of its chord is a semitone from an F#.
-    let semitones = [
+    // The key of Keys, and what of its chord is a semitone from an F#. The six with a G
+    // come first, then two of the four that have only an F, a major seventh above the F#.
+    let line = |(key, between)| format!(": Reese F#2 with Keys {key}, once in bar 1, for 1 row: {between}");
+    let clashes = [
         ("C3", "F#2 and G3"),
-        ("D3", "F#2 and F3"),
         ("E3", "F#2 and G3"),
-        ("F3", "F#2 and F3"),
         ("G3", "F#2 and G3, F#2 and F4"),
         ("A3", "F#2 and G4"),
-        ("A#3", "F#2 and F4"),
         ("C4", "F#2 and G4"),
+        ("E4", "F#2 and G4"),
     ];
-    let clash = |(key, between)| format!("Clash: Reese F#2 with Keys {key}, once in bar 1: {between}");
-    let mut clashes: Vec<_> = semitones.map(clash).into();
-    clashes.push("Clash: and 2 more".to_owned());
-    assert_eq!(lines("Clash"), clashes);
+    assert_eq!(lines("Clash"), clashes.map(line).map(|line| "Clash".to_owned() + &line));
+    let mut sevenths = [("D3", "F#2 and F3"), ("F3", "F#2 and F3")]
+        .map(line)
+        .map(|line| "Seventh".to_owned() + &line)
+        .to_vec();
+    sevenths.push("Seventh: and 2 more".to_owned());
+    assert_eq!(lines("Seventh"), sevenths);
     let cuts: Vec<_> = (1..=8).map(|row| format!("Air bar 1 row {row:02}")).collect();
     assert_eq!(lines("Cut"), [format!("Cut: {}, and 4 more", cuts.join(", "))]);
     assert_eq!(lines("Kick:"), [""; 0]);
@@ -920,10 +934,19 @@ fn report_stops_as_the_other_commands_do() {
 
 #[test]
 fn what_is_not_sure_is_printed_with_its_reason() {
-    let tone = |(key, cents): (&str, i32)| sounds::Tone { key: key.into(), share_percent: 40, cents };
-    let notes = |why: Option<&'static str>, keys: &[(&str, i32)]| {
-        sounds::Notes { sure: why.is_none(), why, keys: keys.iter().copied().map(tone).collect() }.to_string()
+    let tones = |keys: &[(&str, i32)]| {
+        let tone = |(key, cents): &(&str, i32)| sounds::Tone {
+            key: (*key).into(),
+            share_percent: 40,
+            cents: *cents,
+        };
+        keys.iter().map(tone).collect()
     };
+    let with = |why: Option<&'static str>, keys: &[(&str, i32)], overtones: &[(&str, i32)]| {
+        let (keys, overtones) = (tones(keys), tones(overtones));
+        sounds::Notes { sure: why.is_none(), why, keys, overtones }.to_string()
+    };
+    let notes = |why, keys: &[(&str, i32)]| with(why, keys, &[]);
     assert_eq!(notes(None, &[("F3", 40), ("G#3", 0)]), "F3 G#3");
     assert_eq!(notes(Some("no clear note"), &[]), "no clear note");
     let noise = Some("much of it is noise");
@@ -931,10 +954,15 @@ fn what_is_not_sure_is_printed_with_its_reason() {
     // Between two keys the distance is told of each tone that is more than 35 cents away.
     let two = notes(Some("between two keys"), &[("F4", 45), ("C5", 35), ("D5", -36)]);
     assert_eq!(two, "not sure (between two keys): F4 +45 cents C5 D5 -36 cents");
+    // Overtones stand behind the notes.
+    assert_eq!(with(None, &[("F4", 0)], &[("C6", 40)]), "F4, overtone C6");
+    assert_eq!(with(None, &[("F3", 0), ("G#3", 0)], &[("G5", 0), ("A5", 0)]), "F3 G#3, overtones G5 A5");
+    let far = with(Some("between two keys"), &[("F4", 0)], &[("C6", 45)]);
+    assert_eq!(far, "not sure (between two keys): F4, overtone C6 +45 cents");
 
-    let tempo = |bpm, sure, on_slices| sounds::Tempo { bpm, sure, hits: 16, on_slices }.to_string();
-    assert_eq!(tempo(160.0, true, 12), "160.0 BPM (12 of 16 hits are on slices)");
-    assert_eq!(tempo(133.3, false, 3), "133.3 BPM, not sure (3 of 16 hits are on slices)");
+    let tempo = |bpm, sure, on_slices| sounds::Tempo { bpm, sure, hits: 20, on_slices }.to_string();
+    assert_eq!(tempo(160.0, true, 12), "160.0 BPM (12 of 16 slices begin with a hit)");
+    assert_eq!(tempo(133.3, false, 3), "133.3 BPM, not sure (3 of 16 slices begin with a hit)");
 }
 
 #[test]

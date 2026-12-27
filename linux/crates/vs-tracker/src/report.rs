@@ -24,6 +24,9 @@ const REESE: usize = 5;
 const SECTION: u16 = 8;
 /// So many clashes and cut notes of a part stand in the text. The JSON has all.
 const SHOWN: usize = 8;
+/// What stands between two keys that clash, with whole octaves or without.
+const SEMITONE: &str = "semitone";
+const SEVENTH: &str = "major seventh";
 /// One decibel, as a factor.
 const DECIBEL: f64 = 1.122018454301963;
 
@@ -70,6 +73,10 @@ pub struct Sounding {
 
 /// Bars `from` to `to`, counted from 1. What fades after the last bar of the
 /// song is in no part.
+///
+/// A note sounds to its end, to the next strike of its lane, or until its sound
+/// stays 40 dB below its loudest 10 ms, whichever comes first. The fade after
+/// its end is not counted.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Part {
     pub from: u16,
@@ -77,7 +84,7 @@ pub struct Part {
     pub lanes: Vec<Lane>,
     pub mix: Mix,
     pub kick: Kick,
-    /// The one that sounds longest comes first.
+    /// Those with a semitone come first, and of each kind the one that sounds longest.
     pub clashes: Vec<Clash>,
 }
 
@@ -125,6 +132,9 @@ pub struct Clash {
     pub keys: [String; 2],
     /// The keys that sound a semitone apart.
     pub between: Vec<[String; 2]>,
+    /// "semitone", which can also be an octave and a semitone, or "major seventh".
+    /// The semitone when `between` has both.
+    pub interval: &'static str,
     pub times: usize,
     /// How long they sound together, over all times.
     pub ticks: u32,
@@ -212,14 +222,13 @@ fn repeats(song: &Song) -> (usize, Run, Vec<String>) {
 struct Heard {
     lane: usize,
     key: u8,
-    /// Until it stops to sound. What fades after its end does not count.
+    /// While it sounds.
     ticks: Range<u32>,
     /// The next note of its lane stops it.
     cut: bool,
 }
 
-/// The notes of the song in the order in which they begin. Each one sounds to
-/// its end, to the next strike of its lane, or until its sound is over.
+/// The notes of a song that can be printed, in the order in which they begin.
 fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
     let mut known = BTreeMap::new();
     let mut lasts = |lane: usize, key: u8| {
@@ -231,7 +240,7 @@ fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
     let events = song.events();
     let strikes = |event: &&Event| event.key().is_some_and(|(_, velocity)| velocity > 0);
     let mut heard = Vec::new();
-    for (i, event) in events.iter().enumerate().filter(|(_, event)| strikes(event) && event.channel() < 8) {
+    for (i, event) in events.iter().enumerate().filter(|(_, event)| strikes(event)) {
         let (lane, key) = (event.channel(), event.a);
         let mut later =
             events[i + 1..].iter().filter(|event| event.channel() == lane && event.key().is_some());
@@ -382,17 +391,22 @@ fn clashes(meetings: &[Meeting], steps: &Steps, begin: &Range<u32>) -> Vec<Clash
         *ticks += meeting.ticks;
         bars.insert(bar(meeting.at));
     }
-    let clash = |((lanes, keys), (times, ticks, bars)): (_, (_, _, BTreeSet<u16>))| Clash {
-        lanes: <[usize; 2]>::map(lanes, |lane| LANES[lane]),
-        keys: <[u8; 2]>::map(keys, key_name),
-        between: semitones(steps, lanes, keys).into_iter().map(|two| two.map(name)).collect(),
-        times,
-        ticks,
-        bars: bars.into_iter().collect(),
+    let clash = |((lanes, keys), (times, ticks, bars)): (_, (_, _, BTreeSet<u16>))| {
+        let between = semitones(steps, lanes, keys);
+        let is_close = between.iter().any(|[one, two]| (one - two).abs() % 12 == 1);
+        Clash {
+            lanes: <[usize; 2]>::map(lanes, |lane| LANES[lane]),
+            keys: <[u8; 2]>::map(keys, key_name),
+            between: between.into_iter().map(|two| two.map(name)).collect(),
+            interval: if is_close { SEMITONE } else { SEVENTH },
+            times,
+            ticks,
+            bars: bars.into_iter().collect(),
+        }
     };
     let mut clashes: Vec<Clash> = found.into_iter().map(clash).collect();
     // Those of the same length stay in the order of their lanes and keys.
-    clashes.sort_by_key(|clash| Reverse(clash.ticks));
+    clashes.sort_by_key(|clash| (clash.interval == SEVENTH, Reverse(clash.ticks)));
     clashes
 }
 
@@ -534,11 +548,14 @@ impl fmt::Display for Part {
         }
         write!(f, "{}{}", self.mix, self.kick)?;
 
-        for clash in self.clashes.iter().take(SHOWN) {
-            write!(f, "Clash: {clash}")?;
-        }
-        if let more @ 1.. = self.clashes.len().saturating_sub(SHOWN) {
-            writeln!(f, "Clash: and {more} more")?;
+        for (interval, head) in [(SEMITONE, "Clash"), (SEVENTH, "Seventh")] {
+            let here = |clash: &&Clash| clash.interval == interval;
+            for clash in self.clashes.iter().take(SHOWN).filter(here) {
+                write!(f, "{head}: {clash}")?;
+            }
+            if let more @ 1.. = self.clashes.iter().skip(SHOWN).filter(here).count() {
+                writeln!(f, "{head}: and {more} more")?;
+            }
         }
         let place =
             |lane: &'static str| move |Place { bar, row }: &Place| format!("{lane} bar {bar} row {row:02}");
@@ -596,10 +613,19 @@ impl fmt::Display for Kick {
 
 impl fmt::Display for Clash {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let Self { lanes: [one, two], keys: [key, other], times, bars, .. } = self;
-        let often = if *times == 1 { "once".to_owned() } else { format!("{times} times") };
+        let Self { lanes: [one, two], keys: [key, other], times, ticks, bars, .. } = self;
+        let (often, all) = match times {
+            1 => ("once".to_owned(), ""),
+            _ => (format!("{times} times"), " in all"),
+        };
         let between: Vec<_> = self.between.iter().map(|[one, two]| format!("{one} and {two}")).collect();
-        writeln!(f, "{one} {key} with {two} {other}, {often} in {}: {}", in_bars(bars), between.join(", "))
+        let long = counted(ticks.div_ceil(TICKS_PER_BEAT / 4) as usize, "row");
+        writeln!(
+            f,
+            "{one} {key} with {two} {other}, {often} in {}, for {long}{all}: {}",
+            in_bars(bars),
+            between.join(", ")
+        )
     }
 }
 
