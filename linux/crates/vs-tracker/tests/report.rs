@@ -307,6 +307,125 @@ fn kicks_that_sound_with_a_bass_are_counted() {
     assert_eq!(kicks, [(1, vec![]), (1, vec![9])]);
 }
 
+/// The frequency of a key.
+fn hz(key: &str) -> f64 {
+    let key = (0..128).find(|&number| key_name(number) == key).unwrap();
+    440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0)
+}
+
+/// A clash of Keys with Air: their written keys, the keys that sound a semitone apart, how often,
+/// for how many ticks, and in which bars.
+fn clash(keys: [&str; 2], between: &[[&str; 2]], times: usize, ticks: u32, bars: &[u16]) -> report::Clash {
+    let two = |keys: [&str; 2]| keys.map(String::from);
+    report::Clash {
+        lanes: ["Keys", "Air"],
+        keys: two(keys),
+        between: between.iter().map(|keys| two(*keys)).collect(),
+        times,
+        ticks,
+        bars: bars.to_vec(),
+    }
+}
+
+/// Keys and Air are clear notes at the pitch of their lanes.
+fn clear() -> Kit {
+    kit(&[(6, sine(hz("F3"), 0.5)), (7, sine(hz("F4"), 0.5))])
+}
+
+/// Ten bars at 240 BPM: F3 of Keys in row 1 of each, 48 ticks long, and these notes of Air.
+fn keys_and_air(airs: &[Note]) -> Arc<Song> {
+    let keys = (1..=10).map(|bar| note(KEYS, bar, 1, "F3", 48));
+    song_at(240, 10, keys.chain(airs.iter().copied()).collect())
+}
+
+#[test]
+fn a_clash_is_told_and_the_same_song_without_it_has_none() {
+    let clashes = |airs: [Note; 2]| {
+        let told = measure(&keys_and_air(&airs), &clear());
+        assert!(told.not_judged.is_empty());
+        [&told.whole, &told.sections[0], &told.sections[1]].map(|part| part.clashes.clone())
+    };
+    // Air begins in row 5, 24 ticks before Keys ends.
+    let of = |times, ticks, bars: &[u16]| vec![clash(["F3", "F#4"], &[["F3", "F#4"]], times, ticks, bars)];
+    let told = clashes([3, 9].map(|bar| note(AIR, bar, 5, "F#4", 24)));
+    assert_eq!(told, [of(2, 48, &[3, 9]), of(1, 24, &[3]), of(1, 24, &[9])]);
+    // Not with the same note, and not when Keys has just ended.
+    let told = clashes([note(AIR, 3, 5, "F4", 24), note(AIR, 9, 9, "F#4", 24)]);
+    assert_eq!(told, [vec![], vec![], vec![]]);
+}
+
+#[test]
+fn a_semitone_clashes_in_every_octave_and_no_other_distance_does() {
+    let pairs = [("F3", "E5"), ("B3", "C5"), ("C4", "B4"), ("E4", "F4"), ("F#4", "F4")];
+    let others = [("C4", "C5"), ("C4", "D4"), ("C4", "D#4"), ("C4", "E4"), ("C4", "F4"), ("C4", "F#4")];
+    let others = others.into_iter().chain([("C4", "G4"), ("C4", "G#4"), ("C4", "A4"), ("C4", "A#4")]);
+    let two = |(bar, (keys, air))| [note(KEYS, bar, 1, keys, 48), note(AIR, bar, 5, air, 24)];
+    let notes = (1..).zip(pairs.into_iter().chain(others)).flat_map(two).collect();
+    let told = measure(&song_at(240, 15, notes), &clear()).whole.clashes;
+    let right = (1..).zip(pairs).map(|(bar, (keys, air))| clash([keys, air], &[[keys, air]], 1, 24, &[bar]));
+    assert_eq!(told, right.collect::<Vec<_>>());
+}
+
+#[test]
+fn the_longest_clash_comes_first_and_is_told_where_it_begins() {
+    let keys = |bar, row, key, ticks| note(KEYS, bar, row, key, ticks);
+    let air = |bar, row, key, ticks| note(AIR, bar, row, key, ticks);
+    // F3 with F#4 two times 6 ticks, E3 with F4 once for 13, and the same for A3 with A#4.
+    let notes = vec![
+        keys(1, 1, "F3", 30),
+        air(1, 1, "F#4", 6),
+        air(1, 3, "F#4", 6),
+        keys(2, 1, "A3", 13),
+        air(2, 1, "A#4", 24),
+        // Keys begins in bar 3 and Air in bar 4. Keys sounds until row 4 and one tick.
+        keys(3, 9, "E3", 61),
+        air(4, 1, "F4", 90),
+    ];
+    let told = measure(&song_at(240, 4, notes), &clear()).whole.clashes;
+    let right = [
+        clash(["E3", "F4"], &[["E3", "F4"]], 1, 13, &[4]),
+        clash(["A3", "A#4"], &[["A3", "A#4"]], 1, 13, &[2]),
+        clash(["F3", "F#4"], &[["F3", "F#4"]], 2, 12, &[1]),
+    ];
+    assert_eq!(told, right);
+}
+
+#[test]
+fn what_sounds_is_the_chord_in_the_sample() {
+    // The sample of Keys holds F3 and A3. Written as G3 it sounds two semitones higher.
+    let chord = sine(hz("F3"), 0.4).iter().zip(sine(hz("A3"), 0.4)).map(|(x, y)| x + y).collect();
+    let kit = kit(&[(6, chord), (7, sine(hz("F4"), 0.5))]);
+    let notes = vec![note(KEYS, 1, 1, "G3", 24), note(KEYS, 2, 1, "G3", 24), note(AIR, 1, 1, "C4", 24)];
+    let told = measure(&song_at(240, 2, notes), &kit);
+    let sounding = |lane, key: &str, notes, sounds: &[&str]| report::Sounding {
+        lane,
+        key: key.into(),
+        notes,
+        sounds: sounds.iter().map(|key| (*key).into()).collect(),
+    };
+    assert_eq!(told.sounding, [sounding("Keys", "G3", 2, &["G3", "B3"]), sounding("Air", "C4", 1, &["C4"])]);
+    // The written keys G3 and C4 are far apart. B3 and C4 are not.
+    assert_eq!(told.whole.clashes, [clash(["G3", "C4"], &[["B3", "C4"]], 1, 24, &[1])]);
+}
+
+#[test]
+fn a_lane_without_a_sure_note_is_named_and_not_judged() {
+    let mut state = 1_u32;
+    let mut noise = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (f64::from(state) / f64::from(1_u32 << 31) - 1.0) as f32 * 0.5
+    };
+    let hiss: Vec<f32> = (0..3 * RATE).map(|_| noise()).collect();
+    // Reese is noise too, but it has no note in the song.
+    let kit = kit(&[(5, hiss.clone()), (6, sine(hz("F3"), 0.5)), (7, hiss)]);
+    let airs = [3, 9].map(|bar| note(AIR, bar, 5, "F#4", 24));
+    let told = measure(&keys_and_air(&airs), &kit);
+    assert_eq!(told.not_judged, ["Air"]);
+    assert!(told.whole.clashes.is_empty());
+    let sounding = told.sounding.iter().map(|one| (one.lane, one.key.as_str(), one.notes));
+    assert_eq!(sounding.collect::<Vec<_>>(), [("Keys", "F3", 10)]);
+}
+
 #[test]
 fn a_song_that_cannot_be_printed_has_no_report() {
     let folder = std::env::temp_dir().join(format!("vs-tracker-report-{}-none", std::process::id()));

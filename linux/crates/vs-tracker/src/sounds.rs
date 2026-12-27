@@ -221,8 +221,33 @@ fn strongest(groups: &[Group]) -> f64 {
     groups.iter().map(|group| group.energy).fold(0.0, f64::max)
 }
 
-/// The notes of a sound: the tones that are strong in it, whatever their octave.
+/// The notes of a sound.
 fn notes(frames: &[f64]) -> Notes {
+    let Strong { why, tones, energy } = strong(frames);
+    let tone = |group: Group| Tone {
+        key: key_name(group.key as u8),
+        share_percent: (100.0 * group.energy / energy).round() as u32,
+        cents: group.cents.round() as i32,
+    };
+    Notes { sure: why.is_none(), why, keys: tones.into_iter().map(tone).collect() }
+}
+
+/// The keys of the notes of a lane's sound. None when they are not sure.
+pub(crate) fn sure_keys(kit: &Kit, lane: usize) -> Result<Option<Vec<usize>>> {
+    let Strong { why, tones, .. } = strong(&played(kit, lane)?);
+    Ok(why.is_none().then(|| tones.iter().map(|group| group.key).collect()))
+}
+
+/// The tones that are strong in a sound, whatever their octave.
+struct Strong {
+    /// Why they are not sure.
+    why: Option<&'static str>,
+    tones: Vec<Group>,
+    /// Of the whole sound.
+    energy: f64,
+}
+
+fn strong(frames: &[f64]) -> Strong {
     // A window that begins and ends at zero, while the sound is within 40 dB
     // of its loudest block. It keeps the notes of a short sound apart.
     let part = loud(frames, 1.0e-4);
@@ -258,10 +283,5 @@ fn notes(frames: &[f64]) -> Notes {
     } else {
         None
     };
-    let tone = |group: Group| Tone {
-        key: key_name(group.key as u8),
-        share_percent: (100.0 * group.energy / energy).round() as u32,
-        cents: group.cents.round() as i32,
-    };
-    Notes { sure: why.is_none(), why, keys: found.into_iter().map(tone).collect() }
+    Strong { why, tones: found, energy }
 }

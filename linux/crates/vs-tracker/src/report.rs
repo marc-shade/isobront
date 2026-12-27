@@ -1,17 +1,18 @@
 //! A song in numbers, for somebody who cannot hear it. It measures what the
 //! sampler plays. It does not know whether the song is good.
 use crate::{
-    Bus, Kit, LANES, Render, Result,
+    Bus, Kit, LANES, ROOTS, Render, Result,
     measure::{Bands, RATE, db, hundredths, percent},
     render::printable,
     sounds, tick_frame,
 };
 use serde::Serialize;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
-use vs_engine::{Event, Note, Song, TICKS_PER_BAR, TICKS_PER_BEAT};
+use vs_engine::{Event, Note, Song, TICKS_PER_BAR, TICKS_PER_BEAT, key_name};
 
 const KICK: usize = 0;
 const SUB: usize = 4;
@@ -36,6 +37,11 @@ pub struct Report {
     pub longest_run: Run,
     /// For each lane a sign for each bar: `x` when a note begins in it, else `.`.
     pub map: Vec<String>,
+    /// For the lanes Sub, Reese, Keys and Air.
+    pub sounding: Vec<Sounding>,
+    /// Those of the four with notes in the song whose sound has no sure note.
+    /// Nothing is told of what they sound, and no clash with them.
+    pub not_judged: Vec<&'static str>,
     pub whole: Part,
     /// 8 bars each, from bar 1 on. The last one may be shorter.
     pub sections: Vec<Part>,
@@ -48,6 +54,15 @@ pub struct Run {
     pub from: u16,
 }
 
+/// What is heard when this key is written: the notes of the sound, moved with it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sounding {
+    pub lane: &'static str,
+    pub key: String,
+    pub notes: usize,
+    pub sounds: Vec<String>,
+}
+
 /// Bars `from` to `to`, counted from 1. What fades after the last bar of the
 /// song is in no part.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -57,6 +72,8 @@ pub struct Part {
     pub lanes: Vec<Lane>,
     pub mix: Mix,
     pub kick: Kick,
+    /// The one that sounds longest comes first.
+    pub clashes: Vec<Clash>,
 }
 
 /// A lane before the mix.
@@ -95,6 +112,21 @@ pub struct With {
     pub bars: Vec<u16>,
 }
 
+/// Notes of two lanes that sound together, always with the same two written
+/// keys, and have a semitone between them in some octave.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Clash {
+    pub lanes: [&'static str; 2],
+    pub keys: [String; 2],
+    /// The keys that sound a semitone apart.
+    pub between: Vec<[String; 2]>,
+    pub times: usize,
+    /// How long they sound together, over all times.
+    pub ticks: u32,
+    /// Where the later one of the two notes begins.
+    pub bars: Vec<u16>,
+}
+
 /// Both sides of the stereo mix.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Mix {
@@ -114,12 +146,18 @@ pub fn report(song: &Song, kit: &Kit, name: &str) -> Result<Report> {
     let mut render = Render::new(song, kit.clone(), RATE, None, false)?;
     let frame = |bar: u16| tick_frame(u32::from(bar) * TICKS_PER_BAR, song.bpm(), RATE);
     let heard = sounding(song, kit);
+    let steps = steps(kit, &heard)?;
+    let meetings = meetings(&heard, &steps);
+    let part = |bars: Range<u16>, sums: &Sums| {
+        let clashes = clashes(&meetings, &steps, &ticks(&bars));
+        part(bars, &heard, sums, clashes)
+    };
     let mut whole = Sums::default();
     let mut sections = Vec::new();
     for from in (0..song.bars()).step_by(usize::from(SECTION)) {
         let to = song.bars().min(from + SECTION);
         let sums = Sums::of(&mut render, frame(to) - frame(from));
-        sections.push(part(from..to, &heard, &sums));
+        sections.push(part(from..to, &sums));
         whole.add(&sums);
     }
     let (different_bars, longest_run, map) = repeats(song);
@@ -132,7 +170,9 @@ pub fn report(song: &Song, kit: &Kit, name: &str) -> Result<Report> {
         different_bars,
         longest_run,
         map,
-        whole: part(0..song.bars(), &heard, &whole),
+        sounding: keys(&heard, &steps),
+        not_judged: steps.iter().filter(|(_, steps)| steps.is_none()).map(|(lane, _)| LANES[*lane]).collect(),
+        whole: part(0..song.bars(), &whole),
         sections,
     })
 }
@@ -162,6 +202,7 @@ fn repeats(song: &Song) -> (usize, Run, Vec<String>) {
 /// A note of lanes 1 to 8 as one hears it.
 struct Heard {
     lane: usize,
+    key: u8,
     /// Until it stops to sound. What fades after its end does not count.
     ticks: Range<u32>,
     /// The next note of its lane stops it.
@@ -189,7 +230,7 @@ fn sounding(song: &Song, kit: &Kit) -> Vec<Heard> {
         // The same key struck again ends a note too.
         let end = later.find(|event| event.a == key).map_or(song.end(), |event| event.tick);
         let over = end.min(event.tick + lasts(lane.into(), key));
-        heard.push(Heard { lane: lane.into(), ticks: event.tick..over.min(next), cut: next < over });
+        heard.push(Heard { lane: lane.into(), key, ticks: event.tick..over.min(next), cut: next < over });
     }
     heard
 }
@@ -199,9 +240,14 @@ fn bar(tick: u32) -> u16 {
     (tick / TICKS_PER_BAR) as u16 + 1
 }
 
+/// The ticks of these bars, counted from 0.
+fn ticks(bars: &Range<u16>) -> Range<u32> {
+    u32::from(bars.start) * TICKS_PER_BAR..u32::from(bars.end) * TICKS_PER_BAR
+}
+
 /// These bars, counted from 0: the notes that begin in them, and what was measured.
-fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums) -> Part {
-    let ticks = u32::from(bars.start) * TICKS_PER_BAR..u32::from(bars.end) * TICKS_PER_BAR;
+fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums, clashes: Vec<Clash>) -> Part {
+    let ticks = ticks(&bars);
     let here: Vec<&Heard> = heard.iter().filter(|note| ticks.contains(&note.ticks.start)).collect();
     let of = |lane: usize| here.iter().filter(move |note| note.lane == lane);
     let lane = |(i, name): (usize, &&'static str)| Lane {
@@ -239,6 +285,7 @@ fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums) -> Part {
         lanes: LANES.iter().enumerate().map(lane).collect(),
         mix,
         kick,
+        clashes,
     }
 }
 
@@ -246,6 +293,91 @@ fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums) -> Part {
 fn together(one: &Heard, two: &Heard) -> u32 {
     let end = one.ticks.end.min(two.ticks.end);
     end.saturating_sub(one.ticks.start.max(two.ticks.start))
+}
+
+/// For each of the lanes 5 to 8 that has a note in the song: the notes of its
+/// sound, as steps from the key that is written. None when they are not sure.
+type Steps = BTreeMap<usize, Option<Vec<i32>>>;
+
+fn steps(kit: &Kit, heard: &[Heard]) -> Result<Steps> {
+    let mut steps = Steps::new();
+    for lane in (SUB..8).filter(|&lane| heard.iter().any(|note| note.lane == lane)) {
+        let from_root = |key: usize| key as i32 - i32::from(ROOTS[lane]);
+        let keys = sounds::sure_keys(kit, lane)?;
+        steps.insert(lane, keys.map(|keys| keys.into_iter().map(from_root).collect()));
+    }
+    Ok(steps)
+}
+
+/// What each written key of these lanes sounds, by lane and key.
+fn keys(heard: &[Heard], steps: &Steps) -> Vec<Sounding> {
+    let mut written = BTreeMap::<(usize, u8), usize>::new();
+    heard.iter().for_each(|note| *written.entry((note.lane, note.key)).or_default() += 1);
+    let sounding = |((lane, key), notes): ((usize, u8), usize)| {
+        let sounds = steps.get(&lane)?.as_ref()?.iter().map(|step| name(i32::from(key) + step));
+        Some(Sounding { lane: LANES[lane], key: key_name(key), notes, sounds: sounds.collect() })
+    };
+    written.into_iter().filter_map(sounding).collect()
+}
+
+/// The name of a key. A sample can also sound below key 0 and above key 127.
+fn name(key: i32) -> String {
+    // The names of the lowest octave end with "-1".
+    let lowest = key_name(key.rem_euclid(12) as u8);
+    format!("{}{}", lowest.trim_end_matches("-1"), key.div_euclid(12) - 1)
+}
+
+/// Two notes that sound together and have a semitone between them.
+struct Meeting {
+    lanes: [usize; 2],
+    keys: [u8; 2],
+    /// The start of the later one.
+    at: u32,
+    ticks: u32,
+}
+
+fn meetings(heard: &[Heard], steps: &Steps) -> Vec<Meeting> {
+    let mut meetings = Vec::new();
+    for one in heard.iter().filter(|note| note.lane >= SUB) {
+        for two in heard.iter().filter(|note| note.lane > one.lane) {
+            let (lanes, keys, ticks) = ([one.lane, two.lane], [one.key, two.key], together(one, two));
+            if ticks > 0 && !semitones(steps, lanes, keys).is_empty() {
+                let at = one.ticks.start.max(two.ticks.start);
+                meetings.push(Meeting { lanes, keys, at, ticks });
+            }
+        }
+    }
+    meetings
+}
+
+/// What sounds a semitone apart, in any octave, when these keys are written.
+fn semitones(steps: &Steps, lanes: [usize; 2], keys: [u8; 2]) -> Vec<[i32; 2]> {
+    let sounds = |i: usize| steps[&lanes[i]].iter().flatten().map(move |step| i32::from(keys[i]) + step);
+    let pairs = sounds(0).flat_map(|one| sounds(1).map(move |two| [one, two]));
+    pairs.filter(|[one, two]| matches!((one - two).rem_euclid(12), 1 | 11)).collect()
+}
+
+/// The clashes that begin in these ticks.
+fn clashes(meetings: &[Meeting], steps: &Steps, begin: &Range<u32>) -> Vec<Clash> {
+    let mut found = BTreeMap::<_, (usize, u32, BTreeSet<u16>)>::new();
+    for meeting in meetings.iter().filter(|meeting| begin.contains(&meeting.at)) {
+        let (times, ticks, bars) = found.entry((meeting.lanes, meeting.keys)).or_default();
+        *times += 1;
+        *ticks += meeting.ticks;
+        bars.insert(bar(meeting.at));
+    }
+    let clash = |((lanes, keys), (times, ticks, bars)): (_, (_, _, BTreeSet<u16>))| Clash {
+        lanes: <[usize; 2]>::map(lanes, |lane| LANES[lane]),
+        keys: <[u8; 2]>::map(keys, key_name),
+        between: semitones(steps, lanes, keys).into_iter().map(|two| two.map(name)).collect(),
+        times,
+        ticks,
+        bars: bars.into_iter().collect(),
+    };
+    let mut clashes: Vec<Clash> = found.into_iter().map(clash).collect();
+    // Those of the same length stay in the order of their lanes and keys.
+    clashes.sort_by_key(|clash| Reverse(clash.ticks));
+    clashes
 }
 
 /// The largest value of some samples, and their energy.
@@ -333,5 +465,29 @@ mod tests {
             assert_eq!(2 * heard.len(), song.events().len());
             assert!(heard.iter().all(|note| !note.cut));
         }
+    }
+
+    #[test]
+    fn the_built_in_songs_have_no_clash() {
+        let kit = Kit::default();
+        let songs = [JUNGLE, TRIP_HOP].map(|bytes| sounding(&Song::from_midi(bytes).unwrap().song, &kit));
+        // tracker/scores.py refuses to write a song with one, by the same rule. There it says
+        // that the sample of Keys is a minor seventh chord, and that of Air a fifth (SOUNDS).
+        let right = [(4, vec![0]), (5, vec![0]), (6, vec![0, 3, 7, 10]), (7, vec![0, 7])];
+        let mut steps = steps(&kit, &songs[0]).unwrap();
+        assert_eq!(steps, Steps::from(right.map(|(lane, steps)| (lane, Some(steps)))));
+        assert!(songs.iter().all(|song| meetings(song, &steps).is_empty()));
+        // With a sample of Air that is a semitone higher the same songs have many.
+        steps.insert(7, Some(vec![1, 8]));
+        assert!(songs.iter().all(|song| meetings(song, &steps).len() > 50));
+    }
+
+    #[test]
+    fn a_key_has_a_name_beyond_the_keyboard() {
+        for key in 0..=127 {
+            assert_eq!(name(i32::from(key)), key_name(key));
+        }
+        let beyond = [-1, -12, -13, 128, 132].map(name);
+        assert_eq!(beyond, ["B-2", "C-2", "B-3", "G#9", "C10"]);
     }
 }
