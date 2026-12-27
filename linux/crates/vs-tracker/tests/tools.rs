@@ -565,13 +565,13 @@ fn the_guide_is_true_and_short() {
     assert!(patterns.contains(" lanes ") && patterns.contains("\n#"));
     assert!(order.contains('+') && order.lines().any(|line| line.ends_with(" .")));
 
-    // Every command but those that need a sound device or a MIDI port.
+    // The table has every command but those that need a sound device or a MIDI port.
     let help = desk.run(&["--help"]).1;
     let below = help.lines().skip_while(|line| *line != "Commands:").skip(1);
     let commands: Vec<_> = below.map_while(|line| line.strip_prefix("  ")?.split(' ').next()).collect();
     assert!(commands.contains(&"check"), "{help}");
     for command in commands {
-        let told = guide.contains(&format!("`vs-tracker {command}"));
+        let told = guide.contains(&format!("\n| `vs-tracker {command}"));
         assert_eq!(told, !["ports", "play", "listen", "help"].contains(&command), "{command}");
     }
     for (lane, name) in LANES.iter().enumerate() {
@@ -647,6 +647,7 @@ fn kit_prints_its_sounds_as_a_table_and_as_json() {
     let (code, out, err) = desk.run(&["kit", "--kit", "Bright", "--json"]);
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, err.as_str(), &json["kit"]), (0, "", &"Bright".into()));
+    assert!(out.ends_with("}\n") && out.lines().count() == 1, "{out}");
     let lanes: Vec<_> = json["lanes"].as_array().unwrap().iter().map(|lane| &lane["lane"]).collect();
     assert_eq!(lanes, LANES);
     assert_eq!(json["lanes"][4]["notes"]["keys"][0]["key"], "F1");
