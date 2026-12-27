@@ -35,7 +35,17 @@ says what to check, and it connects by itself when the recorder is back.
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
 - Use **Tracker with VS-1680** or press **8** in the connected window.
   To take the offline editor online, stop preview and click **Connect VS-1680**.
-  **Play mix** plays locally. The top transport controls the VS-1680.
+  On the Tracker page the bar at the top is the Tracker's: **Play**, **Stop**,
+  **Space**, `P` and `S` start and stop the song on this computer, as
+  **Play mix** does. Play never goes to the VS-1680 there, and the other
+  transport keys do nothing. The bar is the recorder's there only while the
+  recorder is known to run, while it asks before recording, and while a pass
+  to it is cued. Then Stop reaches the recorder. While the recorder has not
+  shown that it stands still, for example because it does not answer or its
+  settings are being read, Stop in the Tracker's bar is sent to the recorder
+  too. To return the recorder to
+  zero before a pass, press `Z` on another page or cue the pass first.
+  On every other page the top transport controls the VS-1680.
   HDMI is for monitoring. Connect RCA line or S/PDIF separately for audio.
 - Under **Send to VS-1680**, choose **Mono mix** for one unlinked track,
   **Stereo mix** for a pair, or **Individual** for one track per lane over
@@ -52,8 +62,9 @@ says what to check, and it connects by itself when the recorder is back.
   say where it is then, so the computer counts on from where it started. When
   it stands, the time is the recorder's own again. For the recorder's own time
   while it plays, set its sync generator to MTC (SESSION page).
-- The transport is at the top on every page. Keys: `Z` zero, `W` rewind, `F`
-  forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop.
+- The transport is at the top. Keys: `Z` zero, `W` rewind, `F` forward, `S`
+  stop, `P` play, `R` record, `O` punch out, Space play or stop. On the
+  Tracker page the bar and these keys are the Tracker's, as said above.
 - `--` means the recorder has not reported that value yet.
 - A dim number or an outlined button was sent and is not confirmed yet.
 - Whatever changes sound that cannot be put back by one more click asks first:

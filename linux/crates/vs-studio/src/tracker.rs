@@ -280,26 +280,50 @@ impl Tracker {
         }
     }
 
-    pub(super) fn local_transport(&mut self, ui: &mut Ui, state: &State, from_ruler: bool) {
-        use crate::transport::{LocalAction, local_controls};
+    /// The bar at the top while it is the Tracker's. `recorder`: the window
+    /// has one, and the bar says how it is connected. True when Stop was
+    /// pressed for that recorder too, because it may run.
+    pub(super) fn local_transport(
+        &mut self,
+        ui: &mut Ui,
+        state: &State,
+        from_ruler: bool,
+        recorder: bool,
+    ) -> bool {
+        use crate::transport::{LocalAction, local_controls, may_run};
         let preview = self.deck.preview();
         let hint = if state.session.song.events().is_empty() {
             Some("Choose Jungle or Trip hop in Tracker (8)")
         } else {
             self.deck.outputs.prompt().or_else(|| self.deck.error.then_some(self.deck.message.as_str()))
         };
-        match local_controls(ui, preview.as_ref(), self.deck.outputs.label(), hint) {
+        let recorder = recorder.then_some(state);
+        match local_controls(ui, preview.as_ref(), self.deck.outputs.label(), hint, recorder) {
             Some(LocalAction::Play) => {
                 self.deck.mix(state, self.kit.as_ref().unwrap(), from_ruler);
                 ui.ctx().request_repaint();
+                false
             }
-            Some(LocalAction::Stop) => self.deck.stop_preview(),
-            None => {}
+            Some(LocalAction::Stop) => {
+                self.deck.stop_preview();
+                recorder.is_some_and(may_run)
+            }
+            None => false,
         }
     }
 
     pub(super) fn audio_active(&self) -> bool {
         self.deck.busy()
+    }
+
+    /// A pass to the recorder is cued, or its cue waits for the output.
+    pub(super) fn cued(&self) -> bool {
+        self.deck.cued()
+    }
+
+    /// Something plays here that Stop in the bar at the top ends.
+    pub(super) fn previews(&self) -> bool {
+        self.deck.preview().is_some()
     }
 
     pub(super) fn take_review(&mut self) -> bool {

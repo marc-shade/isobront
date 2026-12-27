@@ -1,6 +1,6 @@
 //! Real VS Studio window, engine, MIDI link and Python VS-1680. The only PCM
 //! available to this subprocess is a file. No settings or physical ports.
-use egui::{Key, accesskit::Role, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -20,8 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{
-    Button, Command, Control, Engine, Link as Status, Local, MikroMode, Pass, Playback, PrintPlan,
-    PrintTarget, Record, Refusal, Song, SongCommand, State, Touch, Value,
+    Button, Command, Control, Engine, Link as Status, Local, MikroMode, Motion, Pass, Playback, PrintPlan,
+    PrintTarget, Question, Record, Refusal, Song, SongCommand, State, Touch, Value,
 };
 use vs_link::{Desk, JoyFile, Kept, Link, Options, RouteFiles, SendError, SongFiles, Sounds, Target};
 use vs_proto::{Mmc, Param, Setup, Strip, TrackStatus};
@@ -113,8 +113,13 @@ fn wait(link: &Link, what: &str, check: impl Fn(&State) -> bool) {
     }
 }
 
+/// Clicks what has this name. The bar of the Tracker names the way out that
+/// is chosen, as its button does: then the button is meant.
 fn click(window: &mut Harness<'_, Console>, name: &str) {
-    window.get_by_label(name).click();
+    match window.query_by_role_and_label(Role::Button, name) {
+        Some(button) => button.click(),
+        None => window.get_by_label(name).click(),
+    }
     window.run_steps(4);
 }
 
@@ -536,6 +541,12 @@ struct Table {
     owner: bool,
     /// What the window said last about recording.
     pass: Pass,
+    /// What a test lets the window see of the recorder, other than the engine has it.
+    seen: fn(&mut State),
+    /// Every command of the window, in its order.
+    sent: Vec<Command>,
+    /// What the window wanted about the question before recording and the like.
+    asked: Vec<Control>,
 }
 
 impl Desk for Bench {
@@ -546,12 +557,20 @@ impl Desk for Bench {
     fn pass(&self, pass: &Pass) {
         self.0.lock().unwrap().pass = pass.clone();
     }
+    /// Refused as before. A test can see what was wanted.
+    fn control(&self, control: Control) -> Result<(), SendError> {
+        self.0.lock().unwrap().asked.push(control);
+        Err(SendError::Refused(Refusal::NotConnected))
+    }
     fn state(&self) -> Arc<State> {
         let table = self.0.lock().unwrap();
-        Arc::new(State { record: table.record, ..table.engine.state().clone() })
+        let mut state = State { record: table.record, ..table.engine.state().clone() };
+        (table.seen)(&mut state);
+        Arc::new(state)
     }
     fn send(&self, command: Command) -> Result<u64, SendError> {
         let mut table = self.0.lock().unwrap();
+        table.sent.push(command.clone());
         let now = table.began.elapsed();
         Ok(table.engine.command(command, now)?)
     }
@@ -561,8 +580,27 @@ impl Bench {
     fn new(owner: bool) -> Self {
         let mut engine = Engine::new(16);
         engine.mikro_open(true, Duration::ZERO);
-        let table = Table { engine, began: Instant::now(), record: Record::Off, owner, pass: Pass::Free };
+        let (began, record, sent, asked) = (Instant::now(), Record::Off, Vec::new(), Vec::new());
+        let table = Table { engine, began, record, owner, pass: Pass::Free, seen: |_| {}, sent, asked };
         Self(Arc::new(Mutex::new(table)))
+    }
+    /// The window sees the state of the engine with this change.
+    fn seen(&self, how: fn(&mut State)) {
+        self.0.lock().unwrap().seen = how;
+    }
+    /// What the window wanted since the last call, other than a command.
+    fn asked(&self) -> Vec<Control> {
+        std::mem::take(&mut self.0.lock().unwrap().asked)
+    }
+    /// What the window sent since the last call that moves the recorder, or
+    /// starts and stops the song that runs with it.
+    fn moves(&self) -> Vec<Command> {
+        let sent = std::mem::take(&mut self.0.lock().unwrap().sent);
+        let song =
+            |command: &Command| matches!(command, Command::Song(SongCommand::Play | SongCommand::Stop));
+        sent.into_iter()
+            .filter(|command| matches!(command, Command::Transport { .. }) || song(command))
+            .collect()
     }
     fn change(&self, change: SongCommand) {
         self.send(Command::Song(change)).unwrap();
@@ -744,6 +782,11 @@ impl Room {
     }
     fn shows(&self, text: &str) -> bool {
         self.w.query_all_by_label_contains(text).next().is_some()
+    }
+    /// The bar at the top is the Tracker's. The page has a longer sentence
+    /// that begins with these words, so they are looked for alone.
+    fn has_bar(&self) -> bool {
+        self.w.query_by_label("Local playback").is_some()
     }
     fn enabled(&self, name: &str) -> bool {
         !self.w.get_by_label(name).accesskit_node().is_disabled()
@@ -2253,6 +2296,356 @@ fn the_song_begins_again_at_its_end_unless_loop_song_is_off() {
                 });
             }
         }
+    });
+}
+
+/// What a test lets the window see of the recorder.
+type Seen = fn(&mut State);
+
+/// The recorder answers, and it showed that it stands still.
+fn online(state: &mut State) {
+    (state.link, state.motion, state.motion_reported) = (Status::Online, Motion::Stopped, true);
+}
+
+fn transport(action: Mmc) -> Command {
+    Command::Transport { action, confirmed: false }
+}
+
+/// On the page of the Tracker the bar at the top is the Tracker's, also in the
+/// window with the recorder: its Play and Stop, and the keys for them, start
+/// and stop the song here. Nothing of it goes to the recorder.
+#[test]
+fn on_its_page_the_tracker_has_the_bar_at_the_top() {
+    alone("on_its_page_the_tracker_has_the_bar_at_the_top", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut read = || _ = tap.drain(1 << 14);
+        let mut room = Room::connected(dir);
+        room.bench.seen(online);
+        two_bars(&mut room);
+        room.draw(30);
+        assert!(room.has_bar() && room.shows("Stopped"));
+        for name in ["Return to zero", "Rewind", "Fast forward", "Record", "Punch out"] {
+            assert!(room.w.query_by_label(name).is_none(), "{name} is a button of the recorder");
+        }
+        // The window still says that the recorder is there.
+        assert!(room.shows("VS-1680, Device ID 17"));
+        room.bench.change(SongCommand::Locate { tick: 96 });
+        room.bench.moves();
+        for (start, stop) in [("the button", "the button"), ("P", "S"), ("Space", "Space")] {
+            assert!(room.enabled("Play") && !room.enabled("Stop"), "{start}");
+            match start {
+                "P" => press(&mut room.w, Key::P),
+                "Space" => press(&mut room.w, Key::Space),
+                _ => room.click("Play"),
+            }
+            // It is the song of "Play mix": from its beginning, wherever the
+            // ruler of ARRANGE stands, and round and round, as LOOP SONG says.
+            room.until("the song", |room| {
+                read();
+                room.local().heard.is_some()
+            });
+            assert!(room.local().heard.is_some_and(|tick| tick < 48), "{start}: {:?}", room.local());
+            goes_round(&mut room, &mut read);
+            assert!(room.shows("Playing") && !room.enabled("Play") && !room.enabled("Play mix"), "{start}");
+            match stop {
+                "S" => press(&mut room.w, Key::S),
+                "Space" => press(&mut room.w, Key::Space),
+                _ => room.click("Stop"),
+            }
+            room.until("the end", |room| {
+                read();
+                room.enabled("Play mix")
+            });
+            assert!(room.shows("Stopped"), "{stop}");
+            assert_eq!(room.bench.moves(), [], "{start} and {stop}");
+        }
+        // The other keys of the transport are not the Tracker's, and they do nothing.
+        room.bench.asked();
+        for key in [Key::Z, Key::W, Key::F, Key::R, Key::O] {
+            press(&mut room.w, key);
+        }
+        assert_eq!((room.bench.moves(), room.bench.asked()), (vec![], vec![]));
+        assert!(room.enabled("Play"));
+        // On every other page the bar is the recorder's, as it was.
+        press(&mut room.w, Key::Num1);
+        assert!(!room.has_bar() && room.enabled("Record"));
+        press(&mut room.w, Key::P);
+        assert_eq!(room.bench.moves(), [transport(Mmc::Play)]);
+        assert!(!room.shows("Preview on"), "the Tracker stays silent there");
+        press(&mut room.w, Key::R);
+        assert_eq!(room.bench.asked(), [Control::Ask]);
+    });
+}
+
+/// A key in the same frame in which the page opens is the Tracker's already.
+/// The window did not draw that page before.
+#[test]
+fn a_key_in_the_frame_that_opens_the_page_is_the_trackers() {
+    alone("a_key_in_the_frame_that_opens_the_page_is_the_trackers", file_and_null, |dir| {
+        let mut room = Room::new(Bench::new(true), own(Console::default(), dir));
+        room.bench.seen(online);
+        room.bench.kick(0, 0);
+        room.draw(30);
+        assert!(room.enabled("Record") && !room.has_bar());
+        // Both keys go down in one frame: the page was never drawn when Play
+        // comes. The harness gives each event of its queue a frame of its
+        // own, so these two go straight into the input of the next frame.
+        for pressed in [true, false] {
+            for key in [Key::Num8, Key::Space] {
+                let (physical_key, repeat, modifiers) = (None, false, Modifiers::NONE);
+                room.w.input_mut().events.push(Event::Key { key, physical_key, pressed, repeat, modifiers });
+            }
+            room.step();
+        }
+        room.draw(30);
+        // The song plays on the output that this window begins with, S/PDIF.
+        assert!(room.has_bar() && !room.enabled("Play") && room.enabled("Stop"));
+        assert_eq!(room.bench.moves(), []);
+        press(&mut room.w, Key::Space);
+        room.until("the end", |room| room.enabled("Play"));
+        assert_eq!(room.bench.moves(), []);
+    });
+}
+
+/// The recorder keeps the bar on the page of the Tracker while Stop has to
+/// reach it: it runs, the song of ARRANGE runs with it, it records, it asks
+/// before recording, or a pass to it is cued.
+#[test]
+fn the_recorder_keeps_the_bar_while_stop_has_to_reach_it() {
+    alone("the_recorder_keeps_the_bar_while_stop_has_to_reach_it", file_and_null, |dir| {
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        let runs: [(&str, Seen); 5] = [
+            ("it plays", |s| (s.link, s.motion) = (Status::Online, Motion::Playing)),
+            ("it winds", |s| (s.link, s.motion) = (Status::Online, Motion::Shuttling)),
+            ("the song of ARRANGE", |s| {
+                online(s);
+                s.session.playback = Playback::Playing;
+            }),
+            ("it records", |s| {
+                online(s);
+                s.record = Record::Sent;
+            }),
+            // It does not answer, and Stop goes out all the same.
+            ("it is silent, and its clock said that it plays", |s| {
+                (s.link, s.device_known, s.motion) = (Status::Silent, true, Motion::Playing)
+            }),
+        ];
+        for (what, seen) in runs {
+            room.bench.seen(online);
+            room.draw(30);
+            assert!(room.has_bar(), "before {what}");
+            room.bench.seen(seen);
+            room.draw(30);
+            room.bench.moves();
+            assert!(!room.has_bar() && room.enabled("Stop"), "{what}");
+            // While the recorder records, the page lets no song start at all.
+            let free = room.enabled("Play mix");
+            assert_eq!(free, what != "it records", "{what}");
+            press(&mut room.w, Key::S);
+            assert_eq!(room.bench.moves(), [transport(Mmc::Stop)], "{what}");
+            room.draw(10);
+            let silent = room.enabled("Play mix") == free && room.local().heard.is_none();
+            assert!(silent, "{what}: the Tracker does not start");
+        }
+        // The question before recording is asked in the bar of the recorder.
+        room.bench.seen(|state| {
+            let (number, pass, held) = (1, None, None);
+            online(state);
+            state.question = Some(Question { number, pass, held, checking: false, answered: false });
+        });
+        room.until("the question", |room| room.shows("Reading from the recorder which tracks are armed."));
+        assert!(!room.has_bar() && room.shows("Cancel"));
+        // So is the pass that is cued: Play and Stop are the recorder's then.
+        room.bench.seen(online);
+        room.draw(30);
+        assert!(room.has_bar());
+        room.click("Cue pair");
+        room.draw(60);
+        room.bench.moves();
+        assert!(!room.has_bar() && room.enabled("Record"));
+        press(&mut room.w, Key::P);
+        assert_eq!(room.bench.moves(), [transport(Mmc::Play)]);
+        room.click("Release output");
+        room.until("the end of the cue", |room| room.has_bar());
+        press(&mut room.w, Key::S);
+        assert_eq!(room.bench.moves(), []);
+    });
+}
+
+/// A recorder that did not show that it stands still may run. The bar is the
+/// Tracker's then too, and Play plays here. But Stop is for the recorder as
+/// well, as long as a Stop can reach it.
+#[test]
+fn stop_reaches_a_recorder_that_may_run() {
+    alone("stop_reaches_a_recorder_that_may_run", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut read = || _ = tap.drain(1 << 14);
+        let mut room = Room::connected(dir);
+        room.bench.seen(online);
+        two_bars(&mut room);
+        let stop = [transport(Mmc::Stop)];
+        let unsure: [(&str, Seen); 5] = [
+            // Nobody asks where it is while other reads wait.
+            ("it stood still, and its settings are read now", |s| {
+                online(s);
+                s.reading = true;
+            }),
+            ("it does not answer", |s| (s.link, s.device_known) = (Status::Silent, true)),
+            ("it did not say yet whether it moves", |s| s.link = Status::Online),
+            ("Stop was sent, and it did not show that it obeyed", |s| {
+                (s.link, s.motion) = (Status::Online, Motion::Stopped)
+            }),
+            ("punch out was sent, and it does not answer", |s| {
+                (s.link, s.device_known, s.record) = (Status::Silent, true, Record::OutSent)
+            }),
+        ];
+        for (what, seen) in unsure {
+            // It stands still for sure: Stop has nothing to do while no song plays here.
+            room.bench.seen(online);
+            room.draw(30);
+            assert!(room.has_bar() && !room.enabled("Stop"), "{what}");
+            press(&mut room.w, Key::S);
+            assert_eq!(room.bench.moves(), [], "{what}");
+            room.bench.seen(seen);
+            room.draw(30);
+            assert!(room.has_bar() && room.enabled("Stop") && room.enabled("Play"), "{what}");
+            press(&mut room.w, Key::S);
+            assert_eq!(room.bench.moves(), stop, "{what}: S");
+            room.click("Stop");
+            assert_eq!(room.bench.moves(), stop, "{what}: the button");
+            // Play is the Tracker's all the same. Stop ends the song here too.
+            press(&mut room.w, Key::Space);
+            room.until("the song", |room| {
+                read();
+                room.local().heard.is_some()
+            });
+            assert_eq!(room.bench.moves(), [], "{what}: Play");
+            press(&mut room.w, Key::Space);
+            room.until("the end", |room| {
+                read();
+                room.enabled("Play mix")
+            });
+            assert_eq!(room.bench.moves(), stop, "{what}: Stop with the song");
+        }
+        // Without a connection no Stop reaches it. The bar is the Tracker's
+        // then, whatever was known before, and it sends nothing.
+        let lost: [(&str, Seen); 2] = [
+            ("the song of ARRANGE", |s| (s.link, s.session.playback) = (Status::Lost, Playback::Playing)),
+            ("a recorder that played", |s| {
+                (s.link, s.device_known, s.motion) = (Status::Lost, true, Motion::Playing)
+            }),
+        ];
+        for (what, seen) in lost {
+            room.bench.seen(seen);
+            room.draw(30);
+            assert!(room.has_bar() && room.enabled("Play") && !room.enabled("Stop"), "{what}");
+            press(&mut room.w, Key::S);
+            assert_eq!(room.bench.moves(), [], "{what}");
+        }
+    });
+}
+
+/// The two bars change places while the mouse is down. A press that began on
+/// a button of one bar is no click on a button of the other.
+#[test]
+fn a_press_in_one_bar_is_no_click_in_the_other() {
+    alone("a_press_in_one_bar_is_no_click_in_the_other", file_and_null, |dir| {
+        let mut room = Room::connected(dir);
+        room.bench.kick(0, 0);
+        room.click("RCA line");
+        let plays: Seen = |s| (s.link, s.motion) = (Status::Online, Motion::Playing);
+        // Stop of the Tracker can be pressed while the recorder may run.
+        let may_run: Seen = |s| s.link = Status::Online;
+        let cases: [(&str, Seen, Seen); 4] = [
+            ("Play", online, plays),
+            ("Stop", may_run, plays),
+            ("Fast forward", plays, online),
+            ("Rewind", plays, may_run),
+        ];
+        for (name, before, after) in cases {
+            room.bench.seen(before);
+            room.draw(30);
+            let pos = room.w.get_by_label(name).rect().center();
+            let button = |pressed| {
+                let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+                Event::PointerButton { pos, button, pressed, modifiers }
+            };
+            room.w.event(Event::PointerMoved(pos));
+            room.w.event(button(true));
+            room.step();
+            room.bench.moves();
+            room.bench.seen(after);
+            room.step();
+            room.step();
+            room.w.event(button(false));
+            room.draw(40);
+            assert_eq!(room.bench.moves(), [], "a press on {name}");
+            assert!(!room.shows("Preview on") && room.enabled("Play mix"), "a press on {name}");
+        }
+    });
+}
+
+/// The gamepad follows the bar. On the page of the Tracker its Play / Stop
+/// starts and stops the song here, and its locators move no recorder.
+#[test]
+fn the_gamepad_follows_the_bar_of_the_tracker() {
+    alone("the_gamepad_follows_the_bar_of_the_tracker", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let mut tap = Tap::open(dir);
+        let mut read = || _ = tap.drain(1 << 14);
+        // Up is Locator 1, down Stop, left Rewind, right Fast forward, and the button Play / Stop.
+        fs::write(dir.join("joymap.cfg"), "[1,16,10,11,12,8]\r\n").unwrap();
+        // What the kernel gives: a time, a value, a kind and a number.
+        let pad = dir.join("gamepad");
+        let push = |room: &mut Room, kind: u8, number: u8, value: i16| {
+            let mut file = fs::OpenOptions::new().append(true).open(&pad).unwrap();
+            for value in [value, 0] {
+                let value = value.to_ne_bytes();
+                file.write_all(&[0, 0, 0, 0, value[0], value[1], kind, number]).unwrap();
+            }
+            room.draw(40);
+        };
+        fs::File::create(&pad).unwrap();
+        let mut room = Room::connected(dir);
+        room.bench.seen(online);
+        two_bars(&mut room);
+        room.draw(30);
+        room.bench.moves();
+        for _ in 0..2 {
+            push(&mut room, 1, 0, 1);
+            goes_round(&mut room, &mut read);
+            assert!(room.shows("Playing"));
+            push(&mut room, 1, 0, 1);
+            room.until("the end", |room| {
+                read();
+                room.enabled("Play mix")
+            });
+        }
+        // Locator 1, Rewind and Fast forward.
+        for (number, value) in [(1, -32_767), (0, -32_767), (0, 32_767)] {
+            push(&mut room, 2, number, value);
+        }
+        assert_eq!(room.bench.moves(), []);
+        // On the other pages they are the recorder's.
+        press(&mut room.w, Key::Num1);
+        push(&mut room, 2, 1, -32_767);
+        push(&mut room, 1, 0, 1);
+        assert_eq!(room.bench.moves(), [transport(Mmc::Recall(0)), transport(Mmc::Play)]);
+        // The offline window is as it was. Its bar is the Tracker's on every
+        // page, and what its gamepad sends is not changed.
+        drop(room);
+        fs::File::create(&pad).unwrap();
+        let mut room = Room::offline(dir);
+        room.draw(30);
+        room.bench.moves();
+        // It has no recorder that may run: Stop is for a song that plays here.
+        assert!(room.has_bar() && !room.enabled("Stop"));
+        push(&mut room, 2, 1, -32_767);
+        assert_eq!(room.bench.moves(), [transport(Mmc::Recall(0))]);
     });
 }
 

@@ -328,6 +328,13 @@ fn transfer_passes(w: &mut Window, client: &Client, mikro: &Mikro, dir: &Path, d
         if n > 0 || sparse {
             if n >= 3 || (sparse && n > 0) {
                 click(w, "Next pair + zero");
+            } else if sparse {
+                // No pass is cued, so the bar on this page is the Tracker's.
+                // The recorder goes back to zero from another page.
+                for key in [Key::Num1, Key::Z, Key::Num8] {
+                    w.key_press(key);
+                    w.run_steps(4);
+                }
             } else {
                 w.key_press(Key::Z);
                 w.run_steps(4);

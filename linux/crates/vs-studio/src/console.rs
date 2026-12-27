@@ -164,6 +164,12 @@ impl Default for Console {
     }
 }
 
+/// The recorder moves or records, or the song of ARRANGE runs.
+fn runs(state: &State) -> bool {
+    let recorder = matches!(state.motion, Motion::Playing | Motion::Shuttling);
+    recorder || state.session.playback != Playback::Stopped || state.record.is_on()
+}
+
 impl Console {
     /// The map of the gamepad is all that is read before the window is drawn.
     /// So with one from elsewhere nothing of the user's is touched.
@@ -220,6 +226,17 @@ impl Console {
     pub fn desk_replaced(&mut self) {
         self.chosen = None;
         self.transport.forget_question();
+    }
+
+    /// In the window with the recorder the Tracker has the bar at the top on
+    /// its page. Play in it is the Tracker's alone. The recorder keeps the
+    /// bar while it is known to run and a Stop can reach it, while it asks
+    /// before recording, and while a pass to it is cued. The offline window
+    /// is not meant: there the Tracker has the bar on every page.
+    fn tracker_has_bar(&self, state: &State) -> bool {
+        let runs = runs(state) && state.takes_stop();
+        let needed = runs || state.question.is_some() || self.tracker.cued();
+        !self.offline && self.page == Page::Tracker && !needed
     }
 
     /// A fader held while the recorder went away or opened another song must
@@ -301,7 +318,8 @@ impl Console {
     /// What the gamepad's inputs do. Where a transport key does the same, the
     /// key is pressed for it, so that both ask and are refused alike. No other
     /// key is pressed: a knob that has the keyboard is not the gamepad's.
-    fn pad(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
+    /// `tracker`: the bar at the top is the Tracker's in this window with the recorder.
+    fn pad(&mut self, ui: &Ui, state: &State, tracker: bool, commands: &mut Vec<Command>) {
         self.gamepad.poll(ui.input(|i| i.focused));
         while let Some(input) = self.gamepad.take() {
             // As with a key, nothing while a field or a question has the keyboard.
@@ -359,11 +377,11 @@ impl Console {
                     None
                 }
                 // As on the Atari, Stop while the song goes, and here also
-                // while the recorder does.
+                // while the recorder does. In the bar of the Tracker it is
+                // the song that plays here.
                 (Action::TogglePlay, _) => {
-                    let recorder = matches!(state.motion, Motion::Playing | Motion::Shuttling);
-                    let song = state.session.playback != Playback::Stopped;
-                    Some(if recorder || song || state.record.is_on() { Key::S } else { Key::P })
+                    let goes = if tracker { self.tracker.previews() } else { runs(state) };
+                    Some(if goes { Key::S } else { Key::P })
                 }
                 (Action::Play, _) => Some(Key::P),
                 (Action::Stop, _) => Some(Key::S),
@@ -372,6 +390,8 @@ impl Console {
                 (Action::Zero, _) => Some(Key::Z),
                 (Action::Record, _) => Some(Key::R),
                 (Action::PunchOut, _) => Some(Key::O),
+                // The Tracker has no locators, and its bar moves no recorder.
+                (Action::Locator(_), _) if tracker => None,
                 (Action::Locator(slot), _) => {
                     commands.push(Command::Transport { action: Mmc::Recall(slot), confirmed: false });
                     None
@@ -451,11 +471,14 @@ impl Console {
         let selected = self.mixer.selected();
         let mut commands = Vec::new();
         self.tracker.follow(ui, &mut state, desk, &mut commands);
-        self.pad(ui, &state, &mut commands);
+        let tracker = self.tracker_has_bar(&state);
+        self.pad(ui, &state, tracker, &mut commands);
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
         }
         let free = self.keys(ui, state.question.is_some());
+        // A key can open the page of the Tracker in this frame.
+        let tracker = self.tracker_has_bar(&state);
         self.transport.print = self.tracker.policy(&state, desk).or_else(|| {
             (self.page == Page::Tracker)
                 .then(|| Err("Cue the intended transfer before recording from Tracker.".into()))
@@ -466,10 +489,21 @@ impl Console {
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
         Panel::top("transport").exact_size(76.0).frame(frame(Margin::symmetric(10, 8))).show(ui, |ui| {
+            self.transport.review_tracker = self.tracker.take_review();
             if self.offline {
-                self.tracker.local_transport(ui, &state, self.page == Page::Arrange);
+                self.tracker.local_transport(ui, &state, self.page == Page::Arrange, false);
+            } else if tracker {
+                // The page was perhaps not drawn yet.
+                self.tracker.init(false);
+                // The two bars change places. Its buttons are others than
+                // those of the recorder's bar, so a press that began in one
+                // bar is no click in the other.
+                let bar = |ui: &mut Ui| self.tracker.local_transport(ui, &state, false, true);
+                if ui.push_id("bar of the tracker", bar).inner {
+                    // The recorder did not show that it stands still.
+                    commands.push(Command::Transport { action: Mmc::Stop, confirmed: false });
+                }
             } else {
-                self.transport.review_tracker = self.tracker.take_review();
                 commands.extend(self.transport.ui(ui, &state, &mut open));
             }
         });

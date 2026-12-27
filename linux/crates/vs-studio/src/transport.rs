@@ -364,15 +364,28 @@ pub(crate) enum LocalAction {
     Stop,
 }
 
+/// A Stop can reach the recorder, and nobody knows that it stands still: it
+/// did not show that, or its settings are read now, and nobody asks where it
+/// is while those reads wait. So it may run.
+pub(crate) fn may_run(state: &State) -> bool {
+    state.takes_stop() && (!state.at_rest() || state.reading)
+}
+
 /// Offline controls intentionally produce no recorder commands. Both the
 /// upper transport and the tracker grid use the same sampler and playhead.
+/// The window with the recorder has them on the page of the Tracker, and
+/// says there with `recorder` how the recorder is connected. Stop can be
+/// pressed there with nothing playing while the recorder may run: the caller
+/// sends it to the recorder too.
 pub(crate) fn local_controls(
     ui: &mut Ui,
     preview: Option<&vs_tracker::Progress>,
     output: &str,
     hint: Option<&str>,
+    recorder: Option<&State>,
 ) -> Option<LocalAction> {
     let playing = preview.is_some();
+    let unsure = recorder.is_some_and(may_run);
     let mut wanted = None;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -382,8 +395,10 @@ pub(crate) fn local_controls(
                 ui.colored_label(theme::DIM, "Local playback");
             });
         });
+        let stop =
+            if unsure { "Stop local audio, and the recorder if it runs (S)" } else { "Stop local audio (S)" };
         for (action, label, hint, active, color) in [
-            (Mmc::Stop, "Stop", "Stop local audio (S)", !playing, theme::DIM),
+            (Mmc::Stop, "Stop", stop, !playing && !unsure, theme::DIM),
             (Mmc::Play, "Play", "Play the full mix (P)", playing, theme::PLAY),
         ] {
             ui.add_enabled_ui(!active, |ui| {
@@ -424,8 +439,10 @@ pub(crate) fn local_controls(
                 });
             },
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(theme::DIM, "Space    Play / Stop");
+        let narrow = ui.max_rect().width() < NARROW;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match recorder {
+            Some(state) => connection(ui, state, narrow),
+            None => _ = ui.colored_label(theme::DIM, "Space    Play / Stop"),
         });
     });
     if wanted.is_none() && keys_are_free(ui.ctx()) {
@@ -437,7 +454,7 @@ pub(crate) fn local_controls(
     }
     match wanted {
         Some(Mmc::Play) if !playing => Some(LocalAction::Play),
-        Some(Mmc::Stop) if playing => Some(LocalAction::Stop),
+        Some(Mmc::Stop) if playing || unsure => Some(LocalAction::Stop),
         _ => None,
     }
 }

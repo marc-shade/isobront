@@ -828,7 +828,7 @@ impl Deck {
             cmd,
         );
         if monitor {
-            ui.colored_label(theme::DIM, "HDMI monitors the selection. Choose RCA line or S/PDIF to send audio to the VS. Top Play controls the recorder.");
+            ui.colored_label(theme::DIM, "HDMI monitors the selection. Choose RCA line or S/PDIF to send audio to the VS. Top Play plays the song here unless the recorder runs.");
             return;
         }
         let plan = self.transfer.plan();
