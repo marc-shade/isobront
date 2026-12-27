@@ -74,6 +74,11 @@ fn song_at(bpm: u16, bars: u16, notes: Vec<Note>) -> Arc<Song> {
     engine.state().session.song.clone()
 }
 
+/// The loudness of the whole song, and of each part.
+fn loudness(told: &report::Report) -> (Option<f64>, Vec<Option<f64>>) {
+    (told.whole.mix.loudness_lufs, told.sections.iter().map(|part| part.mix.loudness_lufs).collect())
+}
+
 /// A song at 120 BPM: a bar has two seconds, 88,200 frames.
 fn song(bars: u16, notes: Vec<Note>) -> Arc<Song> {
     song_at(120, bars, notes)
@@ -87,6 +92,27 @@ fn measure(song: &Song, kit: &Kit) -> report::Report {
 fn near(db: Option<f64>, expected: f64) {
     let db = db.expect("a level");
     assert!((db - expected).abs() < 0.1001, "{db} dB, not {expected}");
+}
+
+#[test]
+fn the_loudness_is_that_of_the_mix() {
+    // 95 of 96 ticks sound. In the middle of the mix 0.05 becomes 0.05 * 0.74 * 0.74 * 0.89, a sine
+    // of -32.3 dB on both sides: that is its loudness. Bars 9 to 16 have a tenth of it, and do not
+    // count in the whole song.
+    let soft = |note: Note| Note { velocity: 13, ..note };
+    let kit = kit(&[(4, sine(997.0, 0.05))]);
+    let notes = (1..=16).map(|bar| note(SUB, bar, 1, "F1", 95));
+    let notes = notes.map(|note| if note.start < 8 * 96 { note } else { soft(note) });
+    let (whole, parts) = loudness(&measure(&song(16, notes.collect()), &kit));
+    near(whole, -32.3);
+    near(parts[0], -32.3);
+    near(parts[1], -52.1); // 13 of 127
+    // Silence has none, and takes nothing from the rest: 117 whole blocks of 400 ms, and 6 that
+    // are half full in the mean, are 120 of 123.
+    let notes = (3..=8).map(|bar| note(SUB, bar, 1, "F1", 95));
+    let (whole, parts) = loudness(&measure(&song(16, notes.collect()), &kit));
+    near(whole, -32.4);
+    assert_eq!((whole, None), (parts[0], parts[1]));
 }
 
 #[test]

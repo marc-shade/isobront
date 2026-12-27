@@ -171,6 +171,7 @@ report measures. It does not know whether a song is good.
 | `Not judged for clashes` | lanes whose sound has no sure note. They may clash all the same |
 | Peak, Level | of the lane before the mix, in dB. Level is the mean over all the time: a lane that plays seldom has a low one |
 | `Mix` | both sides together, and where the energy is |
+| `Loudness` | how loud it seems, in LUFS (ITU-R BS.1770). Low tones count less, and time that is silent or far softer does not count. 10 less seems about half as loud |
 | `Limiter` | how often it takes 1 dB or more, and the most that it takes. It always bends a little |
 | `Kick` | kicks that sound together with a note of Sub or Reese. In some styles that is wanted |
 | `Clash` | two notes of Sub, Reese, Keys and Air that sound together, with a semitone between them in any octave. A major seventh is told too |

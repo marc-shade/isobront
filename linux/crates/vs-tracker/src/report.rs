@@ -2,7 +2,7 @@
 //! sampler plays. It does not know whether the song is good.
 use crate::{
     Bus, Kit, LANES, ROOTS, Render, Result,
-    measure::{Bands, RATE, db, hundredths, percent},
+    measure::{Bands, Loudness, RATE, db, hundredths, percent},
     render::printable,
     sounds::{self, level},
     text::counted,
@@ -137,6 +137,8 @@ pub struct Clash {
 pub struct Mix {
     pub peak_db: Option<f64>,
     pub level_db: Option<f64>,
+    /// How loud it seems, after ITU-R BS.1770. Silence does not count.
+    pub loudness_lufs: Option<f64>,
     /// The share of the energy below 60 Hz, 60 to 250, 250 to 1000, 1000 to
     /// 4000, and above.
     pub bands_percent: Option<[u32; 5]>,
@@ -153,16 +155,18 @@ pub fn report(song: &Song, kit: &Kit, name: &str) -> Result<Report> {
     let heard = sounding(song, kit);
     let steps = steps(kit, &heard)?;
     let meetings = meetings(&heard, &steps);
-    let part = |bars: Range<u16>, sums: &Sums| {
+    let part = |bars: Range<u16>, sums: &Sums, loudness: &Loudness| {
         let clashes = clashes(&meetings, &steps, &ticks(&bars));
-        part(bars, &heard, sums, clashes)
+        let loudness = loudness.between(frame(bars.start)..frame(bars.end));
+        part(bars, &heard, sums, loudness, clashes)
     };
+    let mut loudness = Loudness::new();
     let mut whole = Sums::default();
     let mut sections = Vec::new();
     for from in (0..song.bars()).step_by(usize::from(SECTION)) {
         let to = song.bars().min(from + SECTION);
-        let sums = Sums::of(&mut render, frame(to) - frame(from));
-        sections.push(part(from..to, &sums));
+        let sums = Sums::of(&mut render, frame(to) - frame(from), &mut loudness);
+        sections.push(part(from..to, &sums, &loudness));
         whole.add(&sums);
     }
     let (different_bars, longest_run, map) = repeats(song);
@@ -177,7 +181,7 @@ pub fn report(song: &Song, kit: &Kit, name: &str) -> Result<Report> {
         map,
         sounding: keys(&heard, &steps),
         not_judged: steps.iter().filter(|(_, steps)| steps.is_none()).map(|(lane, _)| LANES[*lane]).collect(),
-        whole: part(0..song.bars(), &whole),
+        whole: part(0..song.bars(), &whole, &loudness),
         sections,
     })
 }
@@ -251,7 +255,13 @@ fn ticks(bars: &Range<u16>) -> Range<u32> {
 }
 
 /// These bars, counted from 0: the notes that begin in them, and what was measured.
-fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums, clashes: Vec<Clash>) -> Part {
+fn part(
+    bars: Range<u16>,
+    heard: &[Heard],
+    sums: &Sums,
+    loudness_lufs: Option<f64>,
+    clashes: Vec<Clash>,
+) -> Part {
     let ticks = ticks(&bars);
     let here: Vec<&Heard> = heard.iter().filter(|note| ticks.contains(&note.ticks.start)).collect();
     let of = |lane: usize| here.iter().filter(move |note| note.lane == lane);
@@ -271,6 +281,7 @@ fn part(bars: Range<u16>, heard: &[Heard], sums: &Sums, clashes: Vec<Clash>) -> 
     let mix = Mix {
         peak_db: db(sums.mix.peak),
         level_db: sums.mix.mean(2 * sums.frames),
+        loudness_lufs,
         bands_percent: percent(sums.bands),
         limited_percent: (100.0 * sums.limited as f64 / sums.frames as f64).round() as u32,
         // In silence this is no number.
@@ -423,8 +434,8 @@ struct Sums {
 }
 
 impl Sums {
-    /// The next frames of the song.
-    fn of(render: &mut Render, frames: u64) -> Self {
+    /// The next frames of the song. They go on into `loudness` too.
+    fn of(render: &mut Render, frames: u64, loudness: &mut Loudness) -> Self {
         let mut sums = Self { frames, ..Self::default() };
         let mut sides = [Bands::new(), Bands::new()];
         for parts in (0..frames).map_while(|_| render.next_parts()) {
@@ -432,7 +443,9 @@ impl Sums {
             let pushed = Bus::pushed(parts).iter().fold(0.0, |most, x| f64::max(most, x.abs().into()));
             sums.pushed = sums.pushed.max(pushed);
             sums.limited += u64::from(pushed > 0.0 && pushed >= DECIBEL * libm::tanh(pushed));
-            for (side, x) in sides.iter_mut().zip(Bus::Mix.stereo(parts)) {
+            let mix = Bus::Mix.stereo(parts);
+            loudness.push(mix.map(f64::from));
+            for (side, x) in sides.iter_mut().zip(mix) {
                 sums.mix.push(x);
                 side.push(x.into());
             }
@@ -541,7 +554,7 @@ impl fmt::Display for Part {
     }
 }
 
-/// The last line of the table of lanes, and the limiter.
+/// The last line of the table of lanes, the loudness and the limiter.
 impl fmt::Display for Mix {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let [peak, mean] = [self.peak_db, self.level_db].map(level);
@@ -552,10 +565,14 @@ impl fmt::Display for Mix {
                 "  {lowest} % below 60 Hz, {low} % to 250, {middle} % to 1000, {high} % to 4000, {highest} % above"
             )?;
         }
+        writeln!(f)?;
+        if self.loudness_lufs.is_some() {
+            writeln!(f, "Loudness: {:>5} LUFS", level(self.loudness_lufs))?;
+        }
         let Self { limited_percent, limited_most_db, .. } = self;
         writeln!(
             f,
-            "\nLimiter: 1 dB or more in {limited_percent} % of the time, at most {limited_most_db:.1} dB"
+            "Limiter: 1 dB or more in {limited_percent} % of the time, at most {limited_most_db:.1} dB"
         )
     }
 }
