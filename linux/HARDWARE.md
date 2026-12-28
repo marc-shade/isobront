@@ -330,6 +330,7 @@ and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
 | The D-20 in its Multi Timbral mode, a melody on channel 1, a chord on each of 2 to 8, and drums on 10 | all heard |
 | Four tracks of a Tracker song there, sent by a script: drums on 10, the others on channels of their own | heard as a band |
 | Seven tracks of a song of 56 bars there, on **Instrument** in the window: drums on 10, the others on 5 to 8 | the whole song was heard, with the output of the computer silent |
+| Kicks for 12 seconds and hats for 12 on **Both**, on the D-20 and on the line output of the computer | each beat was heard as one hit |
 | The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
 
 The notes of a track on **Both** were measured without an instrument: the window
@@ -341,6 +342,8 @@ played kicks at 48000 Hz into an output of PipeWire that was recorded, and
 | Note against sound, three runs of 33 strikes | the note came 2.5 ms before the sound (middle of each run), at most 4.7 ms. A recording in blocks of 128 frames can itself make the sound up to 2.7 ms late |
 | The same with a program that leaves out the delay of the output | 27.6 ms before the sound, from 3.3 to 30.3 ms |
 | The listener was ended while a key was held, and started again 3 seconds later | the first thing that it got was the release of that key, and the next note came on its beat |
+| The window plays for 16 seconds, 33 long notes | the listener got something at least every 101 ms. The D-20 goes silent after 300 ms without anything (its manual, active sensing) |
+| The program is killed (`SIGKILL`) while a key is held | nothing more came, no release either. So an instrument ends the note only if it knows the sign of life |
 
 ## Gaps / not covered
 

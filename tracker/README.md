@@ -44,10 +44,12 @@ If an instrument cannot be used, its buttons turn orange, and a line below the g
 What to know about it:
 
 - The sound of the instrument does not go through the computer. Connect it to your speakers, or to the recorder, by its own cable.
-- Only notes are sent: when a key is struck, how hard, and when it is released. VS Studio changes no sound, volume or setting in the instrument. Choose its sounds there, for each channel that you use.
+- Only notes are sent: when a key is struck, how hard, and when it is released. From the first note on the instrument also gets a sign of life ten times a second (MIDI's active sensing). VS Studio changes no sound, volume or setting in the instrument. Choose its sounds there, for each channel that you use.
 - A track strikes one key at a time. A chord that is inside a sample, as in some sounds for tracks 7 and 8, becomes the single note that is written.
 - The notes follow the sound output. If no output is open, no note is sent. Over HDMI, a display that delays its sound comes later than the instrument.
-- Every key is released when the song stops, when the output fails and when you close the window. An instrument whose MIDI port was unplugged gets the releases when the port is back. If the program is killed, a key can sound on. So it is while an output hangs and the window is minimized. Then use the panic function of the instrument, or switch it off and on.
+- Every key is released when the song stops, when the output fails or hangs, also while the window is minimized, and when you close the window. An instrument whose MIDI port was unplugged gets the releases when the port is back.
+- If the program is killed, the sign of life stops. An instrument that knows it then goes silent by itself, after about 0.3 seconds. The manual of the Roland D-20 says that it does so. An instrument that does not know it can hold a key: use its panic function, or switch it off and on.
+- The sign goes on until you close the window, also when no track plays on that port any more. When it ends, an instrument that knows it cuts all that still sounds there.
 
 ## Move a song between machines
 

@@ -81,7 +81,7 @@ impl Band {
         self.instruments.feed()
     }
 
-    /// Ends the notes that sound. An output that hangs does not do it itself.
+    /// Ends the notes that sound.
     pub(super) fn hush(&self) {
         self.instruments.hush();
     }

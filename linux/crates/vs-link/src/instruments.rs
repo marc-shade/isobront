@@ -3,20 +3,22 @@
 //! of their own, so that no port ever holds up the sound. Another one looks
 //! for the ports, so that this holds up no note.
 //!
-//! Nothing but notes is sent: an instrument keeps its sounds. Every key that
-//! was struck is released, also when a song is stopped, when a track goes to
-//! another port, when a port was away, and at the end of the program. Only a
-//! program that is killed releases nothing.
+//! An instrument keeps its sounds: only notes are sent, and a sign of life
+//! (MIDI's active sensing). Every key that was struck is released, also when a
+//! song is stopped, when its output hangs, when a track goes to another port,
+//! when a port was away, and at the end of the program. A program that is
+//! killed releases nothing. Then the sign stops, and an instrument that knows
+//! it ends its notes by itself.
 use crate::{
     port::{PortInfo, scan},
     synths::Outputs,
     worker::lock,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -25,6 +27,12 @@ use std::{
 
 /// How often the ports are looked for while a track plays on one.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// An output that wrote nothing for so long hangs.
+const HANGS: Duration = Duration::from_millis(250);
+
+/// The time between two signs of life. An instrument waits 300 ms for one.
+const SIGN: Duration = Duration::from_millis(100);
 
 /// Where a track plays on an instrument.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +95,8 @@ struct Note {
 enum Event {
     Tracks(Box<[Track; 8]>),
     Note(Note),
+    /// What this feed holds is released when its output hangs.
+    Begin(u64, Arc<Pulse>),
     /// Nothing more comes from this feed, and what it struck ends.
     End(u64),
     /// So it is with every feed up to this one.
@@ -96,12 +106,39 @@ enum Event {
     Stop,
 }
 
+/// When the output of a song wrote last.
+struct Pulse {
+    began: Instant,
+    /// The nanoseconds since then, and one more. 0: it did not say yet.
+    last: AtomicU64,
+}
+
+impl Pulse {
+    fn new() -> Self {
+        Self { began: Instant::now(), last: AtomicU64::new(0) }
+    }
+
+    fn beat(&self, written: Instant) {
+        let since = written.saturating_duration_since(self.began).as_nanos() as u64;
+        self.last.store(since + 1, Ordering::Release);
+    }
+
+    /// The output hangs from then on, if it says nothing more.
+    fn over(&self) -> Option<Instant> {
+        let since = self.last.load(Ordering::Acquire).checked_sub(1)?;
+        Some(self.began + Duration::from_nanos(since) + HANGS)
+    }
+}
+
 /// The notes of one song that plays. Its end releases what it struck.
 pub struct Feed {
     number: u64,
+    pulse: Arc<Pulse>,
     events: Sender<Event>,
     lanes: Arc<Lanes>,
     sent: bool,
+    /// The thread has the pulse.
+    watched: bool,
     /// The time of the last note of each lane.
     last: [Option<Instant>; 8],
 }
@@ -122,6 +159,10 @@ impl Feed {
     /// this is called. A device can say that it holds less than it said a
     /// moment ago, and then `at` goes back.
     pub fn note(&mut self, at: Instant, lane: u8, key: u8, velocity: u8) {
+        if !self.watched && self.pulse.over().is_some() {
+            self.watched = true;
+            let _ = self.events.send(Event::Begin(self.number, self.pulse.clone()));
+        }
         self.sent = true;
         let last = &mut self.last[usize::from(lane)];
         let at = last.map_or(at, |last| last.max(at));
@@ -129,6 +170,12 @@ impl Feed {
         let note = Note { feed: self.number, at, lane, key, velocity };
         // Nobody is there any more only while the program is closing.
         let _ = self.events.send(Event::Note(note));
+    }
+
+    /// The output wrote at this time. Whoever says so once has to go on:
+    /// what the song holds is released when its output hangs.
+    pub fn goes_on(&self, written: Instant) {
+        self.pulse.beat(written);
     }
 }
 
@@ -215,11 +262,12 @@ impl Instruments {
     pub fn feed(&mut self) -> Feed {
         self.feeds += 1;
         let (events, lanes) = (self.events.clone(), self.lanes.clone());
-        Feed { number: self.feeds, events, lanes, sent: false, last: [None; 8] }
+        let pulse = Arc::new(Pulse::new());
+        Feed { number: self.feeds, pulse, events, lanes, sent: false, watched: false, last: [None; 8] }
     }
 
-    /// Releases all that is held, and takes back what is still to come. An
-    /// output that hangs does not do that before its device goes on.
+    /// Releases all that is held, and takes back what is still to come. For
+    /// an output that hangs the thread does it too, also without a window.
     pub fn hush(&self) {
         if self.player.is_some() {
             let _ = self.events.send(Event::Hush(self.feeds));
@@ -237,6 +285,8 @@ impl Instruments {
             held: Vec::new(),
             seen: self.seen.clone(),
             owes: Arc::default(),
+            pulses: BTreeMap::new(),
+            signed: None,
         };
         let (wanted, owes) = (self.wanted.clone(), player.owes.clone());
         let run = move || player.run(&inbox);
@@ -302,14 +352,23 @@ struct Player {
     seen: Arc<Mutex<Seen>>,
     /// Some port did not get its releases yet.
     owes: Arc<AtomicBool>,
+    /// Of the songs that play.
+    pulses: BTreeMap<u64, Arc<Pulse>>,
+    /// The last sign of life.
+    signed: Option<Instant>,
 }
 
 impl Player {
     /// What is still held at the end is released when the ports are dropped.
     fn run(mut self, inbox: &Receiver<Event>) {
         loop {
-            let event = match self.waiting.front() {
-                Some(next) => inbox.recv_timeout(next.at.saturating_duration_since(Instant::now())),
+            let now = Instant::now();
+            while let Some(note) = self.waiting.pop_front_if(|note| note.at <= now) {
+                self.play(&note);
+            }
+            let next = self.waiting.front().map(|note| note.at);
+            let event = match [next, self.watch(now), self.sign(now)].into_iter().flatten().min() {
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match event {
@@ -317,11 +376,34 @@ impl Player {
                 Ok(event) => self.take(event),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let now = Instant::now();
-            while let Some(note) = self.waiting.pop_front_if(|note| note.at <= now) {
-                self.play(&note);
-            }
         }
+    }
+
+    /// Ends the notes of a song whose output hangs. Returns when the next one
+    /// that holds a key can do so.
+    fn watch(&mut self, now: Instant) -> Option<Instant> {
+        let feeds: BTreeSet<u64> = self.held.iter().map(|held| held.feed).collect();
+        let overs = feeds.into_iter().filter_map(|feed| Some((feed, self.pulses.get(&feed)?.over()?)));
+        let (hang, go_on): (Vec<_>, Vec<_>) = overs.partition(|&(_, over)| over <= now);
+        for (feed, _) in hang {
+            self.quiet(|other| other == feed);
+        }
+        go_on.into_iter().map(|(_, over)| over).min()
+    }
+
+    /// Gives the instruments a sign of life when it is time. Returns when the
+    /// next one is due.
+    fn sign(&mut self, now: Instant) -> Option<Instant> {
+        if !self.outputs.struck() {
+            return None;
+        }
+        let due = self.signed.map_or(now, |last| last + SIGN);
+        if due > now {
+            return Some(due);
+        }
+        self.outputs.sign();
+        self.signed = Some(now);
+        Some(now + SIGN)
     }
 
     fn take(&mut self, event: Event) {
@@ -336,7 +418,11 @@ impl Player {
                 let place = self.waiting.partition_point(|other| other.at <= note.at);
                 self.waiting.insert(place, note);
             }
-            Event::End(feed) => self.quiet(|other| other == feed),
+            Event::Begin(feed, pulse) => _ = self.pulses.insert(feed, pulse),
+            Event::End(feed) => {
+                self.quiet(|other| other == feed);
+                self.pulses.remove(&feed);
+            }
             Event::Hush(last) => self.quiet(|feed| feed <= last),
             Event::Ports(ports) => {
                 self.outputs.found(&ports);
@@ -436,10 +522,17 @@ mod tests {
         OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(path).unwrap()
     }
 
-    fn heard(end: &mut File) -> Vec<u8> {
+    fn raw(end: &mut File) -> Vec<u8> {
         let mut bytes = vec![0; 256];
         let count = end.read(&mut bytes).unwrap_or(0);
         bytes.truncate(count);
+        bytes
+    }
+
+    /// The notes. The sign of life can stand between any two of them.
+    fn heard(end: &mut File) -> Vec<u8> {
+        let mut bytes = raw(end);
+        bytes.retain(|&byte| byte != 0xfe);
         bytes
     }
 
@@ -463,9 +556,24 @@ mod tests {
             held: Vec::new(),
             seen: Arc::default(),
             owes: Arc::default(),
+            pulses: BTreeMap::new(),
+            signed: None,
         };
         player.take(Event::Ports(Vec::new()));
         player
+    }
+
+    /// Waits until the port of the first track is open, and ends what that took.
+    fn opened(instruments: &mut Instruments, instrument: &mut File) {
+        let (mut probe, began) = (instruments.feed(), Instant::now());
+        while heard(instrument).is_empty() {
+            assert!(began.elapsed() < LIMIT);
+            probe.note(Instant::now(), 0, 1, 1);
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(probe);
+        thread::sleep(Duration::from_millis(30));
+        heard(instrument);
     }
 
     impl Player {
@@ -572,6 +680,144 @@ mod tests {
         // The program ends.
         drop(player);
         assert_eq!(heard(&mut instrument), [0x80, 60, 0]);
+    }
+
+    /// The window has no part in this: it can be minimized.
+    #[test]
+    fn a_song_whose_output_hangs_lets_its_keys_go() {
+        let _alone = crate::alone();
+        let folder = Folder::new("hangs");
+        let (port, mut instrument) = folder.port("port");
+        let mut player = player();
+        player.take(Event::Tracks(tracks([on(&port, 0, None), on(&port, 1, None)])));
+        let from = Instant::now();
+        let after = |ms| from + Duration::from_millis(ms);
+        let [first, second, untold] = [0; 3].map(|_| Arc::new(Pulse::new()));
+        for (feed, pulse) in [(1, &first), (2, &second), (3, &untold)] {
+            player.take(Event::Begin(feed, pulse.clone()));
+        }
+        assert_eq!(player.watch(after(9000)), None, "nothing is held");
+        player.strikes(1, 0, 60, 100);
+        player.strikes(2, 1, 40, 80);
+        player.strikes(3, 0, 70, 80);
+        let at = after(9000);
+        for feed in [1, 2] {
+            player.take(Event::Note(Note { feed, at, lane: 0, key: 64, velocity: 1 }));
+        }
+        heard(&mut instrument);
+        // Whoever never said that it writes is not watched.
+        assert_eq!(player.watch(after(9000)), None);
+        first.beat(after(1000));
+        second.beat(after(1100));
+        // The next look is when the first one can be over.
+        assert_eq!(player.watch(after(1249)), Some(after(1250)));
+        assert_eq!(heard(&mut instrument), [0; 0]);
+        assert_eq!(player.watch(after(1250)), Some(after(1350)));
+        assert_eq!(heard(&mut instrument), [0x80, 60, 0]);
+        assert_eq!(player.waiting.iter().map(|note| note.feed).collect::<Vec<_>>(), [2]);
+        // It writes again, and hangs again.
+        first.beat(after(1300));
+        second.beat(after(1400));
+        player.strikes(1, 0, 62, 90);
+        assert_eq!(player.watch(after(1300)), Some(after(1550)));
+        assert_eq!(heard(&mut instrument), [0x90, 62, 90]);
+        player.watch(after(1550));
+        assert_eq!(heard(&mut instrument), [0x80, 62, 0]);
+        // A song that ended is not watched any more.
+        player.take(Event::End(1));
+        assert_eq!(player.pulses.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    }
+
+    /// Nobody sends the thread anything while an output hangs.
+    #[test]
+    fn the_thread_itself_finds_that_an_output_hangs() {
+        let _alone = crate::alone();
+        let folder = Folder::new("itself");
+        let (port, mut instrument) = folder.port("port");
+        let mut instruments = Instruments::default();
+        instruments.choose(*tracks([on(&port, 0, None)])).unwrap();
+        opened(&mut instruments, &mut instrument);
+        let mut feed = instruments.feed();
+        feed.goes_on(Instant::now());
+        feed.note(Instant::now(), 0, 60, 100);
+        // It writes, for longer than one that hangs may.
+        for _ in 0..40 {
+            feed.goes_on(Instant::now());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(heard(&mut instrument), [0x90, 60, 100]);
+        let last = Instant::now();
+        feed.goes_on(last);
+        let mut told = Vec::new();
+        while told.is_empty() {
+            assert!(last.elapsed() < Duration::from_secs(1), "the key sounds on");
+            thread::sleep(Duration::from_millis(1));
+            told = heard(&mut instrument);
+        }
+        assert!(last.elapsed() >= Duration::from_millis(250));
+        assert_eq!(told, [0x80, 60, 0]);
+        feed.goes_on(Instant::now());
+        feed.note(Instant::now(), 0, 62, 90);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(heard(&mut instrument), [0x90, 62, 90]);
+    }
+
+    /// The Roland D-20 mutes what sounds when it once had the sign and then
+    /// gets nothing for 300 ms (its manual, MIDI implementation, FEH). So it
+    /// goes silent when the program is killed, and must not while it runs.
+    #[test]
+    fn an_instrument_that_was_struck_hears_that_somebody_is_there() {
+        let _alone = crate::alone();
+        let folder = Folder::new("sign");
+        let [(a, first), (b, second), (c, mut quiet)] = ["a", "b", "c"].map(|name| folder.port(name));
+        let mut struck = [first, second];
+        let mut instruments = Instruments::default();
+        instruments.choose(*tracks([on(&a, 0, None), on(&b, 1, None), on(&c, 2, None)])).unwrap();
+        // The ports are open after the first look. Nobody has struck them.
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(struck.each_mut().map(raw), [[0; 0]; 2]);
+        let mut feed = instruments.feed();
+        for (lane, key) in [(0, 60), (1, 61)] {
+            feed.note(Instant::now(), lane, key, 100);
+        }
+        // Both get something at least every 300 ms. Returns their notes and
+        // how many signs each of them got.
+        let mut listen = |millis| {
+            let (from, mut last) = (Instant::now(), [Instant::now(); 2]);
+            let mut got = [(Vec::new(), 0), (Vec::new(), 0)];
+            while from.elapsed() < Duration::from_millis(millis) {
+                for ((end, last), (notes, signs)) in struck.iter_mut().zip(&mut last).zip(&mut got) {
+                    let bytes = raw(end);
+                    if !bytes.is_empty() {
+                        *last = Instant::now();
+                    }
+                    assert!(last.elapsed() < Duration::from_millis(300), "an instrument goes silent");
+                    *signs += bytes.iter().filter(|&&byte| byte == 0xfe).count();
+                    notes.extend(bytes.into_iter().filter(|&byte| byte != 0xfe));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            // Every 100 ms, with one at each end and one that was on its way.
+            let most = millis as usize / 100 + 3;
+            assert!(got.iter().all(|(_, signs)| (millis as usize / 250..=most).contains(signs)), "{got:?}");
+            got.map(|(notes, _)| notes)
+        };
+        assert_eq!(listen(800), [[0x90, 60, 100], [0x91, 61, 100]]);
+        // Nothing is held from here on, and the sound still fades.
+        for (lane, key) in [(0, 60), (1, 61)] {
+            feed.note(Instant::now(), lane, key, 0);
+        }
+        assert_eq!(listen(800), [[0x80, 60, 0], [0x81, 61, 0]]);
+        // No track plays on them any more. But a hand can hold a key there,
+        // through another page, and that one would be cut too.
+        instruments.choose(Default::default()).unwrap();
+        assert_eq!(listen(1500), [[0; 0]; 2]);
+        // The third one was open and was not struck.
+        assert_eq!(raw(&mut quiet), [0; 0]);
+        drop((feed, instruments));
+        let _ = struck.each_mut().map(raw);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(struck.each_mut().map(raw), [[0; 0]; 2]);
     }
 
     /// The notes of the lanes come in blocks, one lane after the other.

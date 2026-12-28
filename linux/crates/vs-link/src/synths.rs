@@ -15,6 +15,17 @@ struct Synth {
     /// The releases that it was sent since it was last seen plugged in. A
     /// port that is gone takes them without an error, and nobody gets them.
     late: Vec<[u8; 3]>,
+    /// A key was struck since the port was opened.
+    struck: bool,
+    /// It got a sign of life, and waits for the next one.
+    signed: bool,
+}
+
+impl Synth {
+    /// `late`: the releases that it just got.
+    fn new(output: Output, late: Vec<[u8; 3]>) -> Self {
+        Self { output, keys: Keys::default(), late, struck: false, signed: false }
+    }
 }
 
 struct Keyboard {
@@ -57,7 +68,8 @@ impl Outputs {
     }
 
     /// Opens the ports of these names that are plugged in, and closes the
-    /// rest, each when it has its releases. `on`: whether a port plays a channel. What sounds on another one
+    /// rest, each when it has its releases. One that got a sign of life stays
+    /// open. `on`: whether a port plays a channel. What sounds on another one
     /// ends. Returns why a port cannot be used now, by its name. `recorder`
     /// is open already, as the port of that name.
     pub fn look_after<'a>(
@@ -78,7 +90,9 @@ impl Outputs {
             if here && offs.iter().all(|off| synth.output.send(off).is_ok()) {
                 synth.keys = after;
                 synth.late.extend(offs);
-                let waits = recorder != Some(name) && !synth.late.is_empty();
+                // Without the sign the instrument also cuts what others hold
+                // on it: a hand on the keyboard, or a sound that fades.
+                let waits = recorder != Some(name) && (synth.signed || !synth.late.is_empty());
                 return waits || (0..16).any(|channel| on(name, channel));
             }
             let mut offs = std::mem::take(&mut synth.late);
@@ -99,7 +113,7 @@ impl Outputs {
                 Ok(mut output) => {
                     let offs = self.take_owed(name);
                     if offs.iter().all(|off| output.send(off).is_ok()) {
-                        self.open.insert(name.clone(), Synth { output, keys: Keys::default(), late: offs });
+                        self.open.insert(name.clone(), Synth::new(output, offs));
                     } else {
                         self.owe(name, offs);
                         troubles.insert(name.clone(), format!("{name} does not take what is sent to it."));
@@ -121,7 +135,7 @@ impl Outputs {
             let Ok(mut output) = Output::open(&name, present) else { continue };
             let offs = self.take_owed(&name);
             if offs.iter().all(|off| output.send(off).is_ok()) {
-                self.open.insert(name, Synth { output, keys: Keys::default(), late: offs });
+                self.open.insert(name, Synth::new(output, offs));
             } else {
                 self.owe(&name, offs);
             }
@@ -140,6 +154,22 @@ impl Outputs {
         self.owed.remove(port).unwrap_or_default()
     }
 
+    /// Some instrument was struck since its port was opened.
+    pub fn struck(&self) -> bool {
+        self.open.values().any(|synth| synth.struck)
+    }
+
+    /// MIDI's active sensing to each of these. From the first one on, an
+    /// instrument that knows it ends its notes when nothing comes for 300 ms.
+    /// So it goes on until the end, also while nothing is held.
+    pub fn sign(&mut self) {
+        for synth in self.open.values_mut().filter(|synth| synth.struck) {
+            // The next note or the next look finds a port that is gone.
+            let _ = synth.output.send(&[0xFE]);
+            synth.signed = true;
+        }
+    }
+
     /// Sends this message to the port, if it is open.
     pub fn send(&mut self, port: &str, message: &[u8]) {
         let Some(synth) = self.open.get_mut(port) else { return };
@@ -149,6 +179,7 @@ impl Outputs {
             return;
         }
         if synth.output.send(message).is_ok() {
+            synth.struck |= !synth.keys.is_empty();
             if before.ends(message)
                 && let [status, key, value] = *message
             {
@@ -334,6 +365,9 @@ mod tests {
             synths.play(&out, &note(&message));
         }
         assert_eq!(heard(&mut at_out), [0x92, 60, 100, 0x92, 60, 90, 0x92, 64, 100, 0x82, 64, 0]);
+        // The recorder gets its port also after a sign of life.
+        synths.outputs.sign();
+        assert_eq!(heard(&mut at_out), [0xfe]);
 
         let keyboard = synths.generation();
         assert_eq!(synths.look_after(&chosen, &present, Some(&keys), &events), NONE);

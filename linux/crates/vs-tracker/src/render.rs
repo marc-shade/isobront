@@ -468,6 +468,7 @@ impl Render {
     /// them then. So the notes in them are heard when those frames are.
     pub(crate) fn strike(&mut self, written: Instant, waits: u64) {
         let Some(outlet) = &mut self.outlet else { return };
+        outlet.feed.goes_on(written);
         for (clock, lane, key, velocity) in outlet.notes.drain(..) {
             let ahead = waits.saturating_sub(self.clock - clock);
             let at = written + Duration::from_secs_f64(ahead as f64 / f64::from(self.player.rate));
@@ -1060,16 +1061,23 @@ mod tests {
         let (snare, ago) = (written + Duration::from_millis(400), |frames: u64| {
             Duration::from_secs_f64(frames as f64 / 44100.0)
         });
+        let mut bytes = Vec::new();
         for (note, due) in [
             ([0x90, 60, 100], snare - ago(at(12))),
             ([0x80, 60, 0], snare - ago(at(12) - at(5))),
             ([0x90, 60, 100], snare),
         ] {
-            while end.read_exact(&mut block).is_err() {
+            while bytes.len() < 3 {
                 assert!(written.elapsed() < Duration::from_secs(5), "{note:?}");
+                // The output goes on. One that writes nothing more hangs.
+                render.strike(Instant::now(), 0);
+                // The pipe never ends. So this stops when it is empty.
+                let _ = end.read_to_end(&mut bytes);
+                // The sign of life that an instrument gets is no note.
+                bytes.retain(|&byte| byte != 0xfe);
             }
             let now = Instant::now();
-            assert_eq!(block, note);
+            assert_eq!(bytes.drain(..3).collect::<Vec<_>>(), note);
             assert!(now >= due && now < due + Duration::from_millis(120), "{now:?} {due:?}");
         }
         drop((render, band));

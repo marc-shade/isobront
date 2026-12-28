@@ -5748,12 +5748,12 @@ impl Synth {
     }
     /// What it was told since the last call.
     fn heard(&mut self) -> Vec<[u8; 3]> {
-        let mut notes = Vec::new();
-        let mut note = [0; 3];
-        while self.end.read_exact(&mut note).is_ok() {
-            notes.push(note);
-        }
-        notes
+        let mut bytes = Vec::new();
+        // The pipe never ends. So this stops when it is empty.
+        let _ = self.end.read_to_end(&mut bytes);
+        // The sign of life that an instrument gets is no note.
+        bytes.retain(|&byte| byte != 0xfe);
+        bytes.as_chunks().0.to_vec()
     }
     /// Draws the window until it was told so many messages.
     fn next(&mut self, room: &mut Room, count: usize) -> Vec<[u8; 3]> {
