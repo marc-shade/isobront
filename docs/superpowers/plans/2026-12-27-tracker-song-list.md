@@ -483,4 +483,4 @@ Expected: all pass.
 - Ctrl+S on the Tracker page is not part of it; ARRANGE keeps its own.
 - The Atari program reads no kit note.
 - Whether the kits fit the notes of a song is not checked here; that is Part 2 of the spec.
-- The names of test helpers in the test steps (`library`, `saved`, `opened_from_outside`, `shows_part`) are to be written; the others exist in `vs-studio/tests/tracker.rs` as of commit 629375e.
+- The names of test helpers in the test steps (`library`, `saved`, `opened_from_outside`, `shows_part`) are to be written; the others exist in `vs-studio/tests/tracker.rs` as of commit 7e02fe6.

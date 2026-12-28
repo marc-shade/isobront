@@ -48,7 +48,7 @@ What to know about it:
 - A track strikes one key at a time. A chord that is inside a sample, as in some sounds for tracks 7 and 8, becomes the single note that is written.
 - The notes follow the sound output. If no output is open, no note is sent. Over HDMI, a display that delays its sound comes later than the instrument.
 - Every key is released when the song stops, when the output fails or hangs, also while the window is minimized, and when you close the window. An instrument whose MIDI port was unplugged gets the releases when the port is back.
-- If the program is killed, the sign of life stops. An instrument that knows it then goes silent by itself, after about 0.3 seconds. The manual of the Roland D-20 says that it does so. An instrument that does not know it can hold a key: use its panic function, or switch it off and on.
+- If the program is killed, the sign of life stops. An instrument that knows it then goes silent by itself, after about 0.3 seconds. A Roland D-20 did so when it was tried. An instrument that does not know it can hold a key: use its panic function, or switch it off and on.
 - The sign goes on until you close the window, also when no track plays on that port any more. When it ends, an instrument that knows it cuts all that still sounds there.
 
 ## Move a song between machines

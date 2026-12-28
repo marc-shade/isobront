@@ -331,6 +331,7 @@ and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
 | Four tracks of a Tracker song there, sent by a script: drums on 10, the others on channels of their own | heard as a band |
 | Seven tracks of a song of 56 bars there, on **Instrument** in the window: drums on 10, the others on 5 to 8 | the whole song was heard, with the output of the computer silent |
 | Kicks for 12 seconds and hats for 12 on **Both**, on the D-20 and on the line output of the computer | each beat was heard as one hit |
+| The window is killed (`SIGKILL`) one second into a long organ note there | the note ended by itself. With the version before the sign of life it sounded on until a release was sent by hand 5 seconds later |
 | The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
 
 The notes of a track on **Both** were measured without an instrument: the window
