@@ -274,10 +274,15 @@ fn device(name: &str, file: &File) -> Result<(), String> {
     }
 }
 
+/// Tells a device or pipe from another one that has its path later.
+fn identity(of: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
+    of.ok().map(|file| (file.dev(), file.ino()))
+}
+
 /// A synthesizer's port, or a raw MIDI device or pipe when the name is a path.
 pub(crate) enum Output {
     Midi { info: PortInfo, connection: MidiOutputConnection },
-    File(File),
+    File { name: String, id: Option<(u64, u64)>, file: File },
 }
 
 impl Output {
@@ -286,7 +291,8 @@ impl Output {
         if name.starts_with('/') {
             let file = OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(name);
             let file = file.map_err(|e| failed(&e))?;
-            return device(name, &file).map(|()| Self::File(file));
+            device(name, &file)?;
+            return Ok(Self::File { name: name.into(), id: identity(file.metadata()), file });
         }
         let info = present.iter().find(|p| p.name == name).ok_or_else(|| missing(name))?;
         let output = MidiOutput::new(CLIENT).map_err(|e| failed(&e))?;
@@ -298,14 +304,14 @@ impl Output {
     pub fn is_present(&self, present: &[PortInfo]) -> bool {
         match self {
             Self::Midi { info, .. } => present.contains(info),
-            Self::File(_) => true,
+            Self::File { name, id, .. } => identity(fs::metadata(name)) == *id,
         }
     }
 
     pub fn send(&mut self, message: &[u8]) -> Result<(), String> {
         match self {
             Self::Midi { connection, .. } => connection.send(message).map_err(|e| e.to_string()),
-            Self::File(file) => file.write_all(message).map_err(|e| e.to_string()),
+            Self::File { file, .. } => file.write_all(message).map_err(|e| e.to_string()),
         }
     }
 }

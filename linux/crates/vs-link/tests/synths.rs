@@ -205,33 +205,41 @@ fn a_port_that_is_chosen_changes_nothing_of_the_sound_output() {
     assert_eq!(kept["output"], output);
 }
 
-/// The window keeps the Tracker's kit there too, and whether its song goes
-/// round. The link leaves both, also what the window wrote after the link
-/// read the file.
+/// The window keeps the Tracker's kit there too, whether its song goes round,
+/// and what its tracks play on. The link leaves all of it, also what the
+/// window wrote after the link read the file.
 #[test]
 fn a_port_that_is_chosen_changes_nothing_of_what_the_tracker_keeps() {
     let bench = Bench::new();
     fs::create_dir_all(bench.0.join("config")).unwrap();
-    fs::write(bench.settings(), r#"{"tracker_kit": "/kits/Soft", "tracker_loop": false}"#).unwrap();
+    let track = |port: &str| serde_json::json!([{ "on": "both", "port": port, "channel": 9, "key": 36 }]);
+    let ours = serde_json::json!(
+        { "tracker_kit": "/kits/Soft", "tracker_loop": false, "tracker_tracks": track("Synth") }
+    );
+    fs::write(bench.settings(), ours.to_string()).unwrap();
     let link = bench.start();
     let text = || fs::read_to_string(bench.settings()).unwrap_or_default();
     let tracker = || {
         let kept: serde_json::Value = serde_json::from_str(&text()).unwrap();
         (kept["tracker_kit"].clone(), kept["tracker_loop"].clone())
     };
+    let first = || serde_json::from_str::<serde_json::Value>(&text()).unwrap()["tracker_tracks"][0].clone();
     let mixer = bench.pipe("mixer");
     link.send(Command::Surface { port: Some(mixer.clone()) }).unwrap();
     until(&link, "settings", |_| text().contains(&mixer));
     assert_eq!(tracker(), ("/kits/Soft".into(), false.into()));
+    assert_eq!(first(), track("Synth")[0]);
 
     // The window chose otherwise since.
     let mut theirs: serde_json::Value = serde_json::from_str(&text()).unwrap();
     theirs["tracker_kit"] = "/kits/Bright".into();
     theirs["tracker_loop"] = true.into();
+    theirs["tracker_tracks"] = track("Drums");
     fs::write(bench.settings(), theirs.to_string()).unwrap();
     link.send(Command::Surface { port: None }).unwrap();
     until(&link, "settings", |_| !text().contains(&mixer));
     assert_eq!(tracker(), ("/kits/Bright".into(), true.into()));
+    assert_eq!(first(), track("Drums")[0]);
 }
 
 #[test]

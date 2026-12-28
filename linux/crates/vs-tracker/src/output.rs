@@ -784,6 +784,7 @@ fn play(
         let written = Instant::now();
         // What the device still holds. One that cannot say holds nothing.
         let waits = if wait { 0 } else { sink.pcm.delay().map_or(0, |frames| frames.max(0) as u64) };
+        render.strike(written, waits);
         if live {
             pace.wrote(Duration::from_secs_f64(n as f64 / f64::from(sink.rate)), waits, written);
         }

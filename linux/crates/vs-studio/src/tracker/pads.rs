@@ -23,12 +23,7 @@ pub(super) struct Open {
 impl Sounds for Open {
     /// A strike that nobody can hear was not taken. A release always goes on.
     fn play(&self, lane: u8, key: u8, velocity: u8) -> bool {
-        let sounds = match self.bus {
-            Bus::Pair(pair) => lane / 2 == pair,
-            Bus::Solo(only) => lane == only,
-            _ => true,
-        };
-        (sounds || velocity == 0) && self.live.play(lane, key, velocity)
+        (self.bus.has(lane) || velocity == 0) && self.live.play(lane, key, velocity)
     }
 
     /// A preview has no song that begins or rests. It ends instead.

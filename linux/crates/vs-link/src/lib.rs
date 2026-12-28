@@ -7,6 +7,7 @@
 mod client;
 mod error;
 mod files;
+mod instruments;
 mod mikro;
 mod port;
 mod server;
@@ -18,10 +19,12 @@ mod worker;
 pub use client::Client;
 pub use error::{LinkError, SendError};
 pub use files::{JoyFile, KitNote, MixFiles, RouteFiles, SongFiles, kits_folder, recordings_folder};
+pub use instruments::{Feed, Instruments, Part, Seen, Track};
 pub use mikro::{MikroAt, MikroHost, Sounds, Wire, picture as mikro_picture};
 pub use port::{PortInfo, Target, ports};
 pub use settings::{
-    Kept, NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute, settings_file,
+    Kept, NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute, PlaysOn, TrackChoice,
+    TrackChoices, settings_file,
 };
 pub use worker::{Link, Options};
 

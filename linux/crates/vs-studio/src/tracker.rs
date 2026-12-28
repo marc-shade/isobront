@@ -1,4 +1,5 @@
 //! The same bars as Arrange, with eight channels laid out as tracker lanes.
+mod band;
 mod deck;
 mod grid;
 mod kits;
@@ -363,6 +364,9 @@ impl Tracker {
 
     pub(super) fn keep_output(&mut self, keeper: OutputKeeper) {
         self.deck.once = !keeper.looping();
+        if let Err(why) = self.deck.band.begin(keeper.tracks()) {
+            self.deck.tell(Err(why));
+        }
         self.kits.kept = keeper.kit().filter(|folder| !folder.is_empty()).map(PathBuf::from);
         self.deck.outputs.keep_at(keeper);
         self.kept_kit();
@@ -812,7 +816,7 @@ impl Tracker {
         let height = ui.available_height();
         let side = if width > 1160.0 { 316.0 } else { 276.0 };
         let left = (width - side - 14.0).max(635.0);
-        let line = ((height - 228.0) / 16.0).floor().clamp(22.0, 44.0);
+        let line = ((height - 197.0 - grid::HEADER) / 16.0).floor().clamp(22.0, 44.0);
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.set_width(left + side + 12.0);
             self.title(ui, session, &mut cmd, edit, busy);
@@ -828,18 +832,26 @@ impl Tracker {
                         self.edit.selection = Some(current);
                     }
                     let row = head.map(|(_, r)| r);
-                    write = self.edit.grid(ui, &self.pattern, line, row, edit).or(write);
+                    let deck = &mut self.deck;
+                    let plays_on = |ui: &mut Ui, lane, rect| deck.plays_on(ui, lane, rect);
+                    write = self.edit.grid(ui, &self.pattern, line, row, edit, plays_on).or(write);
                     self.deck.listen(ui, state, self.kit.as_ref().unwrap(), self.edit.bar, self.edit.lane);
                     ui.colored_label(
                         theme::DIM,
                         "Arrows select    Enter writes    Del clears    X rolls    \
                         D delays    [ ] velocity    , . gate    + − pitch",
                     );
-                    ui.colored_label(
-                        theme::DIM,
-                        "Double-click to write    Right-click to clear    \
-                        PgUp / PgDn change bar    C / V copy and paste",
-                    );
+                    // Why an instrument is silent stands there as long as it
+                    // is so. The line below it is for what happens.
+                    if let Some(why) = self.deck.band.news(ui) {
+                        ui.colored_label(theme::MUTE, why);
+                    } else {
+                        ui.colored_label(
+                            theme::DIM,
+                            "Double-click to write    Right-click to clear    \
+                            PgUp / PgDn change bar    C / V copy and paste",
+                        );
+                    }
                     if self.deck.message.is_empty() {
                         ui.colored_label(theme::DIM, &session.notice);
                     } else {

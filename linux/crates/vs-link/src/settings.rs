@@ -1,9 +1,9 @@
 //! Which MIDI ports belong to the keyboard, the mixer and the synthesizers,
-//! how the Mikro is used, where the Tracker's sound goes, and whether its song
-//! goes round.
+//! how the Mikro is used, where the Tracker's sound goes, whether its song
+//! goes round, and what its tracks play on.
 
 use crate::{
-    LinkError, SETTINGS_LOCK,
+    LinkError, Part, SETTINGS_LOCK, Track,
     files::{place, replace, told},
     runtime_dir,
     worker::{claim, lock},
@@ -90,6 +90,50 @@ pub enum OutputPart {
     HdmiRate,
 }
 
+/// What the notes of a track sound on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaysOn {
+    #[default]
+    Samples,
+    Instrument,
+    Both,
+}
+
+/// What a track of the Tracker plays on, as the user chose it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackChoice {
+    #[serde(deserialize_with = "or_none")]
+    pub on: PlaysOn,
+    /// The MIDI port of the instrument.
+    #[serde(deserialize_with = "or_none")]
+    pub port: Option<String>,
+    /// From 0.
+    #[serde(deserialize_with = "below::<16, _>")]
+    pub channel: Option<u8>,
+    /// The key that every note of the track strikes. Without one each note
+    /// strikes its own.
+    #[serde(deserialize_with = "below::<128, _>")]
+    pub key: Option<u8>,
+}
+
+impl TrackChoice {
+    /// Where the notes of this track go. Its samples go on as long as no
+    /// port is chosen.
+    pub fn track(&self) -> Track {
+        let part = self.port.as_ref().filter(|_| self.on != PlaysOn::Samples).map(|port| Part {
+            port: port.clone(),
+            channel: self.channel.unwrap_or(0),
+            key: self.key,
+        });
+        Track { samples: part.is_none() || self.on == PlaysOn::Both, part }
+    }
+}
+
+/// For the tracks 1 to 8. Nobody chose for one that has none.
+pub type TrackChoices = [Option<TrackChoice>; 8];
+
 /// What the user chose, kept between runs. An older program leaves out what
 /// it does not know, and so does this one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +141,7 @@ pub enum OutputPart {
 pub(crate) struct Settings {
     pub keyboard: Option<String>,
     /// From 0, as in [`Ports`](vs_engine::Ports::keyboard_channel).
-    #[serde(deserialize_with = "channel")]
+    #[serde(deserialize_with = "below::<16, _>")]
     pub keyboard_channel: Option<u8>,
     pub surface: Option<String>,
     /// For MIDI channels 1 to 16.
@@ -113,12 +157,28 @@ pub(crate) struct Settings {
     /// kit, and that one plays too as long as nobody chose.
     #[serde(deserialize_with = "or_none")]
     pub tracker_kit: Option<String>,
+    /// What the tracks of the Tracker play on, for every song.
+    #[serde(deserialize_with = "tracks")]
+    pub tracker_tracks: TrackChoices,
 }
 
-/// What is no channel is none, so that all else in the file still counts.
-fn channel<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+/// What is no channel, or no key, is none, so that all else in the file still
+/// counts.
+fn below<'de, const END: u64, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
     let number = serde_json::Value::deserialize(deserializer)?.as_u64();
-    Ok(number.filter(|number| *number < 16).map(|number| number as u8))
+    Ok(number.filter(|number| *number < END).and_then(|number| number.try_into().ok()))
+}
+
+/// So it is with a track, and with those that are missing.
+fn tracks<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TrackChoices, D::Error> {
+    let there = serde_json::Value::deserialize(deserializer)?;
+    let one = |track: usize| {
+        there
+            .get(track)
+            .filter(|choice| choice.is_object())
+            .and_then(|choice| TrackChoice::deserialize(choice).ok())
+    };
+    Ok(std::array::from_fn(one))
 }
 
 /// So it is with what cannot be meant here, or what is not known here.
@@ -152,6 +212,7 @@ impl Settings {
             output,
             tracker_loop,
             tracker_kit,
+            tracker_tracks,
         } = self;
         one(keyboard, &before.keyboard, &now.keyboard);
         one(keyboard_channel, &before.keyboard_channel, &now.keyboard_channel);
@@ -163,6 +224,9 @@ impl Settings {
         one(mode, &before.mikro.mode, &now.mikro.mode);
         one(tracker_loop, &before.tracker_loop, &now.tracker_loop);
         one(tracker_kit, &before.tracker_kit, &now.tracker_kit);
+        for (track, choice) in tracker_tracks.iter_mut().enumerate() {
+            one(choice, &before.tracker_tracks[track], &now.tracker_tracks[track]);
+        }
         // A file without any output is from an older program, or nobody chose
         // one yet. Then all that this window has goes in.
         let none = OutputChoice::default();
@@ -197,8 +261,8 @@ impl Settings {
 pub const NOT_KEPT: &str = "The choice is not kept";
 
 /// Where a window keeps what is chosen in it and not in its link: the sound
-/// output, whether the Tracker's song goes round, the Tracker's kit, and
-/// without a link also whether it uses the Mikro.
+/// output, whether the Tracker's song goes round, the Tracker's kit, what its
+/// tracks play on, and without a link also whether it uses the Mikro.
 #[derive(Clone, Debug)]
 pub struct Kept {
     /// As from [`settings_file`].
@@ -384,7 +448,8 @@ impl Drop for Keeper {
 }
 
 /// Keeps the sound output that the user chose with the other settings, and
-/// whether the Tracker's song goes round, and the Tracker's kit.
+/// whether the Tracker's song goes round, the Tracker's kit, and what its
+/// tracks play on.
 pub struct OutputKeeper {
     keeper: Option<Keeper>,
     /// What was read, with what was chosen here since.
@@ -480,6 +545,20 @@ impl OutputKeeper {
         }
     }
 
+    /// What the tracks of the Tracker play on.
+    pub fn tracks(&self) -> &TrackChoices {
+        &self.chosen.tracker_tracks
+    }
+
+    /// The user chose this for a track just now. It is written also when it
+    /// was the same here before, as with [`keep`](Self::keep).
+    pub fn keep_track(&mut self, track: usize, choice: TrackChoice) {
+        self.chosen.tracker_tracks[track] = Some(choice);
+        if let Some(keeper) = &self.keeper {
+            keeper.keep_from(&self.chosen, |had| had.tracker_tracks[track] = None);
+        }
+    }
+
     /// Why the choice could not be read or written.
     pub fn trouble(&self) -> Option<String> {
         lock(&self.trouble).clone()
@@ -572,6 +651,10 @@ mod tests {
             let screen = |label| OutputDisplay { label, pcm: "hdmi:CARD=Card,DEV=0".into() };
             change(&|s| s.output.display = port("Screen").map(screen));
             change(&|s| s.output.hdmi_rate = [Some(44100), Some(32000), None][round]);
+            for track in 0..8 {
+                let choice = |port| TrackChoice { on: PlaysOn::Both, port: Some(port), ..Default::default() };
+                change(&|s| s.tracker_tracks[track] = port(&format!("Synth {track}")).map(choice));
+            }
         }
         all
     }
@@ -597,6 +680,7 @@ mod tests {
                     .map(str::to_owned)
                     .into_iter()
                     .chain((0..16).map(|channel| format!("/synths/{channel}")))
+                    .chain((0..8).map(|track| format!("/tracker_tracks/{track}")))
                     .chain(
                         ["route", "spdif", "line", "rate", "display", "hdmi_rate"]
                             .map(|name| format!("/output/{name}")),
@@ -681,6 +765,94 @@ mod tests {
             let read = serde_json::to_value(read(&format!(r#", "output": {text}"#))).unwrap();
             assert_eq!(read, has, "{part} {bad}");
         }
+    }
+
+    /// So it is with what a track plays on, and with each part of it.
+    #[test]
+    fn a_track_that_makes_no_sense_leaves_the_rest_as_it_is() {
+        let folder = Folder::new("tracks");
+        let read = |tracks: &str| {
+            fs::write(folder.file(), format!(r#"{{"keyboard": "Keys"{tracks}, "surface": "Mixer"}}"#))
+                .unwrap();
+            let has = folder.has();
+            assert_eq!((has.keyboard.as_deref(), has.surface.as_deref()), (Some("Keys"), Some("Mixer")));
+            has.tracker_tracks
+        };
+        let none = TrackChoices::default();
+        assert_eq!(read(""), none, "from before");
+        for text in ["null", "5", r#""both""#, "[]", "{}", "[null, 5, []]"] {
+            assert_eq!(read(&format!(r#", "tracker_tracks": {text}"#)), none, "{text}");
+        }
+        let kick =
+            TrackChoice { on: PlaysOn::Both, port: Some("Synth".into()), channel: Some(9), key: Some(36) };
+        let good = serde_json::to_value(&kick).unwrap();
+        assert_eq!(good, serde_json::json!({ "on": "both", "port": "Synth", "channel": 9, "key": 36 }));
+        // The second track is damaged, or is from a program that knows more.
+        for (part, bad) in [
+            ("on", r#""loud""#),
+            ("on", "1"),
+            ("port", "7"),
+            ("channel", "16"),
+            ("channel", "-1"),
+            ("key", "128"),
+            ("key", "300"),
+            ("key", r#""C""#),
+        ] {
+            let mut second = good.clone();
+            second[part] = serde_json::from_str(bad).unwrap();
+            let has = read(&format!(r#", "tracker_tracks": [{good}, {second}, null, {good}, {good}]"#));
+            let mut expected = kick.clone();
+            match part {
+                "on" => expected.on = PlaysOn::Samples,
+                "port" => expected.port = None,
+                "channel" => expected.channel = None,
+                _ => expected.key = None,
+            }
+            let fine = || Some(kick.clone());
+            assert_eq!(has, [fine(), Some(expected), None, fine(), fine(), None, None, None], "{part} {bad}");
+        }
+    }
+
+    /// Without a port nothing can play the notes, so the samples go on.
+    #[test]
+    fn a_track_plays_its_samples_as_long_as_no_port_is_chosen() {
+        let track = |on, port: Option<&str>| {
+            TrackChoice { on, port: port.map(str::to_owned), channel: Some(9), key: Some(36) }.track()
+        };
+        for on in [PlaysOn::Samples, PlaysOn::Instrument, PlaysOn::Both] {
+            assert_eq!(track(on, None), Track::default());
+        }
+        let part = Some(Part { port: "Synth".into(), channel: 9, key: Some(36) });
+        assert_eq!(track(PlaysOn::Samples, Some("Synth")), Track::default());
+        assert_eq!(track(PlaysOn::Instrument, Some("Synth")), Track { samples: false, part: part.clone() });
+        assert_eq!(track(PlaysOn::Both, Some("Synth")), Track { samples: true, part });
+    }
+
+    /// Nobody chose: no track has anything there. A choice is written also
+    /// when this window had the same before, and it changes nothing else.
+    #[test]
+    fn what_a_track_plays_on_is_kept_beside_the_other_settings() {
+        let _alone = crate::alone();
+        let folder = Folder::new("track");
+        let (told, hears) = mpsc::channel();
+        let kept = Kept { settings: folder.file(), runtime_dir: Some(folder.0.join("runtime")) };
+        let mut keeper = OutputKeeper::start(kept.clone(), move || _ = told.send(()));
+        assert_eq!((keeper.tracks(), folder.file().exists()), (&TrackChoices::default(), false));
+        let bass =
+            TrackChoice { on: PlaysOn::Instrument, port: Some("Synth".into()), channel: Some(4), key: None };
+        keeper.keep_track(4, bass.clone());
+        hears.recv_timeout(LIMIT).unwrap();
+        // Another window chose otherwise since, for this track and another one.
+        let mut theirs = Settings { surface: Some("Mixer".into()), ..Settings::default() };
+        theirs.tracker_tracks[4] = Some(TrackChoice::default());
+        theirs.tracker_tracks[0] = Some(TrackChoice { on: PlaysOn::Both, ..bass.clone() });
+        theirs.save(&folder.file()).unwrap();
+        keeper.keep_track(4, bass.clone());
+        hears.recv_timeout(LIMIT).unwrap();
+        theirs.tracker_tracks[4] = Some(bass.clone());
+        assert_eq!(folder.has(), theirs);
+        begins(move || drop(keeper)).recv_timeout(LIMIT).unwrap();
+        assert_eq!(OutputKeeper::start(kept, || ()).tracks(), &theirs.tracker_tracks, "at the next start");
     }
 
     /// The window reads what it kept, and writes only what is chosen there.

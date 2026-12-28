@@ -171,6 +171,13 @@ kept, and the list then names the kit with "(changed)". While the song plays the
 list waits, as **Factory** does. A saved song loads the kit noted for it, and
 that does not change the kit kept here: see [Songs as files](#songs-as-files).
 
+Each track plays on its samples, on an instrument on a MIDI port, or on both.
+The button below the name of the track on the TRACKER page chooses that, with
+the port, the channel and, for tracks 1 to 4, the drum key. It is kept in the
+same file, and it is the same for every song. Passes to the recorder and exports
+have the samples of all tracks. See
+[Tracks on an instrument](../tracker/README.md#tracks-on-an-instrument).
+
 A click on an output, a name, a display or a sample rate is a choice, also when
 it was selected already. With two windows the last click counts. A name that you
 typed is a choice when you leave its field with Enter, with Escape or with a
@@ -183,10 +190,11 @@ VS Studio notices that at the start, at a click on Scan, and when the output
 does not open, fails or stalls. While PAD MODE is on or the TRACKER page is
 open, it then looks for it again every few seconds, and uses it when it is back.
 A kept S/PDIF output opens only for the pads. A cue or a recording never begins
-by itself. An older VS Studio works with the same file, but the output and the
-Tracker's kit are no longer in it after that one wrote it, and LOOP SONG is on
-again. If a window is still open then, its next click under STEREO OUT writes
-down again the output that was chosen there. The kit has to be chosen again.
+by itself. An older VS Studio works with the same file, but the output, the
+Tracker's kit and the instruments of the tracks are no longer in it after that
+one wrote it, and LOOP SONG is on again. If a window is still open then, its next
+click under STEREO OUT writes down again the output that was chosen there. The
+kit and the instruments have to be chosen again.
 
 ## Songs as files
 
@@ -372,8 +380,9 @@ on the kernel's loopback card (`crates/vsctl/tests/loopback.rs`). It was not
 tried with an audio interface, a digital signal, a Mac Pro or a power cut.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
-or clear a bar of the song, and it cannot choose the Tracker's kit: `song open`
-only brings the kit noted for the song. The gamepad was tried with a virtual one through
+or clear a bar of the song, and it cannot choose the Tracker's kit or what its
+tracks play on: `song open` only brings the kit noted for the song. How far apart
+the sound of the computer and that of an instrument are was not measured. The gamepad was tried with a virtual one through
 the kernel's joystick device, and its reader with a real one: see
 `HARDWARE.md`. Of mixers with faders, only the Akai MIDImix with the numbers it
 is delivered with is known here: there is no table for other ones. It is read from `/dev/input/js0` to `js7`, which Linux has and

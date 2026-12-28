@@ -12,6 +12,9 @@ struct Synth {
     output: Output,
     /// What it was told to hold down.
     keys: Keys,
+    /// The releases that it was sent since it was last seen plugged in. A
+    /// port that is gone takes them without an error, and nobody gets them.
+    late: Vec<[u8; 3]>,
 }
 
 struct Keyboard {
@@ -28,13 +31,153 @@ pub(crate) struct Present {
     pub outputs: Vec<PortInfo>,
 }
 
+/// Ports that are played, with what each was told to hold down.
 #[derive(Default)]
-pub(crate) struct Synths {
+pub(crate) struct Outputs {
     open: BTreeMap<String, Synth>,
     /// The releases that a port did not get before it went away. It gets
     /// them when it is back, whoever opens it, also when it is not chosen
     /// any more.
     owed: BTreeMap<String, Vec<[u8; 3]>>,
+}
+
+impl Outputs {
+    /// The ports were looked for just now, and these are plugged in. So what
+    /// they were sent has reached them.
+    pub fn found(&mut self, present: &[PortInfo]) {
+        for synth in self.open.values_mut().filter(|synth| synth.output.is_present(present)) {
+            synth.late.clear();
+        }
+    }
+
+    /// Some port did not get its releases yet, or it is not known whether it
+    /// did. The next look tells.
+    pub fn owes(&self) -> bool {
+        !self.owed.is_empty() || self.open.values().any(|synth| !synth.late.is_empty())
+    }
+
+    /// Opens the ports of these names that are plugged in, and closes the
+    /// rest, each when it has its releases. `on`: whether a port plays a channel. What sounds on another one
+    /// ends. Returns why a port cannot be used now, by its name. `recorder`
+    /// is open already, as the port of that name.
+    pub fn look_after<'a>(
+        &mut self,
+        names: impl Iterator<Item = &'a String>,
+        on: impl Fn(&str, u8) -> bool,
+        present: &[PortInfo],
+        recorder: Option<&str>,
+    ) -> BTreeMap<String, String> {
+        let mut troubles = BTreeMap::new();
+        // What the recorder's port took over is closed here, after its keys.
+        let on = |name: &str, channel: u8| recorder != Some(name) && on(name, channel);
+        let owed = &mut self.owed;
+        self.open.retain(|name, synth| {
+            let mut after = synth.keys.clone();
+            let offs = after.release(|channel| !on(name, channel));
+            let here = synth.output.is_present(present);
+            if here && offs.iter().all(|off| synth.output.send(off).is_ok()) {
+                synth.keys = after;
+                synth.late.extend(offs);
+                let waits = recorder != Some(name) && !synth.late.is_empty();
+                return waits || (0..16).any(|channel| on(name, channel));
+            }
+            let mut offs = std::mem::take(&mut synth.late);
+            offs.extend(synth.keys.release(|_| true));
+            if !offs.is_empty() {
+                owed.entry(name.clone()).or_default().extend(offs);
+            }
+            false
+        });
+        let mut names: Vec<_> = names.collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            if recorder == Some(name) || self.open.contains_key(name) {
+                continue;
+            }
+            match Output::open(name, present) {
+                Ok(mut output) => {
+                    let offs = self.take_owed(name);
+                    if offs.iter().all(|off| output.send(off).is_ok()) {
+                        self.open.insert(name.clone(), Synth { output, keys: Keys::default(), late: offs });
+                    } else {
+                        self.owe(name, offs);
+                        troubles.insert(name.clone(), format!("{name} does not take what is sent to it."));
+                    }
+                }
+                Err(why) => _ = troubles.insert(name.clone(), why),
+            }
+        }
+        // Releases also go to a port that is not open, as one that is not
+        // chosen any more. It is opened only for them.
+        let away: Vec<_> = self
+            .owed
+            .keys()
+            .filter(|name| recorder != Some(name) && !self.open.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in away {
+            // Not there yet: tried again at the next look.
+            let Ok(mut output) = Output::open(&name, present) else { continue };
+            let offs = self.take_owed(&name);
+            if offs.iter().all(|off| output.send(off).is_ok()) {
+                self.open.insert(name, Synth { output, keys: Keys::default(), late: offs });
+            } else {
+                self.owe(&name, offs);
+            }
+        }
+        troubles
+    }
+
+    /// Releases that `port` did not get.
+    pub fn owe(&mut self, port: &str, offs: Vec<[u8; 3]>) {
+        if !offs.is_empty() {
+            self.owed.entry(port.into()).or_default().extend(offs);
+        }
+    }
+
+    pub fn take_owed(&mut self, port: &str) -> Vec<[u8; 3]> {
+        self.owed.remove(port).unwrap_or_default()
+    }
+
+    /// Sends this message to the port, if it is open.
+    pub fn send(&mut self, port: &str, message: &[u8]) {
+        let Some(synth) = self.open.get_mut(port) else { return };
+        let mut before = synth.keys.clone();
+        // The release of a key that was struck on another port says nothing here.
+        if !synth.keys.follow(message) {
+            return;
+        }
+        if synth.output.send(message).is_ok() {
+            if before.ends(message)
+                && let [status, key, value] = *message
+            {
+                synth.late.push([status, key, value]);
+            }
+            return;
+        }
+        // Opened again at the next look, or reported then.
+        let mut offs = std::mem::take(&mut synth.late);
+        offs.extend(before.release(|_| true));
+        self.open.remove(port);
+        self.owe(port, offs);
+    }
+}
+
+impl Drop for Outputs {
+    fn drop(&mut self) {
+        for synth in self.open.values_mut() {
+            for off in synth.keys.release(|_| true) {
+                // Nobody is left to hear about an error.
+                let _ = synth.output.send(&off);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Synths {
+    outputs: Outputs,
     keyboard: Option<Keyboard>,
     /// Tells the keyboard's bytes from those of one that was closed.
     generation: u64,
@@ -51,59 +194,10 @@ impl Synths {
         recorder: Option<&str>,
         events: &Sender<Event>,
     ) -> Vec<String> {
-        let mut troubles = Vec::new();
-        // What the recorder's port took over is closed here, after its keys.
-        let on = |name: &str, channel: u8| {
-            recorder != Some(name) && chosen.synths[usize::from(channel)].as_deref() == Some(name)
-        };
-        let owed = &mut self.owed;
-        self.open.retain(|name, synth| {
-            let mut after = synth.keys.clone();
-            let offs = after.release(|channel| !on(name, channel));
-            let here = synth.output.is_present(&present.outputs);
-            if here && offs.iter().all(|off| synth.output.send(off).is_ok()) {
-                synth.keys = after;
-                return (0..16).any(|channel| on(name, channel));
-            }
-            owed.entry(name.clone()).or_default().extend(synth.keys.release(|_| true));
-            false
-        });
-        let mut names: Vec<_> = chosen.synths.iter().flatten().collect();
-        names.sort_unstable();
-        names.dedup();
-        for name in names {
-            if recorder == Some(name) || self.open.contains_key(name) {
-                continue;
-            }
-            match Output::open(name, &present.outputs) {
-                Ok(mut output) => {
-                    let offs = self.take_owed(name);
-                    if offs.iter().all(|off| output.send(off).is_ok()) {
-                        self.open.insert(name.clone(), Synth { output, keys: Keys::default() });
-                    } else {
-                        self.owe(name, offs);
-                        troubles.push(format!("{name} does not take what is sent to it."));
-                    }
-                }
-                Err(why) => troubles.push(why),
-            }
-        }
-        // Releases also go to a port that is not open, as one that is not
-        // chosen any more. It is opened only for them.
-        let away: Vec<_> = self
-            .owed
-            .keys()
-            .filter(|name| recorder != Some(name) && !self.open.contains_key(*name))
-            .cloned()
-            .collect();
-        for name in away {
-            // Not there yet: tried again at the next look.
-            let Ok(mut output) = Output::open(&name, &present.outputs) else { continue };
-            let offs = self.take_owed(&name);
-            if !offs.iter().all(|off| output.send(off).is_ok()) {
-                self.owe(&name, offs);
-            }
-        }
+        let on = |name: &str, channel: u8| chosen.synths[usize::from(channel)].as_deref() == Some(name);
+        let names = chosen.synths.iter().flatten();
+        let troubles = self.outputs.look_after(names, on, &present.outputs, recorder);
+        let mut troubles: Vec<_> = troubles.into_values().collect();
 
         let wanted = chosen.keyboard.as_deref();
         let same = |open: &Keyboard| {
@@ -135,6 +229,11 @@ impl Synths {
         troubles
     }
 
+    /// As [`Outputs::found`].
+    pub fn found(&mut self, present: &Present) {
+        self.outputs.found(&present.outputs);
+    }
+
     pub const fn generation(&self) -> u64 {
         self.generation
     }
@@ -148,42 +247,20 @@ impl Synths {
         self.keyboard = None;
     }
 
-    /// Releases that `port` did not get.
+    /// As [`Outputs::owe`].
     pub fn owe(&mut self, port: &str, offs: Vec<[u8; 3]>) {
-        if !offs.is_empty() {
-            self.owed.entry(port.into()).or_default().extend(offs);
-        }
+        self.outputs.owe(port, offs);
     }
 
     pub fn take_owed(&mut self, port: &str) -> Vec<[u8; 3]> {
-        self.owed.remove(port).unwrap_or_default()
+        self.outputs.take_owed(port)
     }
 
     /// Sends to the chosen port. A keyboard does not get its own notes back.
     pub fn play(&mut self, port: &str, played: &Played) {
         let own = self.keyboard.as_ref().is_some_and(|keyboard| keyboard.back.as_deref() == Some(port));
-        if own && played.from_keyboard {
-            return;
-        }
-        let Some(synth) = self.open.get_mut(port) else { return };
-        let before = synth.keys.clone();
-        // The release of a key that was struck on another port says nothing here.
-        if !synth.keys.follow(&played.message) || synth.output.send(&played.message).is_ok() {
-            return;
-        }
-        // Opened again at the next look, or reported then.
-        self.open.remove(port);
-        self.owe(port, { before }.release(|_| true));
-    }
-}
-
-impl Drop for Synths {
-    fn drop(&mut self) {
-        for synth in self.open.values_mut() {
-            for off in synth.keys.release(|_| true) {
-                // Nobody is left to hear about an error.
-                let _ = synth.output.send(&off);
-            }
+        if !(own && played.from_keyboard) {
+            self.outputs.send(port, &played.message);
         }
     }
 }
@@ -265,10 +342,10 @@ mod tests {
         assert_eq!(heard(&mut at_out), [0; 0], "the synthesizer is not the recorder's port");
         synths.look_after(&chosen, &present, Some(&out), &events);
         assert_eq!(heard(&mut at_out), [0x82, 60, 0, 0x82, 60, 0]);
-        assert!(synths.open.is_empty());
+        assert!(synths.outputs.open.is_empty());
         // And it is opened again when the recorder is found elsewhere.
         synths.look_after(&chosen, &present, None, &events);
-        assert!(synths.open.contains_key(&out) && synths.has_keyboard());
+        assert!(synths.outputs.open.contains_key(&out) && synths.has_keyboard());
         assert_eq!(heard(&mut at_out), [0; 0]);
         drop(synths);
         fs::remove_dir_all(&dir).unwrap();
@@ -290,7 +367,7 @@ mod tests {
         // Unplugged. The release finds nobody.
         drop(at_out);
         synths.play(&out, &note(&[0x82, 60, 0]));
-        assert!(synths.open.is_empty());
+        assert!(synths.outputs.open.is_empty());
         assert_eq!(synths.look_after(&chosen, &present, None, &events).len(), 1);
         synths.play(&out, &note(&[0x92, 61, 100]));
         let mut at_out = end(&out);
@@ -299,8 +376,36 @@ mod tests {
         // Closed and opened once more.
         synths.look_after(&chosen, &present, Some(&out), &events);
         synths.look_after(&chosen, &present, None, &events);
-        assert!(synths.open.contains_key(&out));
+        assert!(synths.outputs.open.contains_key(&out));
         assert_eq!(heard(&mut at_out), [0; 0], "once");
+        drop(synths);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// It was chosen for another channel, or for none, and it went away
+    /// before anybody knew whether the release had reached it.
+    #[test]
+    fn a_port_that_is_not_chosen_any_more_gets_its_releases_too() {
+        let _alone = crate::alone();
+        let dir = folder("unchosen");
+        let (out, mut at_out) = pipe(&dir, "out");
+        let mut chosen = Settings::default();
+        chosen.synths[2] = Some(out.clone());
+        let (events, _inbox) = mpsc::channel();
+        let (mut synths, present) = (Synths::default(), Present::default());
+        synths.look_after(&chosen, &present, None, &events);
+        synths.play(&out, &note(&[0x92, 60, 100]));
+        chosen.synths[2] = None;
+        synths.look_after(&chosen, &present, None, &events);
+        assert_eq!(heard(&mut at_out), [0x92, 60, 100, 0x82, 60, 0]);
+        fs::remove_file(&out).unwrap();
+        let (_, mut at_out) = pipe(&dir, "out");
+        for expected in [&[0x82, 60, 0][..], &[]] {
+            synths.found(&present);
+            synths.look_after(&chosen, &present, None, &events);
+            assert_eq!(heard(&mut at_out), expected);
+        }
+        assert!(synths.outputs.open.is_empty());
         drop(synths);
         fs::remove_dir_all(&dir).unwrap();
     }

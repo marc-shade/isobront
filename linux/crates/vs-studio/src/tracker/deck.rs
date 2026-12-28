@@ -1,6 +1,7 @@
 //! The stereo output remains open across the MIDI Start edge. Only the
 //! normal VS Studio confirmation dialog can turn a cue into a recording.
 use super::{
+    band::Band,
     outputs::{Choice, Outputs},
     pads::{Open, Pads},
     transfer::{Transfer, heading},
@@ -9,7 +10,7 @@ use crate::{
     theme,
     widgets::{Lit, lamp},
 };
-use egui::{Button, RichText, Ui, vec2};
+use egui::{Button, Rect, RichText, Ui, vec2};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -135,6 +136,7 @@ impl Stream {
 pub(super) struct Deck {
     pub(super) offline: bool,
     pub(super) outputs: Outputs,
+    pub(super) band: Band,
     transfer: Transfer,
     read_epoch: Option<u64>,
     pub(super) review: bool,
@@ -352,12 +354,18 @@ impl Deck {
         if state.record.is_on() && self.next.take().is_some() {
             self.tell(Err(BUSY.into()));
         }
+        // While it is looked for, this is each port in turn.
+        let recorder = state.ports.recorder.as_deref();
+        if let Err(why) = self.band.follow(recorder.filter(|_| state.link == vs_engine::Link::Online)) {
+            self.tell(Err(why));
+        }
         let (wanted, now) = (self.wants_pads(state, desk), ui.input(|i| i.time));
         let away = state.mikro.on && !state.mikro.open;
         self.away = away.then(|| self.away.unwrap_or(now));
         let stays = wanted || self.away.is_some_and(|since| now < since + AWAY);
         if self.stream.as_ref().is_some_and(|s| s.player.progress().stalled()) {
             self.outputs.doubt(false);
+            self.band.hush();
         }
         if wanted && let Err(why) = self.outputs.look(ui) {
             self.tell(Err(why));
@@ -423,7 +431,7 @@ impl Deck {
         if self.failed.as_ref().is_some_and(|f| f.choice == choice && now < f.until) {
             return;
         }
-        let start = whole_song(state, kit, self.outputs.rate(), !self.once);
+        let start = whole_song(state, kit, self.outputs.rate(), !self.once, &mut self.band);
         if let Err(why) = start.and_then(|start| self.open(start, true)) {
             self.fail(choice, why, now);
         }
@@ -509,7 +517,7 @@ impl Deck {
         if state.record.is_on() || !plays && unwanted || p.stalled() && (unwanted || stream.halts) {
             stream.player.stop();
         } else if !stream.keeps_up(&state.session, kit) || !plays && !stream.whole {
-            let song = whole_song(state, kit, p.rate, !self.once);
+            let song = whole_song(state, kit, p.rate, !self.once, &mut self.band);
             if song.and_then(|song| stream.load(song, false)).is_err() {
                 // The next frame opens it again, or tells why it cannot.
                 stream.player.stop();
@@ -630,7 +638,11 @@ impl Deck {
                 return Err(BUSY.into());
             }
             let (epoch, revision) = (state.epoch, state.session.revision);
-            let start = Start { render: render?, epoch, revision, bar, bus, cue };
+            let mut render = render?;
+            if !cue {
+                render = render.with_instruments(self.band.feed(), bus);
+            }
+            let start = Start { render, epoch, revision, bar, bus, cue };
             let choice = self.outputs.choice();
             match &mut self.stream {
                 None => self.open(start, false)?,
@@ -741,6 +753,16 @@ impl Deck {
                 );
             }
         });
+    }
+
+    /// The switch of a track between its samples and an instrument. It counts
+    /// at once, also for a song that plays.
+    pub(super) fn plays_on(&mut self, ui: &mut Ui, lane: usize, rect: Rect) {
+        match self.band.button(ui, lane, rect) {
+            Some(Ok(choice)) => self.outputs.keep_track(lane, choice),
+            Some(Err(why)) => self.tell(Err(why)),
+            None => {}
+        }
     }
 
     fn meters(&self, ui: &mut Ui) {
@@ -961,8 +983,9 @@ impl Deck {
 }
 
 /// The song from its first step, for the open output.
-fn whole_song(state: &State, kit: &Kit, rate: u32, looping: bool) -> Result<Start> {
-    let mut render = Render::live(&state.session.song, kit.clone(), rate, None)?;
+fn whole_song(state: &State, kit: &Kit, rate: u32, looping: bool, band: &mut Band) -> Result<Start> {
+    let render = Render::live(&state.session.song, kit.clone(), rate, None)?;
+    let mut render = render.with_instruments(band.feed(), Bus::Mix);
     render.set_looping(looping);
     let (epoch, revision) = (state.epoch, state.session.revision);
     Ok(Start { render, epoch, revision, bar: None, bus: Bus::Mix, cue: false })

@@ -1,5 +1,6 @@
 //! Sample-locked rendering. Every strike uses its absolute MIDI tick, including
 //! the last bar. The WAV writer and the ALSA worker consume the same frames.
+//! A render can also hand its notes to the instruments of the tracks.
 use super::{Kit, LANES, RATES, ROOTS, Result, Step};
 use crate::{clock::Round, kit::Wave};
 // Keep the 24-bit rounding of the mix and peak limiter stable across Linux
@@ -11,9 +12,10 @@ use std::{
     io::BufWriter,
     path::Path,
     sync::OnceLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use vs_engine::{PrintPlan, Song, TICKS_PER_BAR, TICKS_PER_BEAT};
+use vs_link::Feed;
 
 /// A strike that waited longer than this is not played any more.
 const OLD: Duration = Duration::from_millis(250);
@@ -55,6 +57,14 @@ impl Bus {
             Self::Mix | Self::Mono => true,
             Self::Pair(p) => p < 4,
             Self::Solo(s) => s < 8,
+        }
+    }
+    /// This lane is heard on it.
+    pub fn has(self, lane: u8) -> bool {
+        match self {
+            Self::Mix | Self::Mono => true,
+            Self::Pair(p) => lane / 2 == p,
+            Self::Solo(i) => lane == i,
         }
     }
     pub fn stereo(self, parts: [f32; 8]) -> [f32; 2] {
@@ -292,8 +302,60 @@ enum Owner {
     },
 }
 
+/// The way of the notes to the instruments of the lanes, and how loud the
+/// samples of the lanes are beside them.
+struct Outlet {
+    feed: Feed,
+    /// Only the lanes that are heard here strike.
+    bus: Bus,
+    /// The key that each lane struck and did not release yet.
+    held: [Option<u8>; 8],
+    /// What was struck since the last block: the frame of the clock, the lane,
+    /// the key, and the velocity, which is 0 for a release.
+    notes: Vec<(u64, u8, u8, u8)>,
+    level: [f32; 8],
+}
+
+impl Outlet {
+    /// A sampler voice gets this at this frame of the clock.
+    fn midi(&mut self, clock: u64, status: u8, key: u8, velocity: u8) {
+        let lane = status & 15;
+        let i = usize::from(lane);
+        if status & 0xf0 == 0x90 && velocity > 0 {
+            self.end(clock, i);
+            if self.bus.has(lane) && self.feed.plays(i) {
+                self.held[i] = Some(key);
+                self.notes.push((clock, lane, key, velocity));
+            }
+        } else if self.held[i] == Some(key) {
+            self.end(clock, i);
+        }
+    }
+
+    /// The lane releases what it struck.
+    fn end(&mut self, clock: u64, lane: usize) {
+        if let Some(key) = self.held[lane].take() {
+            self.notes.push((clock, lane as u8, key, 0));
+        }
+    }
+
+    /// Takes the samples away from the lanes that do not play them. A change
+    /// in a song that plays takes some milliseconds, so that it does not click.
+    fn level(&mut self, parts: &mut [f32; 8]) {
+        for (i, (part, level)) in parts.iter_mut().zip(&mut self.level).enumerate() {
+            let step = if self.feed.samples(i) { FADE } else { -FADE };
+            *level = (*level + step).clamp(0.0, 1.0);
+            *part *= *level;
+        }
+    }
+}
+
+/// How much louder or softer the samples of a lane get with each frame.
+const FADE: f32 = 1.0 / 256.0;
+
 pub struct Render {
     player: Player,
+    outlet: Option<Outlet>,
     notes: Vec<Timed>,
     index: usize,
     cursor: u64,
@@ -377,6 +439,7 @@ impl Render {
         Ok(Self {
             notes,
             player: Player::new(kit, rate)?,
+            outlet: None,
             index: 0,
             cursor: 0,
             duration: music + (vs_engine::PRINT_TAIL.as_secs_f64() * f64::from(rate)).round() as u64,
@@ -391,6 +454,51 @@ impl Render {
             skip: Vec::new(),
         })
     }
+    /// From now on the lanes also strike the instruments that they play on,
+    /// and only those of their samples are heard that are wanted. `bus` is
+    /// where the frames go. A pass and a file have all samples and no
+    /// instrument, so they do without this.
+    pub fn with_instruments(mut self, feed: Feed, bus: Bus) -> Self {
+        let level = std::array::from_fn(|lane| f32::from(u8::from(feed.samples(lane))));
+        self.outlet = Some(Outlet { feed, bus, held: [None; 8], notes: Vec::new(), level });
+        self
+    }
+
+    /// The frames so far went to a device at `written`, which held so many of
+    /// them then. So the notes in them are heard when those frames are.
+    pub(crate) fn strike(&mut self, written: Instant, waits: u64) {
+        let Some(outlet) = &mut self.outlet else { return };
+        for (clock, lane, key, velocity) in outlet.notes.drain(..) {
+            let ahead = waits.saturating_sub(self.clock - clock);
+            let at = written + Duration::from_secs_f64(ahead as f64 / f64::from(self.player.rate));
+            outlet.feed.note(at, lane, key, velocity);
+        }
+    }
+
+    /// For the voice of a lane, and for its instrument.
+    fn midi(&mut self, status: u8, key: u8, velocity: u8) {
+        self.player.midi(status, key, velocity);
+        if let Some(outlet) = &mut self.outlet {
+            outlet.midi(self.clock, status, key, velocity);
+        }
+    }
+
+    /// The instrument of a lane releases what it plays. The voice ends in
+    /// its own way.
+    fn release(&mut self, lane: usize) {
+        if let Some(outlet) = &mut self.outlet {
+            outlet.end(self.clock, lane);
+        }
+    }
+
+    fn parts(&mut self) -> [f32; 8] {
+        let mut parts = self.player.parts();
+        if let Some(outlet) = &mut self.outlet {
+            outlet.level(&mut parts);
+        }
+        parts
+    }
+
     pub fn frames(&self) -> u64 {
         self.duration
     }
@@ -408,6 +516,7 @@ impl Render {
             if !matches!(self.owners[lane], Owner::Strike { .. }) {
                 self.player.current[lane] = None;
                 self.player.retiring[lane] = None;
+                self.release(lane);
             }
         }
         self.skip.clear();
@@ -427,16 +536,7 @@ impl Render {
         self.looping = looping;
     }
     pub fn sounds(&self, bus: Bus) -> bool {
-        self.notes.iter().any(|&(_, status, _, v)| {
-            let lane = status & 15;
-            status & 0xf0 == 0x90
-                && v > 0
-                && match bus {
-                    Bus::Mix | Bus::Mono => true,
-                    Bus::Pair(p) => lane / 2 == p,
-                    Bus::Solo(i) => lane == i,
-                }
-        })
+        self.notes.iter().any(|&(_, status, _, v)| status & 0xf0 == 0x90 && v > 0 && bus.has(status & 15))
     }
     pub fn rate(&self) -> u32 {
         self.player.rate
@@ -447,16 +547,19 @@ impl Render {
         self.skip.clear();
         self.player.current = [None; 8];
         self.player.retiring = [None; 8];
+        (0..8).for_each(|lane| self.release(lane));
     }
     pub fn next_parts(&mut self) -> Option<[f32; 8]> {
         if self.cursor == self.music {
             for i in 0..8 {
                 // A strike is no note of the song: the end of the round does not let it go.
-                if let Some(v) = &mut self.player.current[i]
-                    && !matches!(self.owners[i], Owner::Strike { .. })
-                {
+                if matches!(self.owners[i], Owner::Strike { .. }) {
+                    continue;
+                }
+                if let Some(v) = &mut self.player.current[i] {
                     v.stop = v.stop.min(v.frame);
                 }
+                self.release(i);
             }
         }
         // Later than there only if it was to end, and is to go round since.
@@ -478,7 +581,7 @@ impl Render {
         self.skip.retain(|&(at, ..)| at != self.cursor);
         self.cursor += 1;
         self.clock += 1;
-        Some(self.player.parts())
+        Some(self.parts())
     }
 
     /// A note of the song begins or ends.
@@ -494,16 +597,16 @@ impl Render {
             // The song's note ended under a strike, which goes on.
             return;
         }
-        self.player.midi(status, key, velocity);
+        self.midi(status, key, velocity);
     }
 
     /// A one-shot that was struck ends by itself.
     fn gates(&mut self) {
-        for (lane, owner) in self.owners.iter().enumerate() {
-            if let Owner::Strike { key, ends } = *owner
+        for (lane, owner) in self.owners.into_iter().enumerate() {
+            if let Owner::Strike { key, ends } = owner
                 && ends == Some(self.clock)
             {
-                self.player.midi(0x80 + lane as u8, key, 0);
+                self.midi(0x80 + lane as u8, key, 0);
             }
         }
     }
@@ -522,7 +625,7 @@ impl Render {
                 return false;
             }
             self.owners[i] = Owner::Nobody;
-            self.player.midi(0x80 + lane, key, 0);
+            self.midi(0x80 + lane, key, 0);
             return true;
         }
         if age > OLD {
@@ -532,7 +635,7 @@ impl Render {
         let gate = tick_frame(u32::from(Step::brush(i).gate), self.bpm, self.rate());
         self.owners[i] = Owner::Strike { key, ends: (i < 4).then_some(self.clock + gate) };
         self.struck[i] = Some((key, self.clock));
-        self.player.midi(0x90 + lane, key, velocity);
+        self.midi(0x90 + lane, key, velocity);
         true
     }
 
@@ -540,14 +643,14 @@ impl Render {
     pub fn rest_parts(&mut self) -> [f32; 8] {
         self.gates();
         self.clock += 1;
-        self.player.parts()
+        self.parts()
     }
 
     /// The song rests: its notes are let go. Strikes go on.
     pub fn rest(&mut self) {
-        for (lane, owner) in self.owners.iter().enumerate() {
-            if let Owner::Song { key, .. } = *owner {
-                self.player.midi(0x80 + lane as u8, key, 0);
+        for (lane, owner) in self.owners.into_iter().enumerate() {
+            if let Owner::Song { key, .. } = owner {
+                self.midi(0x80 + lane as u8, key, 0);
             }
         }
     }
@@ -569,8 +672,8 @@ impl Render {
         }
         let old = std::mem::replace(&mut self.notes, other.notes);
         self.index = self.notes.partition_point(|&(at, ..)| at < self.cursor);
-        for (lane, owner) in self.owners.iter().enumerate() {
-            let Owner::Song { key, since } = *owner else { continue };
+        for (lane, owner) in self.owners.into_iter().enumerate() {
+            let Owner::Song { key, since } = owner else { continue };
             // The note is still there if it begins at the same frame and ends ahead.
             let (on, off) = (0x90 + lane as u8, 0x80 + lane as u8);
             let begins = self
@@ -584,7 +687,7 @@ impl Render {
                 end.is_none_or(|&(at, ..)| at >= self.cursor)
             });
             if !lasts {
-                self.player.midi(off, key, 0);
+                self.midi(off, key, 0);
             }
         }
         // A note that came into the song just after a strike on its lane and
@@ -680,7 +783,9 @@ pub fn export(song: &Song, kit: Kit, rate: u32, folder: &Path) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
     use vs_engine::{Command, Engine, SongCommand, TEMPI};
+    use vs_link::{Instruments, Part, Track};
 
     #[test]
     fn a_frame_knows_its_tick() {
@@ -759,5 +864,215 @@ mod tests {
             }
             assert_eq!(render.next_parts(), Some(by_hand.parts()), "frame {at}");
         }
+    }
+
+    /// Instruments for these lanes, on a port that nobody has. The others
+    /// have their samples. `both`: these have them as well.
+    fn band(lanes: &[usize], both: bool) -> Instruments {
+        let mut band = Instruments::default();
+        band.choose(on("/nowhere/port", lanes, both)).unwrap();
+        band
+    }
+
+    fn on(port: &str, lanes: &[usize], both: bool) -> [Track; 8] {
+        std::array::from_fn(|lane| match lanes.contains(&lane) {
+            true => Track { samples: both, part: Some(Part { port: port.into(), channel: 0, key: None }) },
+            false => Track::default(),
+        })
+    }
+
+    fn step(row: usize, lane: usize, gate: u8) -> (usize, usize, Step) {
+        (row, lane, Step { velocity: 100, gate, ..Step::brush(lane) })
+    }
+
+    /// The first bar with these steps, which goes round.
+    fn bar(steps: &[(usize, usize, Step)]) -> Render {
+        let mut engine = Engine::new(16);
+        for &(row, lane, step) in steps {
+            let cell = crate::edit(&engine.state().session.song, 0, row, lane, Some(step)).unwrap();
+            engine.command(Command::Song(cell), Duration::ZERO).unwrap();
+        }
+        Render::live(&engine.state().session.song, Kit::default(), 44100, Some(0)).unwrap()
+    }
+
+    /// Plays so many frames, with `act` before each one. Returns what the
+    /// lanes strike and release: the tick, the lane, the key and the velocity.
+    fn struck(
+        render: &mut Render,
+        frames: u64,
+        mut act: impl FnMut(&mut Render, u64),
+    ) -> Vec<(u32, u8, u8, u8)> {
+        for at in 0..frames {
+            act(render, at);
+            render.next_parts();
+        }
+        let bpm = render.bpm;
+        let notes = render.outlet.as_mut().unwrap().notes.drain(..);
+        notes.map(|(at, lane, key, velocity)| (frame_tick(at, bpm, 44100), lane, key, velocity)).collect()
+    }
+
+    /// The frame of a tick at the tempo of a new song.
+    fn at(tick: u32) -> u64 {
+        tick_frame(tick, Song::default().bpm(), 44100)
+    }
+
+    #[test]
+    fn an_instrument_gets_the_notes_of_its_lanes() {
+        let steps = [step(0, 0, 5), step(4, 1, 5), step(12, 5, 60), step(8, 0, 5), step(9, 6, 2)];
+        let mut band = band(&[0, 5, 6], false);
+        let mut render = bar(&steps).with_instruments(band.feed(), Bus::Mix);
+        let round = [
+            (0, 0, 60, 100),
+            (5, 0, 60, 0),
+            (48, 0, 60, 100),
+            (53, 0, 60, 0),
+            (54, 6, 53, 100),
+            (56, 6, 53, 0),
+            (72, 5, 41, 100),
+        ];
+        // The end of the round releases what is longer, and the song goes round.
+        let again = round.map(|(tick, lane, key, velocity)| (tick + 96, lane, key, velocity));
+        let expected: Vec<_> = round.into_iter().chain([(96, 5, 41, 0)]).chain(again).collect();
+        assert_eq!(struck(&mut render, at(96 + 90), |_, _| ()), expected);
+        // Where only some lanes are heard, only those strike.
+        for (bus, lanes) in [(Bus::Solo(5), 5..=5), (Bus::Pair(3), 6..=6), (Bus::Mono, 0..=7)] {
+            let mut render = bar(&steps).with_instruments(band.feed(), bus);
+            let mut expected = round.to_vec();
+            expected.retain(|note| lanes.contains(&note.1));
+            assert_eq!(struck(&mut render, at(90), |_, _| ()), expected, "{bus:?}");
+        }
+        // A note that would be longer ends with the next one, and only once.
+        let (row, lane, next) = step(4, 5, 10);
+        let longer = [step(0, 5, 30), (row, lane, Step { key: 43, ..next })];
+        let mut render = bar(&longer).with_instruments(band.feed(), Bus::Mix);
+        let expected = [(0, 5, 41, 100), (24, 5, 41, 0), (24, 5, 43, 100), (34, 5, 43, 0)];
+        assert_eq!(struck(&mut render, at(90), |_, _| ()), expected);
+        // Without an end the last note is released where the song ends.
+        let mut render = bar(&steps).with_instruments(band.feed(), Bus::Solo(5));
+        render.set_looping(false);
+        assert_eq!(struck(&mut render, at(120), |_, _| ()), [(72, 5, 41, 100), (96, 5, 41, 0)]);
+    }
+
+    #[test]
+    fn an_instrument_is_released_wherever_the_sampler_lets_go() {
+        let long = [step(0, 5, 90), step(0, 6, 90)];
+        let mut band = band(&[0, 5, 6, 7], false);
+        let mut start = || bar(&long).with_instruments(band.feed(), Bus::Mix);
+        let both = |tick, velocity| [(tick, 5, 41, velocity), (tick, 6, 53, velocity)];
+        let began = both(0, 100);
+        let struck_when = |mut render: Render, act: &mut dyn FnMut(&mut Render)| {
+            struck(&mut render, at(30), |render, frame| {
+                if frame == at(20) {
+                    act(render);
+                }
+            })
+        };
+        // The song rests, begins again, or goes on elsewhere.
+        assert_eq!(struck_when(start(), &mut Render::rest), [began, both(20, 0)].concat());
+        let again = [began, both(20, 0), both(20, 100)].concat();
+        assert_eq!(struck_when(start(), &mut Render::restart), again);
+        let elsewhere = &mut |render: &mut Render| render.locate(at(48)).unwrap();
+        assert_eq!(struck_when(start(), elsewhere), [began, both(20, 0)].concat());
+        // One of the notes is taken out of the song.
+        let one = &mut |render: &mut Render| render.take_over(bar(&long[..1])).unwrap();
+        assert_eq!(struck_when(start(), one), [&began[..], &[(20, 6, 53, 0)]].concat());
+        // Pads: one takes the lane from the song, one is held until it is let
+        // go, and one ends by itself. The song goes elsewhere meanwhile.
+        let mut render = start();
+        let told = struck(&mut render, at(40), |render, frame| {
+            for (tick, lane, key, velocity) in
+                [(10, 5, 43, 90), (11, 7, 65, 80), (12, 0, 60, 70), (30, 5, 43, 0)]
+            {
+                if frame == at(tick) {
+                    assert!(render.blow(lane, key, velocity, Duration::ZERO));
+                }
+            }
+            if frame == at(20) {
+                render.locate(at(48)).unwrap();
+            }
+        });
+        let pads = [(10, 5, 41, 0), (10, 5, 43, 90), (11, 7, 65, 80), (12, 0, 60, 70), (17, 0, 60, 0)];
+        assert_eq!(told, [&began[..], &pads, &[(20, 6, 53, 0), (30, 5, 43, 0)]].concat());
+    }
+
+    #[test]
+    fn a_lane_without_its_samples_is_silent_and_the_others_are_as_they_were() {
+        let steps = [step(0, 0, 5), step(0, 5, 90), step(0, 6, 90)];
+        let mut plain = bar(&steps);
+        let alone = band(&[5], false).feed();
+        let mut without = bar(&steps).with_instruments(alone, Bus::Mix);
+        let mut also = bar(&steps).with_instruments(band(&[5], true).feed(), Bus::Mix);
+        for at in 0..20_000 {
+            let mut parts = plain.next_parts().unwrap();
+            assert_eq!(also.next_parts(), Some(parts), "frame {at}");
+            parts[5] = 0.0;
+            assert_eq!(without.next_parts(), Some(parts), "frame {at}");
+        }
+        // The user takes the samples away, and gives them back, while it plays.
+        let mut band = band(&[], false);
+        let mut render = bar(&steps).with_instruments(band.feed(), Bus::Mix);
+        let mut plain = bar(&steps);
+        for at in 0..20_000_u32 {
+            match at {
+                8000 => band.choose(on("/nowhere/port", &[5], false)).unwrap(),
+                14_000 => band.choose(Default::default()).unwrap(),
+                _ => {}
+            }
+            let (parts, has) = (plain.next_parts().unwrap(), render.next_parts().unwrap());
+            let level = match at {
+                0..8000 => 1.0,
+                8000..14_000 => 1.0 - ((at - 7999) as f32 / 256.0).min(1.0),
+                _ => ((at - 13_999) as f32 / 256.0).min(1.0),
+            };
+            assert_eq!(has[5], parts[5] * level, "frame {at}");
+            assert_eq!([&has[..5], &has[6..]], [&parts[..5], &parts[6..]], "frame {at}");
+        }
+    }
+
+    /// The device holds frames that are not heard yet, and the instrument
+    /// waits as long.
+    #[test]
+    fn a_note_is_struck_when_its_frame_is_heard() {
+        let dir = std::env::temp_dir().join(format!("vs-render-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let port = dir.join("port");
+        assert!(std::process::Command::new("mkfifo").arg(&port).status().unwrap().success());
+        let mut end = File::options().read(true).write(true).custom_flags(0o4000).open(&port).unwrap();
+        let mut band = Instruments::default();
+        band.choose(on(port.to_str().unwrap(), &[0, 1], true)).unwrap();
+        // The port is open after the first look.
+        let (mut probe, mut block, began) = (band.feed(), [0; 3], Instant::now());
+        while end.read(&mut block).is_err() {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            probe.note(Instant::now(), 0, 1, 1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(probe);
+        std::thread::sleep(Duration::from_millis(30));
+        while end.read(&mut block).is_ok() {}
+        let mut render = bar(&[step(0, 0, 5), step(2, 1, 5)]).with_instruments(band.feed(), Bus::Mix);
+        for _ in 0..=at(12) {
+            render.next_parts();
+        }
+        // The Snare is in the last frame, and the device holds 0.4 s and that one.
+        let written = Instant::now();
+        render.strike(written, 17_641);
+        let (snare, ago) = (written + Duration::from_millis(400), |frames: u64| {
+            Duration::from_secs_f64(frames as f64 / 44100.0)
+        });
+        for (note, due) in [
+            ([0x90, 60, 100], snare - ago(at(12))),
+            ([0x80, 60, 0], snare - ago(at(12) - at(5))),
+            ([0x90, 60, 100], snare),
+        ] {
+            while end.read_exact(&mut block).is_err() {
+                assert!(written.elapsed() < Duration::from_secs(5), "{note:?}");
+            }
+            let now = Instant::now();
+            assert_eq!(block, note);
+            assert!(now >= due && now < due + Duration::from_millis(120), "{now:?} {due:?}");
+        }
+        drop((render, band));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

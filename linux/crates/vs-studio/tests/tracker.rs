@@ -37,7 +37,7 @@ use vs_studio::{
     gamepad::{Axes, Pad},
     theme,
 };
-use vs_tracker::{Bus, Cell, JUNGLE, Kit, Pattern, Render, Step, TRIP_HOP, edit};
+use vs_tracker::{Bus, Cell, JUNGLE, Kit, LANES, Pattern, Render, Step, TRIP_HOP, edit};
 
 struct Model(Child);
 
@@ -219,6 +219,13 @@ fn exercise(dir: &Path, digital: bool) {
     wait(&link, "initial read", |s| s.link == Status::Online && s.at_rest() && s.routes().is_some());
     let desk = link.clone();
     let mut console = own(Console::default(), dir);
+    // Every track plays on an instrument here. The pass has the samples of
+    // all of them, and strikes no key.
+    let mut synth = Synth::new(dir);
+    let track = serde_json::json!({ "on": "instrument", "port": synth.port });
+    let kept = Kept { settings: dir.join("settings.json"), runtime_dir: Some(dir.join("kept")) };
+    fs::write(&kept.settings, serde_json::json!({ "tracker_tracks": vec![track; 8] }).to_string()).unwrap();
+    console.keep_output(&egui::Context::default(), kept);
     console.show_tracker();
     let mut w = Harness::builder()
         .with_size(vec2(1600.0, 900.0))
@@ -459,6 +466,8 @@ fn exercise(dir: &Path, digital: bool) {
     assert_eq!(offset % 2, 0);
     assert!(actual[offset..].starts_with(&expected), "PCM differed from the pair");
     assert!(actual[offset + expected.len()..].iter().all(|v| *v == 0));
+    assert!(w.query_by_label("Kick plays on: Instrument").is_some());
+    assert_eq!(synth.heard(), Vec::<[u8; 3]>::new(), "the pass strikes the instrument");
     drop(w);
     drop(link);
     drop(model);
@@ -5720,5 +5729,299 @@ fn the_window_says_when_the_output_is_not_kept() {
         hears.recv_timeout(Duration::from_secs(5)).expect("nobody draws the window");
         room.step();
         assert!(room.shows(&why));
+    });
+}
+
+/// An instrument on a pipe. Its path is the name of its MIDI port.
+struct Synth {
+    port: String,
+    end: fs::File,
+}
+
+impl Synth {
+    fn new(dir: &Path) -> Self {
+        let path = dir.join("synth");
+        assert!(Process::new("mkfifo").args(["-m", "600"]).arg(&path).status().unwrap().success());
+        // Linux O_NONBLOCK. It writes only to hold the pipe open.
+        let end = fs::OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(&path).unwrap();
+        Self { port: path.to_str().unwrap().into(), end }
+    }
+    /// What it was told since the last call.
+    fn heard(&mut self) -> Vec<[u8; 3]> {
+        let mut notes = Vec::new();
+        let mut note = [0; 3];
+        while self.end.read_exact(&mut note).is_ok() {
+            notes.push(note);
+        }
+        notes
+    }
+    /// Draws the window until it was told so many messages.
+    fn next(&mut self, room: &mut Room, count: usize) -> Vec<[u8; 3]> {
+        let mut notes = Vec::new();
+        let end = Instant::now() + Duration::from_secs(12);
+        while notes.len() < count {
+            assert!(Instant::now() < end, "it was told only {notes:?}");
+            room.step();
+            notes.extend(self.heard());
+        }
+        notes
+    }
+    /// Draws the window until this key is struck there, and then released.
+    fn plays(&mut self, room: &mut Room, channel: u8, key: u8) {
+        let note = [[0x90 + channel, key, 104], [0x80 + channel, key, 0]];
+        let mut notes = Vec::new();
+        room.until("the note", |_| {
+            notes.extend(self.heard());
+            notes.windows(2).any(|two| two == note)
+        });
+    }
+}
+
+/// The settings before the program starts: the line output, and these tracks.
+fn plays_on(dir: &Path, tracks: serde_json::Value) {
+    let kept = serde_json::json!({ "output": { "route": "line" }, "tracker_tracks": tracks });
+    fs::write(dir.join("settings.json"), kept.to_string()).unwrap();
+}
+
+/// What the note of the brush is on this lane, in this row of the first bar.
+fn note(room: &Room, row: usize, lane: usize, gate: u8) {
+    let step = Step { gate, ..Step::brush(lane) };
+    room.bench.change(edit(&room.bench.state().session.song, 0, row, lane, Some(step)).unwrap());
+}
+
+/// Opens the menu of this track, chooses this in it, and closes it.
+fn switch(room: &mut Room, track: &str, from: &str, to: &str) {
+    room.click(&format!("{track} plays on: {from}"));
+    room.click(to);
+    press(&mut room.w, Key::Escape);
+    assert!(room.w.query_by_label("MIDI port of the instrument").is_none(), "the menu is still open");
+    assert!(room.w.query_by_label(&format!("{track} plays on: {to}")).is_some());
+}
+
+#[test]
+fn a_track_goes_to_an_instrument_and_back_while_the_song_plays() {
+    alone("a_track_goes_to_an_instrument_and_back_while_the_song_plays", two_files, |dir| {
+        let analog = dir.join("analog.raw");
+        let mut synth = Synth::new(dir);
+        // The Sub knows the instrument, and plays its samples.
+        let sub = serde_json::json!({ "port": synth.port });
+        plays_on(dir, serde_json::json!([null, null, null, null, sub]));
+        let mut room = Room::started(dir, true, false);
+        room.draw(30);
+        for name in LANES {
+            assert!(room.w.query_by_label(&format!("{name} plays on: Samples")).is_some(), "{name}");
+        }
+        for row in [0, 4, 8, 12] {
+            room.bench.kick(0, row);
+        }
+        room.click("Loop bar");
+        room.until("the samples", |_| loud(&analog, 0));
+        assert_eq!(synth.heard(), Vec::<[u8; 3]>::new());
+
+        // It takes the port that the Sub has, and is silent here. The song goes on.
+        switch(&mut room, "Kick", "Samples", "Instrument");
+        synth.plays(&mut room, 9, 36);
+        let from = size(&analog);
+        synth.plays(&mut room, 9, 36);
+        assert!(size(&analog) > from && !loud(&analog, from));
+        let kick = |on| serde_json::json!({ "on": on, "port": synth_port(dir), "channel": 9, "key": 36 });
+        room.until("the settings", |_| settings(dir)["tracker_tracks"][0] == kick("instrument"));
+        assert_eq!(settings(dir)["tracker_tracks"][4]["port"], synth_port(dir));
+
+        // Both, on another channel and with another drum.
+        switch(&mut room, "Kick", "Instrument", "Both");
+        let from = size(&analog);
+        synth.plays(&mut room, 9, 36);
+        room.until("the samples", |_| loud(&analog, from));
+        room.click("Kick plays on: Both");
+        room.w.get_by_label("Channel").set_value_accesskit(3.0);
+        room.w.run_steps(3);
+        room.w.get_by_label("Drum key").set_value_accesskit(35.0);
+        room.w.run_steps(3);
+        press(&mut room.w, Key::Escape);
+        synth.plays(&mut room, 2, 35);
+
+        // Only its samples again.
+        switch(&mut room, "Kick", "Both", "Samples");
+        room.draw(50);
+        synth.heard();
+        let from = size(&analog);
+        room.draw(1200);
+        assert_eq!(synth.heard(), Vec::<[u8; 3]>::new());
+        assert!(loud(&analog, from) && room.shows("Playing"));
+
+        // The next start has it as it was left.
+        switch(&mut room, "Kick", "Samples", "Both");
+        let left = serde_json::json!({ "on": "both", "port": synth.port, "channel": 2, "key": 35 });
+        room.until("the settings", |_| settings(dir)["tracker_tracks"][0] == left);
+        drop(room);
+        synth.heard();
+        let mut room = Room::started(dir, true, false);
+        room.draw(30);
+        assert!(room.w.query_by_label("Kick plays on: Both").is_some());
+        note(&room, 0, 0, 5);
+        room.click("Play mix");
+        synth.plays(&mut room, 2, 35);
+    });
+}
+
+/// The port of [`Synth`] in this folder.
+fn synth_port(dir: &Path) -> String {
+    dir.join("synth").to_str().unwrap().into()
+}
+
+#[test]
+fn each_way_to_hear_a_track_strikes_its_instrument() {
+    alone("each_way_to_hear_a_track_strikes_its_instrument", two_files, |dir| {
+        let mut synth = Synth::new(dir);
+        let track = |on: &str| serde_json::json!({ "on": on, "port": synth_port(dir) });
+        plays_on(
+            dir,
+            serde_json::json!([track("both"), track("instrument"), null, null, null, track("both")]),
+        );
+        let (kick, snare) = ([[0x99, 36, 104], [0x89, 36, 0]], [[0x99, 38, 104], [0x89, 38, 0]]);
+        let mut room = Room::started(dir, true, false);
+        for (row, lane) in [(0, 0), (2, 1)] {
+            note(&room, row, lane, 5);
+        }
+        for (way, notes) in [
+            ("Play mix", [kick, snare].concat()),
+            ("Loop bar", [kick, snare].concat()),
+            ("Hear pair", [kick, snare].concat()),
+            ("Solo lane", kick.to_vec()),
+            ("Audition", kick.to_vec()),
+        ] {
+            // The page follows the song, and the other bars are empty.
+            room.w.get_by_label("BAR").set_value_accesskit(1.0);
+            room.w.run_steps(3);
+            room.click(way);
+            assert_eq!(synth.next(&mut room, notes.len()), notes, "{way}");
+            room.draw(100);
+            if room.enabled("Stop audio") {
+                room.click("Stop audio");
+            }
+            room.until("the end", |room| !room.enabled("Stop audio"));
+            // What was struck again meanwhile is released, and nothing comes any more.
+            room.draw(50);
+            assert!(synth.heard().last().is_none_or(|last| last[0] == 0x89), "{way}");
+            room.draw(100);
+            assert_eq!(synth.heard(), Vec::<[u8; 3]>::new(), "{way}");
+        }
+        drop(room);
+
+        // The pads, on the output that stays open for them, and PLAY on the Mikro.
+        let mut room = Room::started(dir, false, true);
+        press(&mut room.w, Key::Num8);
+        room.until("the output", |room| room.local().open);
+        assert!(room.strike());
+        assert_eq!(synth.next(&mut room, 2), [[0x99, 36, 100], [0x89, 36, 0]]);
+        note(&room, 0, 5, 90);
+        room.play();
+        assert_eq!(synth.next(&mut room, 1), [[0x95, 41, 104]]);
+        room.play();
+        assert_eq!(synth.next(&mut room, 1), [[0x85, 41, 0]], "the song rests");
+        // The window is closed while a note sounds.
+        room.play();
+        assert_eq!(synth.next(&mut room, 1), [[0x95, 41, 104]]);
+        drop(room);
+        assert_eq!(synth.heard(), [[0x85, 41, 0]]);
+    });
+}
+
+#[test]
+fn the_page_says_why_no_instrument_plays() {
+    alone("the_page_says_why_no_instrument_plays", two_files, |dir| {
+        let analog = dir.join("analog.raw");
+        // Nobody chose a port yet: the samples play on.
+        plays_on(dir, serde_json::Value::Null);
+        let mut room = Room::started(dir, true, false);
+        room.bench.kick(0, 0);
+        room.draw(30);
+        let none = "Kick: No MIDI port is chosen, so the samples play.";
+        assert!(!room.shows(none));
+        switch(&mut room, "Kick", "Samples", "Instrument");
+        assert!(room.w.query_by_label(none).is_some());
+        room.click("Play mix");
+        room.until("the samples", |_| loud(&analog, 0));
+        drop(room);
+
+        // A port that is not there. The others are named with it.
+        let missing = "Keys that are not there";
+        let track = |on: &str| serde_json::json!({ "on": on, "port": missing });
+        plays_on(dir, serde_json::json!([track("instrument"), track("both"), track("samples")]));
+        let mut room = Room::started(dir, true, false);
+        let why = |tracks: &str| format!("{tracks}: {missing} is not plugged in.");
+        room.until("the reason", |room| room.w.query_by_label(&why("Kick, Snare")).is_some());
+        room.click("Hats plays on: Samples");
+        let line = format!("{missing}, not ready");
+        assert!(room.w.query_by_role_and_label(Role::Button, &line).is_some(), "it is in the list");
+        press(&mut room.w, Key::Escape);
+        switch(&mut room, "Hats", "Samples", "Both");
+        room.until("the reason", |room| room.w.query_by_label(&why("Kick, Snare, Hats")).is_some());
+        // It hides nothing that is said meanwhile.
+        room.w.input_mut().dropped_files.push(Arc::new(DroppedSong(dir.join("nothing.mid"))));
+        room.w.run_steps(3);
+        assert!(room.shows("No such file") && room.shows(&why("Kick, Snare, Hats")));
+        room.click("Factory");
+        room.w.run_steps(3);
+        assert!(room.shows("Factory kit restored.") && room.shows(&why("Kick, Snare, Hats")));
+        // While a recorder is looked for, this is each port in turn.
+        let sees = |state: &mut State| state.ports.recorder = Some("Keys that are not there".into());
+        room.bench.seen(sees);
+        room.draw(4);
+        assert!(room.shows(&why("Kick, Snare, Hats")));
+        room.bench.seen(|state| {
+            online(state);
+            state.ports.recorder = Some("Keys that are not there".into());
+        });
+        room.draw(4);
+        let taken = "Kick, Snare, Hats: The recorder answers on this MIDI port, so the samples play.";
+        assert!(room.shows(taken));
+        room.bench.seen(|_| {});
+        room.until("the reason", |room| room.w.query_by_label(&why("Kick, Snare, Hats")).is_some());
+        for name in ["Kick", "Snare", "Hats"] {
+            let on = if name == "Kick" { "Instrument" } else { "Both" };
+            switch(&mut room, name, on, "Samples");
+        }
+        assert!(!room.shows(missing));
+    });
+}
+
+#[test]
+fn an_output_that_hangs_does_not_hold_a_key_of_an_instrument() {
+    alone("an_output_that_hangs_does_not_hold_a_key_of_an_instrument", pipe_and_null, |dir| {
+        Tap::make(dir);
+        let (mut tap, mut synth) = (Tap::open(dir), Synth::new(dir));
+        let reese = serde_json::json!({ "on": "both", "port": synth.port });
+        plays_on(dir, serde_json::json!([null, null, null, null, null, reese]));
+        let mut room = Room::started(dir, true, false);
+        note(&room, 0, 5, 90);
+        room.w.input_mut().time = Some(100.0);
+        room.click("Play mix");
+        let mut notes = Vec::new();
+        room.until("the note", |_| {
+            tap.drain(1 << 16);
+            notes.extend(synth.heard());
+            !notes.is_empty()
+        });
+        assert_eq!(notes, [[0x95, 41, 104]]);
+        // Nobody takes the sound any more, and the note is held.
+        room.until("the stall", |room| room.shows("The output stalled."));
+        assert_eq!(synth.next(&mut room, 1), [[0x85, 41, 0]]);
+        assert!(writers() == 1 && room.enabled("Stop audio"), "it waits in the device");
+        // It goes on, and so does the instrument with the next round.
+        notes.clear();
+        room.until("the note", |_| {
+            tap.drain(1 << 16);
+            notes.extend(synth.heard());
+            !notes.is_empty()
+        });
+        assert_eq!(notes, [[0x95, 41, 104]]);
+        room.click("Stop audio");
+        room.until("the end of its thread", |_| {
+            tap.drain(1 << 16);
+            writers() == 0
+        });
+        assert_eq!(synth.next(&mut room, 1), [[0x85, 41, 0]]);
     });
 }

@@ -35,6 +35,10 @@ says what to check, and it connects by itself when the recorder is back.
   Choose one, or **Factory kit** for the built-in sounds. The choice is kept
   and loaded again at the next start. See
   [Sounds and files](../tracker/README.md#sounds-and-files) for what a kit folder is.
+  The button below the name of each track says what the track plays on:
+  **Samples**, **Instrument** or **Both**. Click it to choose, and to choose the
+  MIDI port and the channel of the instrument. See
+  [Tracks on an instrument](../tracker/README.md#tracks-on-an-instrument).
   In Arrange, click a bar on the ruler and choose **Play Song** to start
   there. The sampler plays channels 1 to 8, even with no MIDI interface.
 - On the Tracker page the list **Song** names your saved songs, then

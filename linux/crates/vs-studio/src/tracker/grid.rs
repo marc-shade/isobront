@@ -5,7 +5,10 @@ use vs_engine::key_name;
 use vs_tracker::{Cell, LANES, Pattern};
 
 const NUMBER: f32 = 38.0;
-const HEADER: f32 = 31.0;
+/// The name of a track, and below it what the track plays on.
+const NAME: f32 = 28.0;
+const PLAYS_ON: f32 = 19.0;
+pub(super) const HEADER: f32 = NAME + PLAYS_ON + 4.0;
 
 impl Editor {
     pub(super) fn grid(
@@ -15,6 +18,7 @@ impl Editor {
         row_height: f32,
         head: Option<usize>,
         edit: bool,
+        mut plays_on: impl FnMut(&mut Ui, usize, Rect),
     ) -> Option<bool> {
         let mut write = None;
         let width = ui.available_width().max(632.0);
@@ -33,7 +37,7 @@ impl Editor {
         let selected = self.lane;
         for (lane, name) in LANES.iter().enumerate() {
             let x = origin.x + NUMBER + lane as f32 * step;
-            let header = Rect::from_min_size(pos2(x, origin.y), vec2(step - 2.0, HEADER - 3.0));
+            let header = Rect::from_min_size(pos2(x, origin.y), vec2(step - 2.0, NAME));
             let ink = lane_ink(lane);
             paint.rect_filled(header, 2, if lane == selected { ink } else { theme::STRIP });
             let text = format!("{:02}  {name}", lane + 1);
@@ -49,6 +53,8 @@ impl Editor {
             if hit.clicked() {
                 self.pick(pattern, lane, self.row);
             }
+            let below = pos2(x, origin.y + NAME + 1.0);
+            plays_on(ui, lane, Rect::from_min_size(below, vec2(step - 2.0, PLAYS_ON)));
         }
         for (row, cells) in pattern.steps.iter().enumerate() {
             let y = origin.y + HEADER + row as f32 * row_height;

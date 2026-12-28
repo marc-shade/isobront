@@ -26,6 +26,29 @@ HDMI starts at 48 kHz. The sample rate selector also sets the WAV export rate. T
 
 In a connected session the bar at the top is the Tracker's while its page is open. The top **Play** and **Stop**, **Space**, **P** and **S** start and stop the local sampler, as **Play mix** does. Play never goes to the VS-1680 there, and **Z**, **W**, **F**, **R** and **O** do nothing. **Esc** or **Stop audio** ends the preview too. **LOOP SONG** counts for it and for **PLAY** on the Mikro in PAD MODE. A recording pass plays the song once, whatever the switch says. **LOOP** in Arrange belongs to the MIDI song there. While the recorder is known to run, while it asks before recording, and while a recording pass is cued, the top bar is the recorder's on this page too, so that **Stop** reaches it. While the recorder has not shown that it stands still, for example because it does not answer or its settings are being read, **Stop** in the Tracker's bar is sent to the recorder too. On every other page the top transport and **Space** operate the VS-1680. HDMI is for monitoring only. Select **S/PDIF** or **RCA line** for a synchronized recording pass.
 
+## Tracks on an instrument
+
+On Linux each of the eight tracks can play on a synthesizer or drum machine on a MIDI port, in time with the sound of the computer. Below the name of each track a button says what the track plays on: **Samples**, **Instrument** or **Both**. It opens a menu:
+
+- **Samples** plays the sounds of the kit, as before. **Instrument** sends the notes of the track to the instrument, and its samples are silent. **Both** does both.
+- **MIDI port of the instrument** lists the ports that are plugged in. While the recorder answers, its port is not in the list, and a track that has this port plays its samples. A track that you switch for the first time takes the port that another track has.
+- **Channel** is 1 to 16. Tracks 1 to 4 begin on channel 10, the channel of the drums, and tracks 5 to 8 on the channel of their number.
+- **Drum key** is there for tracks 1 to 4, whose notes choose a sample and no pitch. Every note of the track strikes this key. The keys begin as bass drum 36, snare 38, closed hi-hat 42 and open hi-hat 46. Tracks 5 to 8 strike the keys of their notes.
+
+The choice counts at once, also while the song plays. It is the same for every song, and it is kept for the next start in `~/.config/vs-studio/settings.json`.
+
+It counts for everything that you hear on this computer: **Play mix**, **Loop bar**, **Solo lane**, **Hear pair**, **Audition**, and the pads and **PLAY** of the Maschine Mikro. A recording pass to the VS-1680 and **Export WAV + MIDI** always have the samples of all eight tracks, and send no note to an instrument.
+
+If an instrument cannot be used, its buttons turn orange, and a line below the grid says why. A track on **Instrument** is silent until its port is back. A track with no port plays its samples.
+
+What to know about it:
+
+- The sound of the instrument does not go through the computer. Connect it to your speakers, or to the recorder, by its own cable.
+- Only notes are sent: when a key is struck, how hard, and when it is released. VS Studio changes no sound, volume or setting in the instrument. Choose its sounds there, for each channel that you use.
+- A track strikes one key at a time. A chord that is inside a sample, as in some sounds for tracks 7 and 8, becomes the single note that is written.
+- The notes follow the sound output. If no output is open, no note is sent. Over HDMI, a display that delays its sound comes later than the instrument.
+- Every key is released when the song stops, when the output fails and when you close the window. An instrument whose MIDI port was unplugged gets the releases when the port is back. If the program is killed, a key can sound on. So it is while an output hangs and the window is minimized. Then use the panic function of the instrument, or switch it off and on.
+
 ## Move a song between machines
 
 - **Atari to Linux**. Open `VSTUDIO.PRG` in ST Medium with its resource file alongside it. Use **8**, **T** or **Arrange → Tracker**. **J** and **H** load the two scores after confirmation. Press **4** for Session, choose an unused slot and save. Drop the resulting `SONG1.MID` through `SONG9.MID` onto the Linux Tracker. Stop audio first. A MIDI drop loads the notes with mixer moves off.

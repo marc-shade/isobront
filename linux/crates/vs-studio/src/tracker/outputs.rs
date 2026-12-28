@@ -7,7 +7,9 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use vs_link::{NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute as Route};
+use vs_link::{
+    NOT_KEPT, OutputChoice, OutputDisplay, OutputKeeper, OutputPart, OutputRoute as Route, TrackChoice,
+};
 use vs_tracker::{Bus, Device, HdmiOutput, Playback, RATES, Render, Result, devices, hdmi_outputs};
 
 /// The window looks for an output that is gone every so many seconds.
@@ -150,6 +152,13 @@ impl Outputs {
     pub(super) fn keep_looping(&mut self, on: bool) {
         if let Some(keeper) = &mut self.keeper {
             keeper.keep_looping(on);
+        }
+    }
+
+    /// This track plays on that from now on, in every song.
+    pub(super) fn keep_track(&mut self, lane: usize, choice: TrackChoice) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.keep_track(lane, choice);
         }
     }
 

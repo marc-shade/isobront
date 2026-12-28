@@ -565,10 +565,11 @@ impl Worker {
             surface: ports.surface.clone(),
             synths: ports.synths.clone(),
             mikro,
-            // The window writes these three itself.
+            // The window writes these four itself.
             output: old.output.clone(),
             tracker_loop: old.tracker_loop,
             tracker_kit: old.tracker_kit.clone(),
+            tracker_tracks: old.tracker_tracks.clone(),
         });
         if same && engine.state().surface.open != self.surface.is_open() {
             // It ended, or was chosen away and back before anybody looked.
@@ -713,6 +714,7 @@ impl Worker {
         }
         self.next_scan = now + SCAN;
         self.look_after_recorder(now);
+        self.synths.found(&self.present);
         self.look_after_synths();
     }
 
@@ -798,7 +800,7 @@ mod tests {
         os::unix::fs::OpenOptionsExt,
         process::Command as Process,
     };
-    use vs_engine::{Button, Event as Message, Note, SongCommand, Touch};
+    use vs_engine::{Button, Event as Message, Note, Played, SongCommand, Touch};
     use vs_proto::{Incoming, Parser};
 
     const ON: [u8; 3] = [0x90, 60, 100];
@@ -1700,6 +1702,39 @@ mod tests {
         assert!(!worker.mikro.is_open());
         let trouble = worker.mikro.look_after(true, &worker.shared.events);
         assert_eq!(trouble.as_deref(), Some("The Maschine Mikro cannot be used: no such device."));
+    }
+
+    /// A synthesizer that had its release, and was seen plugged in since
+    /// then, does not get it once more when it is plugged in again.
+    #[test]
+    fn a_release_that_came_is_not_sent_again() {
+        let _alone = crate::alone();
+        let folder = Folder::new("came");
+        let (port, mut synth) = folder.pipe("synth");
+        let mut worker = worker(Engine::new(0x10), Duration::ZERO, None);
+        worker.chosen.synths[2] = Some(port.clone());
+        let look = |worker: &mut Worker| {
+            worker.next_scan = Duration::ZERO;
+            worker.look_after_port();
+        };
+        look(&mut worker);
+        for message in [vec![0x92, 60, 100], vec![0x82, 60, 0]] {
+            let [synth_only, from_keyboard, ends_nothing] = [false; 3];
+            let played = Played { channel: 2, message, synth_only, from_keyboard, ends_nothing };
+            worker.synths.play(&port, &played);
+        }
+        let heard = |synth: &mut File| {
+            let mut bytes = [0; 32];
+            let count = synth.read(&mut bytes).unwrap_or(0);
+            bytes[..count].to_vec()
+        };
+        assert_eq!(heard(&mut synth), [0x92, 60, 100, 0x82, 60, 0]);
+        look(&mut worker);
+        fs::remove_file(&port).unwrap();
+        let (_, mut synth) = folder.pipe("synth");
+        look(&mut worker);
+        look(&mut worker);
+        assert_eq!(heard(&mut synth), [0; 0]);
     }
 
     /// The link can hear where the Mikro is before it had the time to keep

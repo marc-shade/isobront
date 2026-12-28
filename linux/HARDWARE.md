@@ -322,10 +322,13 @@ and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
 |---|---|
 | Ports of the PhotonX25 | two inputs, one output: the first input is its keys, the second its MIDI IN socket, the output its MIDI OUT socket |
 | Its sockets at first | half speed: the D-20's clock byte F8 arrived as FE, its FE as FF, and the D-20 answered nothing |
-| After a reset of its USB port | right, four times of four. Not known: whether it is wrong after every start or plugging in |
+| After a reset of its USB port | right, each time that it was checked |
+| After its USB port was switched off and on by software | right, twice of twice, without a reset. So what brings the half speed is not known. A start of the computer and a pulled plug were not tried |
 | Notes on channel 1 | heard on the D-20, which was in its Performance mode |
 | Requests for its memory (unit 17) | answered. In the Performance mode it sends the patch in use, and it did not give its MIDI channels |
 | Bars 17 to 28 of a Tracker song, bass and keys on channel 1 | 56 notes, 339 bytes left the computer |
+| The D-20 in its Multi Timbral mode, a melody on channel 1, a chord on each of 2 to 8, and drums on 10 | all heard |
+| Four tracks of a Tracker song there, sent by a script: drums on 10, the others on channels of their own | heard as a band |
 | The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
 
 ## Gaps / not covered
@@ -356,7 +359,7 @@ Not tried at all: the window with a gamepad on the real kernel device (the
 window was tried with a file in its place, the reader with a real gamepad).
 
 Not tried on the real recorder: audio edits and renames, the recorder's MIDI
-clock, ports of their own for the D-20, the Juno-60 and a keyboard, loading an
+clock, ports of their own for the Juno-60 and a keyboard, loading an
 algorithm or a patch, changing a V-Track, restoring a routing, the 3-band EQ,
 locators, recording (and what the recorder answers to a position
 request then), meters with signal, MTC, unplugging the interface, play started
