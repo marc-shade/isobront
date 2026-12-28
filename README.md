@@ -1,6 +1,6 @@
 # VS Studio
 
-This branch adds [Tracker for Atari and Linux](tracker/README.md). Press **8** to edit the same eight lanes on either computer. The Linux player renders 24-bit WAV files and sends a mono mix, a stereo mix or eight individual lanes to a VS-1680. Build this branch for Tracker. The original 1.0.0 disk below predates it.
+VS Studio includes [Tracker for Atari and Linux](tracker/README.md). Press **8** to edit the same eight lanes on either computer. The Linux player renders 24-bit WAV files and sends a mono mix, a stereo mix or eight individual lanes to a VS-1680. The 1.0.0 disk below is older than Tracker. To use Tracker on an Atari, [build the disk from the source](#build-on-linux).
 
 VS Studio turns an Atari ST into a mixer, transport controller and MIDI sequencer for the Roland VS-1680. It runs in ST Medium on an SC1224 color monitor. The Roland records the audio. The Atari controls the session and saves MIDI performances, mixer snapshots, routing templates and joystick assignments.
 
