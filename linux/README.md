@@ -381,10 +381,12 @@ tried with an audio interface, a digital signal, a Mac Pro or a power cut.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
 or clear a bar of the song, and it cannot choose the Tracker's kit or what its
-tracks play on: `song open` only brings the kit noted for the song. How far apart
-the sound of the computer and that of an instrument are was not measured. The gamepad was tried with a virtual one through
-the kernel's joystick device, and its reader with a real one: see
-`HARDWARE.md`. Of mixers with faders, only the Akai MIDImix with the numbers it
+tracks play on: `song open` only brings the kit noted for the song. The notes for
+an instrument were measured against the sound of the computer inside the computer
+only, see `HARDWARE.md`: not at the socket of a sound card, and not at the
+instrument, which needs its own time to answer. The gamepad was tried with a
+virtual one through the kernel's joystick device, and its reader with a real one:
+see `HARDWARE.md`. Of mixers with faders, only the Akai MIDImix with the numbers it
 is delivered with is known here: there is no table for other ones. It is read from `/dev/input/js0` to `js7`, which Linux has and
 macOS has not.
 `HARDWARE.md` lists what has been tried on a real VS-1680: the

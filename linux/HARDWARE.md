@@ -331,6 +331,16 @@ and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
 | Four tracks of a Tracker song there, sent by a script: drums on 10, the others on channels of their own | heard as a band |
 | The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
 
+The notes of a track on **Both** were measured without an instrument: the window
+played kicks at 48000 Hz into an output of PipeWire that was recorded, and
+`aseqdump` listened on a port of the ALSA sequencer.
+
+| Check | Result |
+|---|---|
+| Note against sound, three runs of 33 strikes | the note came 2.5 ms before the sound (middle of each run), at most 4.7 ms. A recording in blocks of 128 frames can itself make the sound up to 2.7 ms late |
+| The same with a program that leaves out the delay of the output | 27.6 ms before the sound, from 3.3 to 30.3 ms |
+| The listener was ended while a key was held, and started again 3 seconds later | the first thing that it got was the release of that key, and the next note came on its beat |
+
 ## Gaps / not covered
 
 Of the Mikro: MUTE, SOLO, the knob, arming a track and a recording were not
