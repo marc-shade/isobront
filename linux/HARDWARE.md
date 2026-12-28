@@ -329,6 +329,7 @@ and `Tx bytes` in `/proc/asound/cardN/midi0` told what had left the computer.
 | Bars 17 to 28 of a Tracker song, bass and keys on channel 1 | 56 notes, 339 bytes left the computer |
 | The D-20 in its Multi Timbral mode, a melody on channel 1, a chord on each of 2 to 8, and drums on 10 | all heard |
 | Four tracks of a Tracker song there, sent by a script: drums on 10, the others on channels of their own | heard as a band |
+| Seven tracks of a song of 56 bars there, on **Instrument** in the window: drums on 10, the others on 5 to 8 | the whole song was heard, with the output of the computer silent |
 | The window after a reset of the PhotonX25 | the keyboard was silent and the window did not notice, because the USB number stays the same. The number of the sound card in the kernel changes, and the window looks at that one now |
 
 The notes of a track on **Both** were measured without an instrument: the window
