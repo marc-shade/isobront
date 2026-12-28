@@ -31,7 +31,7 @@ In a connected session the bar at the top is the Tracker's while its page is ope
 On Linux each of the eight tracks can play on a synthesizer or drum machine on a MIDI port, in time with the sound of the computer. Below the name of each track a button says what the track plays on: **Samples**, **Instrument** or **Both**. It opens a menu:
 
 - **Samples** plays the sounds of the kit, as before. **Instrument** sends the notes of the track to the instrument, and its samples are silent. **Both** does both.
-- **MIDI port of the instrument** lists the ports that are plugged in. While the recorder answers, its port is not in the list, and a track that has this port plays its samples. A track that you switch for the first time takes the port that another track has.
+- **MIDI port of the instrument** lists the ports that are plugged in. While the recorder answers, its port is not in the list, and a track that has this port plays its samples. A click on a port switches a track from **Samples** to **Instrument**. A track that you switch for the first time takes the port that another track has.
 - **Channel** is 1 to 16. Tracks 1 to 4 begin on channel 10, the channel of the drums, and tracks 5 to 8 on the channel of their number.
 - **Drum key** is there for tracks 1 to 4, whose notes choose a sample and no pitch. Every note of the track strikes this key. The keys begin as bass drum 36, snare 38, closed hi-hat 42 and open hi-hat 46. Tracks 5 to 8 strike the keys of their notes.
 

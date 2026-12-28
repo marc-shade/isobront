@@ -176,6 +176,10 @@ impl Band {
                 };
                 if ui.selectable_label(wanted.port.as_ref() == Some(port), text).clicked() {
                     wanted.port = Some(port.clone());
+                    // Whoever chooses a port wants to hear what is there.
+                    if on == PlaysOn::Samples {
+                        wanted.on = PlaysOn::Instrument;
+                    }
                 }
             }
             if ports.is_empty() {

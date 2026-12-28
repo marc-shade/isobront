@@ -5870,6 +5870,33 @@ fn synth_port(dir: &Path) -> String {
     dir.join("synth").to_str().unwrap().into()
 }
 
+/// Whoever chooses a port wants to hear what is there. It counts too when the
+/// track had that port already.
+#[test]
+fn a_port_that_is_chosen_takes_a_track_off_its_samples() {
+    alone("a_port_that_is_chosen_takes_a_track_off_its_samples", two_files, |dir| {
+        let mut synth = Synth::new(dir);
+        let track = |on: &str| serde_json::json!({ "on": on, "port": synth_port(dir) });
+        plays_on(dir, serde_json::json!([null, track("both"), null, null, track("samples")]));
+        let mut room = Room::started(dir, true, false);
+        room.draw(30);
+        for (name, from, to) in
+            [("Kick", "Samples", "Instrument"), ("Sub", "Samples", "Instrument"), ("Snare", "Both", "Both")]
+        {
+            room.click(&format!("{name} plays on: {from}"));
+            room.click(&synth_port(dir));
+            press(&mut room.w, Key::Escape);
+            assert!(room.w.query_by_label(&format!("{name} plays on: {to}")).is_some(), "{name}");
+        }
+        let kick =
+            serde_json::json!({ "on": "instrument", "port": synth_port(dir), "channel": 9, "key": 36 });
+        room.until("the settings", |_| settings(dir)["tracker_tracks"][0] == kick);
+        room.bench.kick(0, 0);
+        room.click("Loop bar");
+        synth.plays(&mut room, 9, 36);
+    });
+}
+
 #[test]
 fn each_way_to_hear_a_track_strikes_its_instrument() {
     alone("each_way_to_hear_a_track_strikes_its_instrument", two_files, |dir| {
