@@ -12,6 +12,10 @@ import time
 from ..debug_log import DebugLog
 from ..relay import serve
 
+# A plug-in from before the name Isobront says VS.
+EXPIRED = re.compile(rb"(?:Isobront|VS) watchdog expired")
+HOLD = re.compile(rb"(?:Isobront|VS) watchdog hold watchdog ")
+
 
 def relay_process(master, work):
     log = DebugLog(work / "relay.jsonl")
@@ -149,9 +153,9 @@ def exercise_firmware(work, master, fifo, sample, command, log):
     with artifact.open("rb") as trace:
         trace.seek(0, os.SEEK_END)
         (work / "stall-firmware").touch()
-        wait_for(lambda: any(b"Isobront watchdog expired" in line for line in trace),
+        wait_for(lambda: any(EXPIRED.search(line) for line in trace),
                  25, "emulated firmware timer did not expire")
-        wait_for(lambda: any(b"Isobront watchdog hold watchdog " in line for line in trace),
+        wait_for(lambda: any(HOLD.search(line) for line in trace),
                  10, "rebooted Pico did not enter recovery before the guest warm reset")
         log("firmware_recovered_before_guest_reset")
     # A Pico reset takes the cartridge back to setup. A guest-only warm
@@ -171,7 +175,7 @@ def exercise_firmware(work, master, fifo, sample, command, log):
 
     recovered = wait_for(held, 70, "resumed Drives did not report retained watchdog evidence")
     log("firmware_recovered", report=recovered)
-    stalled = re.search(rb"Isobront watchdog stall command=(\d+) feed=(\d+)", artifact.read_bytes())
+    stalled = re.search(rb"(?:Isobront|VS) watchdog stall command=(\d+) feed=(\d+)", artifact.read_bytes())
     if not stalled or (recovered["saved_a"], recovered["saved_b"]) != tuple(map(int, stalled.groups())):
         raise RuntimeError("retained command/feed differ from firmware state at the stall")
     start = sample(master, {"diag": 1})["ms"]
@@ -179,7 +183,7 @@ def exercise_firmware(work, master, fifo, sample, command, log):
         return ((sample(master, {"diag": 1})["ms"] - start) & 0xffffffff) > before["limit_ms"]
     wait_for(survived, 30, "no progress through a full second watchdog interval")
     final = held()
-    if not final or artifact.read_bytes().count(b"Isobront watchdog expired") != 1:
+    if not final or len(EXPIRED.findall(artifact.read_bytes())) != 1:
         raise RuntimeError("firmware failed the repeat-reset check")
     log("firmware_hold_survived", report=final)
     print("PASS one firmware watchdog expiry, retained last command and feed, recovery hold across another interval")

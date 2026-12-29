@@ -13,7 +13,7 @@ from PIL import Image
 
 from ..gem_control import Desktop
 from .gem_cycle import hatari_command
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 from test_studio_hatari import stop
@@ -104,11 +104,11 @@ def cartridge(args):
     with boot(args, install) as (master, net, codec):
         desk = Desktop(master, codec)
         with Image.open(args.reference) as root, Image.open(args.studio_reference) as studio:
-            folder = root.crop((135, 119, 383, 128))
+            folder = root.crop(FIRST_FOLDER)
             name = studio.crop((355, 71, 422, 80))
         desk.send(["dclick 34 120"])
-        _, (x, y) = wait_for_picture(fifo, work, folder)
-        desk.send([f"dclick {x+306} {y-17}"])
+        _, (x, y) = find_folder(fifo, work, folder)
+        desk.send([f"dclick {x} {y}"])
         frame, (x, y) = wait_for_picture(fifo, work, name)
         frame.save(work/"before.png")
         (work/"exit.ini").write_text('savebin stack.bin "a7" #4\nsavebin memory.bin $0 $60000\ncpureg\n')

@@ -11,7 +11,7 @@ from PIL import Image
 from ..control import DESKS, PAGES, transact
 from ..gem_control import Desktop
 from .gem_cycle import hatari_command, sample, video_frame
-from .network_cycle import launch_studio
+from .network_cycle import FIRST_FOLDER, launch_studio
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -31,7 +31,7 @@ def run(args):
     with boot(args, lambda root: root.is_dir()) as (master, net, codec):
         usb, wlan = Desktop(master, codec), Desktop(net, codec)
         with Image.open(args.reference) as image:
-            label = image.crop((135, 119, 383, 128))
+            label = image.crop(FIRST_FOLDER)
         launch_studio(wlan, usb, net, fifo, work, label, args.studio_reference)
         rows = []
 

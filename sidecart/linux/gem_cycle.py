@@ -14,6 +14,7 @@ import tty
 
 from PIL import Image, ImageOps
 
+from ..emulator import mailbox
 from ..gem_control import Desktop
 from ..ports import replies
 from .cpu_trace import archive
@@ -36,6 +37,15 @@ def sample(fd, request):
         if record.get("diag") == request["diag"] and record.get("after") == request.get("after"):
             return record
     raise TimeoutError("no matching Drives diagnostic reply")
+
+
+# A plug-in from before the name Isobront reads the second variable.
+PTY_NAMES = ("ISOBRONT_EMUMD_PTY", "VS_EMUMD_PTY")
+STALL_NAMES = ("ISOBRONT_EMUMD_STALL_FILE", "VS_EMUMD_STALL_FILE")
+
+
+def serial_port(slave):
+    return dict.fromkeys(PTY_NAMES, os.ttyname(slave))
 
 
 def hatari_command(fifo, command):
@@ -161,9 +171,9 @@ def run(args):
         stack.callback(os.close, master)
         stack.callback(os.close, slave)
         tty.setraw(slave)
-        env.update(ISOBRONT_EMUMD_PTY=os.ttyname(slave), EMU_ROM4_DUMP=str(work / "rom4.bin"))
+        env.update(serial_port(slave), EMU_ROM4_DUMP=str(work / "rom4.bin"))
         if args.pico_watchdog_gate:
-            env["ISOBRONT_EMUMD_STALL_FILE"] = str(work / "stall-firmware")
+            env.update(dict.fromkeys(STALL_NAMES, str(work / "stall-firmware")))
         output = stack.enter_context((work / "hatari.log").open("w"))
         cpu_trace = work / "cpu-exceptions.raw"
         process = subprocess.Popen([*base, "--trace", "cpu_exception", "--trace-file", cpu_trace, "--md-option", f"flash={flash}", "--cmd-fifo", fifo,
@@ -242,7 +252,7 @@ def run(args):
                 accessory=digest(args.accessory), reference=digest(args.reference), capture=args.capture, fast_forward=args.fast_forward)
             # Firmware creates this mailbox before handing the machine to GEM.
             deadline = time.monotonic() + 75
-            while not (drive / "ISOCTRL/READY.IB1").exists():
+            while not mailbox(drive):
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("Drives did not initialize its GEMDRIVE mailbox")
                 time.sleep(.05)
@@ -351,7 +361,7 @@ def main():
                             ("firmware", "source tree produced by build.py"),
                             ("tos", "privately supplied TOS 1.00 ROM"),
                             ("bench", "atari-1040st checkout containing the remote codec"),
-                            ("disk", "six-file Isobront release floppy image"),
+                            ("disk", "six-file VS Studio release floppy image"),
                             ("accessory", "GEMCTL.ACC with the crash query"),
                             ("reference", "native 640x200 physical A: directory screenshot"),
                             ("work", "new results directory")):

@@ -15,9 +15,14 @@ from sidecart import emulator
 HERE = Path(__file__).resolve().parent
 
 
-def prepare(folder):
-    options=emulator.prepare(folder)
-    (folder / "C/ISOCTRL/REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
+def prepare(folder, mailbox="ISOCTRL"):
+    options=emulator.prepare(folder, mailbox)
+    if mailbox == "VSCTRL":
+        # A card that went back to old firmware still has the mark of the new one.
+        mark, content = emulator.MAILBOXES["ISOCTRL"]
+        (folder / "C/ISOCTRL").mkdir()
+        (folder / "C/ISOCTRL" / mark).write_bytes(content)
+    (folder / "C" / mailbox / "REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
     return options
 
 

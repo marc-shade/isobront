@@ -4,7 +4,7 @@ Run the same 68000 cartridge program used on the bench, boot TOS, and operate GE
 
 ## Build
 
-Use a C compiler, CMake, Git, Python 3, pkg-config, SDL2 and the development files for zlib, libpng, GLib and libslirp. The desktop check also needs mtools, Pillow, the bench's Atari codec and an operator-supplied ROM. From the VS Studio control checkout, run the following with the file locations for your bench.
+Use a C compiler, CMake, Git, Python 3, pkg-config, SDL2 and the development files for zlib, libpng, GLib and libslirp. The desktop check also needs mtools, Pillow, the bench's Atari codec and an operator-supplied ROM. From the Isobront control checkout, run the following with the file locations for your bench.
 
 ```sh
 python3 sidecart/linux/build.py --guest "$ATARI_CART_BIN" --output "$DRIVES_BUILD"

@@ -14,7 +14,7 @@ from PIL import Image
 
 from ..gem_control import Desktop
 from .gem_cycle import hatari_command, sample
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -125,12 +125,12 @@ def run(args):
                 raise ValueError("no GEM status after refusing the frame")
             read_log("decline-return")
         with Image.open(args.reference) as ref, Image.open(args.studio_reference) as example:
-            label = ref.crop((135, 119, 383, 128))
+            label = ref.crop(FIRST_FOLDER)
             icon = example.crop((355, 71, 422, 80))
         usb.send(["dclick 34 120"])
-        screen, (x, y) = wait_for_picture(fifo, work, label)
+        screen, (x, y) = find_folder(fifo, work, label)
         screen.save(work/"root.png")
-        radio.send([f"dclick {x+306} {y-17}"])
+        radio.send([f"dclick {x} {y}"])
         screen, _ = wait_for_picture(fifo, work, icon)
         screen.save(work/"folder.png")
         calls, owners, frames = read_log("folders")

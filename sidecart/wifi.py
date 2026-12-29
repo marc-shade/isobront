@@ -13,7 +13,10 @@ import time
 
 DEFAULT_PORT = 41680
 CIPHER = "PSK-AES128-GCM-SHA256"
-IDENTITY = "isobront"
+# Firmware from before the name Isobront knows only the second one.
+IDENTITIES = ("isobront", "vs-studio")
+# Names of the variable with the key. The second one is from before the new name.
+KEY_NAMES = ("ISOBRONT_WIFI_PSK", "VS_STUDIO_WIFI_PSK")
 
 
 def address(value):
@@ -33,10 +36,20 @@ def address(value):
     return host, number
 
 
-def client_context():
-    encoded = os.environ.get("ISOBRONT_WIFI_PSK", "")
+def forget_key(environment):
+    """Remove the key, and the name of a file with it, from what a program passes on."""
+    for name in KEY_NAMES:
+        environment.pop(name, None)
+        environment.pop(name + "_FILE", None)
+
+
+def client_context(identity=IDENTITIES[0]):
+    # The old name counts only when the new one is not set at all. A new one with
+    # a mistake is reported, never replaced by a key that may be out of use.
+    name = next((name for name in KEY_NAMES if name in os.environ), KEY_NAMES[0])
+    encoded = os.environ.get(name, "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", encoded):
-        raise ValueError("ISOBRONT_WIFI_PSK must contain exactly 64 hex digits")
+        raise ValueError(f"{name} must contain exactly 64 hex digits")
     if not getattr(ssl, "HAS_PSK", False):
         raise RuntimeError("--wifi requires Python 3.13+ with OpenSSL PSK support")
     key = bytes.fromhex(encoded)
@@ -46,7 +59,7 @@ def client_context():
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     ctx.set_ciphers(CIPHER)
-    ctx.set_psk_client_callback(lambda hint: (IDENTITY, key))
+    ctx.set_psk_client_callback(lambda hint: (identity, key))
     return ctx
 
 
@@ -82,24 +95,41 @@ class WifiTarget:
 
     def __init__(self, endpoint):
         self.endpoint = endpoint
-        self.context = client_context()
+        # The identity that the cartridge accepted last comes first.
+        self.contexts = [client_context(identity) for identity in IDENTITIES]
+
+
+def dial(target, deadline):
+    """Open one TLS session. Nothing but a refused identity leads to a second try."""
+    last_error = None
+    for family, kind, proto, _, addr in resolve(target.endpoint, deadline):
+        for context in tuple(target.contexts):
+            with socket.socket(family, kind, proto) as sock:
+                sock.settimeout(remaining(deadline))
+                try:
+                    sock.connect(addr)
+                except OSError as exc:
+                    last_error = exc
+                    break
+                sock.settimeout(remaining(deadline))
+                try:
+                    tls = context.wrap_socket(sock)
+                except ssl.SSLError as exc:
+                    # The cartridge sends this alert before the handshake is over,
+                    # so it cannot have received a command.
+                    if (exc.reason != "TLSV1_ALERT_UNKNOWN_PSK_IDENTITY"
+                            or context is target.contexts[-1]):
+                        raise
+                    continue
+            target.contexts.remove(context)
+            target.contexts.insert(0, context)
+            return tls
+    raise last_error or ConnectionError("Wi-Fi host has no stream address")
 
 
 @contextmanager
 def wifi_connection(endpoint, timeout=5):
     target = endpoint if isinstance(endpoint, WifiTarget) else WifiTarget(endpoint)
-    deadline = time.monotonic() + timeout
-    last_error = None
-    for family, kind, proto, _, addr in resolve(target.endpoint, deadline):
-        with socket.socket(family, kind, proto) as sock:
-            sock.settimeout(remaining(deadline))
-            try:
-                sock.connect(addr)
-            except OSError as exc:
-                last_error = exc
-                continue
-            sock.settimeout(remaining(deadline))
-            with target.context.wrap_socket(sock) as tls:
-                yield tls
-            return
-    raise last_error or ConnectionError("Wi-Fi host has no stream address")
+    # One time limit covers the address, both identities and both handshakes.
+    with dial(target, time.monotonic() + timeout) as tls:
+        yield tls

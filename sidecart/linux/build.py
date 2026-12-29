@@ -69,7 +69,7 @@ def main():
     parser.add_argument("--watchdog", action="store_true", help="include the emulated runtime watchdog")
     parser.add_argument("--wifi-sdk", type=Path, help="enable the production station and TLS service using this pinned Pico SDK")
     parser.add_argument("--signal", action="store_true", help="enable manual USB radio diagnostics in the Wi-Fi watchdog plugin")
-    parser.add_argument("--trap-check", action="store_true", help="use the Trap 1 BOOT.BIN with GEMDOS frame records")
+    parser.add_argument("--trap-check", action="store_true", help="use the Trap 2 BOOT.BIN with GEMDOS frame records")
     parser.add_argument("--trace-protocol", action="store_true",
                         help="log host parser timeouts and checksum failures to Hatari stderr")
     args = parser.parse_args()

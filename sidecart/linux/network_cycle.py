@@ -16,10 +16,11 @@ import tty
 
 from PIL import Image
 from sidecart.control import transact, wait_ready
+from sidecart.emulator import mailbox
 from sidecart.gem_control import Desktop
 from sidecart.ports import client
-from sidecart.wifi import wifi_connection
-from sidecart.linux.gem_cycle import investigate, sample, video_frame
+from sidecart.wifi import forget_key, wifi_connection
+from sidecart.linux.gem_cycle import PTY_NAMES, investigate, sample, serial_port, video_frame
 from test_studio_hatari import stop
 
 
@@ -40,6 +41,12 @@ def prepare_flash(firmware, seed):
         start = values[name] + settings.KEY + settings.TYPE
         flash[start:start + settings.VALUE] = value.ljust(settings.VALUE, b"\0")
     return flash
+
+
+def key_file(sd, firmware):
+    """Where this plug-in looks for the key. One from before the name Isobront knows only VSNET.KEY."""
+    plugin = (firmware / "build/drives-emulator.mdfw").read_bytes()
+    return sd / ("ISONET.KEY" if b"ISONET.KEY" in plugin else "VSNET.KEY")
 
 
 def active_header(frame, header):
@@ -83,13 +90,39 @@ def wait_for_picture(fifo, work, pattern):
     raise TimeoutError("GEM did not paint the expected directory text")
 
 
-def launch_studio(folder_desk, program_desk, network, fifo, work, folder_labels, disk_reference):
+# Text below the first folder, AUTO, in the reference picture of C.
+FIRST_FOLDER = (135, 119, 160, 128)
+
+
+def folder_offset(root, name="VSSTUDIO"):
+    """Count from the first folder to another one, in pixels of an icon window.
+
+    GEM shows the folders first, by name, eight in a row. Old firmware adds
+    VSCTRL to them and new firmware adds ISOCTRL, so the place is not fixed.
+    """
+    folders = sorted(path.name.upper() for path in root.iterdir() if path.is_dir())
+    row, column = divmod(folders.index(name), 8)
+    return 72 * column, 40 * row
+
+
+def find_folder(fifo, work, first, name="VSSTUDIO"):
+    """Wait for the window of C and return its picture and the middle of one folder."""
+    picture, (x, y) = wait_for_picture(fifo, work, first)
+    right, down = folder_offset(work/"sd/hd", name)
+    x, y = x + 18 + right, y - 17 + down
+    end = time.monotonic() + 10
+    while len(picture.crop((x-12, y-8, x+12, y+8)).getcolors()) < 2:
+        if time.monotonic() >= end:
+            raise TimeoutError(f"GEM did not paint the folder {name}")
+        picture = video_frame(fifo, work)
+    return picture, (x, y)
+
+
+def launch_studio(folder_desk, program_desk, network, fifo, work, first_folder, disk_reference):
     folder_desk.send(["dclick 34 120"])
-    picture, (x, y) = wait_for_picture(fifo, work, folder_labels)
+    picture, (x, y) = find_folder(fifo, work, first_folder)
     picture.save(work/"root-files.png")
-    # The bench's alphabetized folder row begins AUTO, REMOTE, STUDIO2,
-    # ISOCTRL, VSSTUDIO. Use the visible text to place the folder gesture.
-    folder_desk.send([f"dclick {x+306} {y-17}"])
+    folder_desk.send([f"dclick {x} {y}"])
     with Image.open(disk_reference) as disk:
         prg_name = disk.crop((355, 71, 422, 80))
     picture, (x, y) = wait_for_picture(fifo, work, prg_name)
@@ -100,9 +133,9 @@ def launch_studio(folder_desk, program_desk, network, fifo, work, folder_labels,
         raise RuntimeError(f"Studio launched on {state['page']}")
 
 
-def check_studio(master, network, codec, fifo, work, folder_labels, disk_reference, dwell, record, midi=None):
+def check_studio(master, network, codec, fifo, work, first_folder, disk_reference, dwell, record, midi=None):
     usb, wlan = Desktop(master, codec), Desktop(network, codec)
-    launch_studio(wlan, usb, network, fifo, work, folder_labels, disk_reference)
+    launch_studio(wlan, usb, network, fifo, work, first_folder, disk_reference)
     for port, op, page in ((master, "A", "Arrange"), (network, "T", "Tracks")):
         if transact(port, op, (), None)["page"] != page:
             raise RuntimeError(f"Studio did not switch to {page}")
@@ -197,7 +230,7 @@ def check_menu_capture(usb, wlan, fifo, work, record):
     print("PASS USB and TLS captured the open File menu, matched Hatari video and dismissed it remotely")
 
 
-def check_wifi_only(guest, endpoint, codec, fifo, work, folder_labels, disk_reference, rounds, record):
+def check_wifi_only(guest, endpoint, codec, fifo, work, first_folder, disk_reference, rounds, record):
     record("wifi_only_start", pid=guest.pid, port=endpoint[1])
     deadline = time.monotonic() + 110
     last_error = None
@@ -220,7 +253,7 @@ def check_wifi_only(guest, endpoint, codec, fifo, work, folder_labels, disk_refe
         desk = Desktop(tls, codec)
         if desk.send(["crash"])[1].get("crash") != {"present": False}:
             raise RuntimeError("cold boot began with a TOS crash record")
-        launch_studio(desk, desk, tls, fifo, work, folder_labels, disk_reference)
+        launch_studio(desk, desk, tls, fifo, work, first_folder, disk_reference)
         record("wifi_studio_launch", page="Tracks")
 
     for index in range(1, rounds + 1):
@@ -256,27 +289,29 @@ def exercise(args):
     home = work / "home"
     home.mkdir()
     fifo = work / "hatari.fifo"
-    entries = len(list(args.drive.iterdir()))
     with Image.open(args.reference) as image:
         # From C-1.png in the prior four-open comparison with the bench DESKTOP.INF.
-        header = image.crop((120, 75, 410, 85))
-        folder_labels = image.crop((135, 119, 383, 128))
+        # The firmware can add a folder and a file. Take only the words
+        # between the two counts of "19107 bytes used in 7 items."
+        header = image.crop((170, 75, 274, 85))
+        first_folder = image.crop(FIRST_FOLDER)
     with ExitStack() as stack:
-        key_path = sd / "VSNET.KEY"
+        key_path = key_file(sd, args.firmware)
         with os.fdopen(os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
             stack.callback(key_path.unlink)
             stream.write(key.hex())
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/"config"),
                    SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         if args.wifi_only:
-            env.pop("ISOBRONT_EMUMD_PTY", None)
+            for name in PTY_NAMES:
+                env.pop(name, None)
         else:
             master, slave = os.openpty()
             stack.callback(os.close, master)
             stack.callback(os.close, slave)
             tty.setraw(slave)
-            env["ISOBRONT_EMUMD_PTY"] = os.ttyname(slave)
-        env.pop("ISOBRONT_WIFI_PSK", None)
+            env.update(serial_port(slave))
+        forget_key(env)
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
@@ -309,7 +344,7 @@ def exercise(args):
         if args.wifi_only:
             try:
                 check_wifi_only(guest, ("127.0.0.1", port), remote, fifo, work,
-                                folder_labels, args.studio_reference, args.rounds, record)
+                                first_folder, args.studio_reference, args.rounds, record)
             except Exception as error:
                 record("failure", error=str(error))
                 raise
@@ -318,7 +353,7 @@ def exercise(args):
         while time.monotonic() < deadline:
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode} during boot")
-            if (sd/"hd/ISOCTRL/READY.IB1").exists():
+            if mailbox(sd/"hd"):
                 try:
                     state = sample(master, {"diag": 1})
                 except TimeoutError:
@@ -332,6 +367,7 @@ def exercise(args):
         clean = {"present": False}
         if desk.send(["crash"])[1]["crash"] != clean:
             raise RuntimeError("cold boot began with a TOS fault record")
+        entries = len(list((sd/"hd").iterdir()))
         record("boot", pid=guest.pid, endpoint=port, root_entries=entries)
         if args.menu_screen:
             try:
@@ -349,7 +385,7 @@ def exercise(args):
                 record("offline_connection", error=type(error).__name__)
             before = sample(master, {"diag": 1})
             desk.send(["dclick 34 120"])
-            picture, _ = wait_for_picture(fifo, work, folder_labels)
+            picture, _ = wait_for_picture(fifo, work, first_folder)
             picture.save(work/"offline-directory.png")
             after = sample(master, {"diag": 1})
             if search_counts(master, before["drive_seq"], after["drive_seq"]) != (1, entries):
@@ -391,7 +427,7 @@ def exercise(args):
                         if closer.fetch(token, "screen", 32034) != left:
                             raise ValueError("transports returned different GEM framebuffers")
                     x, y = location
-                    closer.send([f"click {x+4} {y-6} l"])
+                    closer.send([f"click {x-46} {y-6} l"])
                     end = time.monotonic() + 10
                     while active_header(video_frame(fifo, work), header):
                         if time.monotonic() >= end:
@@ -415,7 +451,7 @@ def exercise(args):
                         raise RuntimeError("operator relay did not start")
                     time.sleep(.05)
                 with client(directory) as network:
-                    check_studio(master, network, remote, fifo, work, folder_labels,
+                    check_studio(master, network, remote, fifo, work, first_folder,
                                  args.studio_reference, args.studio_seconds, record, midi)
                 relay.terminate()
                 if relay.wait(timeout=5) or directory.exists():

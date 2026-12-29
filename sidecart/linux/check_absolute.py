@@ -11,7 +11,7 @@ from PIL import Image
 
 from ..gem_control import Desktop
 from .gem_cycle import hatari_command
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 from test_studio_hatari import stop
@@ -86,11 +86,11 @@ def run(args):
     with boot(args, install) as (master, tls, codec):
         usb, net = Desktop(master, codec), Desktop(tls, codec)
         with Image.open(args.reference) as root, Image.open(args.studio_reference) as studio:
-            root_text = root.crop((135, 119, 383, 128))
+            root_text = root.crop(FIRST_FOLDER)
             name = studio.crop((355, 71, 422, 80))
         usb.send(["dclick 34 120"])
-        _, (x, y) = wait_for_picture(fifo, work, root_text)
-        usb.send([f"dclick {x+306} {y-17}"])
+        _, (x, y) = find_folder(fifo, work, root_text)
+        usb.send([f"dclick {x} {y}"])
         frame, (x, y) = wait_for_picture(fifo, work, name)
         frame.save(work / "before.png")
         # --trace gemdos occupies the cartridge slot. Observe the trap and

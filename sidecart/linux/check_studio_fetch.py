@@ -13,7 +13,7 @@ from ..gem_control import Desktop
 from ..tos_records import decode
 from .check_tos_exits import history, observe
 from .gem_cycle import hatari_command, sample, video_frame
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -69,11 +69,11 @@ def match(args, change):
         if desktop.send(["crash"])[1]["crash"] != {"present": False}:
             raise ValueError("expected no previous exception")
         with Image.open(args.reference) as root, Image.open(args.studio_reference) as studio:
-            folder = root.crop((135, 119, 383, 128))
+            folder = root.crop(FIRST_FOLDER)
             label = studio.crop((355, 71, 422, 80))
         desktop.send(["dclick 34 120"])
-        _, (x, y) = wait_for_picture(fifo, work, folder)
-        desktop.send([f"dclick {x+306} {y-17}"])
+        _, (x, y) = find_folder(fifo, work, folder)
+        desktop.send([f"dclick {x} {y}"])
         screen, (x, y) = wait_for_picture(fifo, work, label)
         screen.save(work / "before.png")
         actions = f"savebin original.bin #{entry} #{len(expected)}\n"

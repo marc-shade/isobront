@@ -2,9 +2,9 @@
 
 The [1040ST bench status](../diagnostics/BENCH-STATUS.md) records the physical launch and directory failures, the comparison runs, and the next hardware test.
 
-The private control disk boots from the emulated A: drive. For local mouse, keyboard and MIDI, load VSTUDIO.PRG in ST Medium. Session (4) shows the reported MIDI model, the replying device ID and the measured identity round trip in milliseconds. Identify broadcasts another inquiry. Studio measures from sending the inquiry to parsing the complete reply using the Atari's 200 Hz clock.
+The private control disk boots from the emulated A: drive. For local mouse, keyboard and MIDI, load ISOBRONT.PRG in ST Medium. Session (4) shows the reported MIDI model, the replying device ID and the measured identity round trip in milliseconds. Identify broadcasts another inquiry. Studio measures from sending the inquiry to parsing the complete reply using the Atari's 200 Hz clock.
 
-For Linux control, the separate Pico W firmware adds a USB serial port during emulation. Enable GEMDRIVE on the letter used to build the disk. Its setup menu continues to offer USB mass storage. The emulator writes its own mailbox in the VSCTRL subdirectory of the chosen GEMDRIVE root. Codex, Claude Code and a shell use the same local client. Run these commands from the repository root. Use Python 3. Open the cartridge tty directly or use a Studio endpoint shared by its operator. PNG export also uses Pillow.
+For Linux control, the separate Pico W firmware adds a USB serial port during emulation. Enable GEMDRIVE on the letter used to build the disk. Its setup menu continues to offer USB mass storage. The emulator writes its own mailbox in the ISOCTRL subdirectory of the chosen GEMDRIVE root. Codex, Claude Code and a shell use the same local client. Run these commands from the repository root. Use Python 3. Open the cartridge tty directly or use a Studio endpoint shared by its operator. PNG export also uses Pillow.
 
 ```sh
 python3 build_studio.py --sidecart-control C
@@ -16,21 +16,21 @@ python3 sidecart/control.py --tty /dev/ttyACM0 screen /tmp/studio.png
 For Claude Code or another client with a private device namespace, start the relay once in the host terminal. Give it a new directory under your home or workspace. Only the operator can open its two pipes. The relay holds the serial port while running and validates Studio's protocol before forwarding requests.
 
 ```sh
-python3 sidecart/relay.py --tty /dev/ttyACM0 --directory "$HOME/vs-studio-link"
+python3 sidecart/relay.py --tty /dev/ttyACM0 --directory "$HOME/isobront-link"
 ```
 
 If the operator needs elevated access to open the tty on ai-lab, launch that same relay with `sudo -n /usr/bin/python3`. It drops back to the invoking user before creating the endpoint. Either agent can then use the following commands in its normal shell.
 
 ```sh
-python3 sidecart/control.py --link "$HOME/vs-studio-link" info
-python3 sidecart/control.py --link "$HOME/vs-studio-link" screen /tmp/studio.png
+python3 sidecart/control.py --link "$HOME/isobront-link" info
+python3 sidecart/control.py --link "$HOME/isobront-link" screen /tmp/studio.png
 ```
 
 When both relays serve **the same cartridge**, Codex, Claude Code and the operator can use the same two directories. Set `ATARI_BENCH` to the local atari-1040st checkout. Use the first command at the GEM desktop and the second with Studio open.
 
 ```sh
-python3 sidecart/gem_control.py --links "$HOME/vs-studio-link" "$HOME/vs-wifi-link" --bench "$ATARI_BENCH" status
-python3 sidecart/control.py --links "$HOME/vs-studio-link" "$HOME/vs-wifi-link" state
+python3 sidecart/gem_control.py --links "$HOME/isobront-link" "$HOME/isobront-wifi-link" --bench "$ATARI_BENCH" status
+python3 sidecart/control.py --links "$HOME/isobront-link" "$HOME/isobront-wifi-link" state
 ```
 
 The first directory is preferred. Reverse them to prefer Wi-Fi. The client reserves both available endpoints for the command and stops if another operator holds either lock. It asks the Pico for a fresh poll count before sending input. A missing or unresponsive preferred relay lets the client try the second one during this check. The counter shows the link can reach the Pico. Only a reply from GEM or Studio confirms the Atari responded. The client writes its selection to standard error and leaves the JSON reply on standard output.
@@ -69,11 +69,11 @@ In a TOS 1.00 Hatari cold-start comparison with an empty A and a mounted C, the 
 
 ### Launch Studio when Drives boots
 
-On the physical 1040ST, the December 6 test reached the GEM desktop with the launcher renamed to `C:\AUTO\STARTGEM.OFF`. Starting the same Studio build (`87d32c1`) by hand from `C:\VSSTUDIO` displayed live fader levels and then dropped back to GEM with two bombs. Leave the launcher disabled on this bench while diagnosing the manual-launch fault.
+On the physical 1040ST, the December 6 test reached the GEM desktop with the launcher renamed to `C:\AUTO\STARTGEM.OFF`. Starting the same Studio build (`87d32c1`) by hand from `C:\ISOBRONT` displayed live fader levels and then dropped back to GEM with two bombs. Leave the launcher disabled on this bench while diagnosing the manual-launch fault.
 
 The same PRG and RSC on virtual A: produced three bombs. The crash reader showed exception `$03`, saved PC `$000149FA`, and access address `$00014A05`. A subsequent physical load check of that disk passed for the file and for the relocated TEXT and DATA segments. To repeat the check, run `python3 diagnostics/build_loadcheck.py VSCHECK.ST LOADCHK.TOS` from the repository root and open the resulting checker in GEM with the tested image mounted as A:. The checker loads Studio as a child and stops before its first instruction. The displayed TEXT base belongs to that diagnostic load.
 
-With the control build and its RSC in `C:\VSSTUDIO`, a TOS 1.00 setup can use STARTGEM in `C:\AUTO`. Put the path `C:\VSSTUDIO\VSTUDIO.PRG` on the first line of `C:\STARTGEM.INF` with a CRLF line ending. The boot C volume must also contain the Medium desktop settings. Choose **Drives + Studio Controls** in Booster. Any Drives profile booting the same C volume also runs that AUTO folder. To restore the ordinary desktop startup, rename `C:\AUTO\STARTGEM.PRG` to `STARTGEM.OFF`.
+With the control build and its RSC in `C:\ISOBRONT`, a TOS 1.00 setup can use STARTGEM in `C:\AUTO`. Put the path `C:\ISOBRONT\ISOBRONT.PRG` on the first line of `C:\STARTGEM.INF` with a CRLF line ending. The boot C volume must also contain the Medium desktop settings. Choose **Drives + Studio Controls** in Booster. Any Drives profile booting the same C volume also runs that AUTO folder. To restore the ordinary desktop startup, rename `C:\AUTO\STARTGEM.PRG` to `STARTGEM.OFF`.
 
 Bring your own STARTGEM program. The TOS 1.00 emulator test used a 974-byte copy with SHA-256 `f25a81fca2e55e316b0a6c3759a991348caae7ca18caf9b877508d10b433b182`.
 
@@ -81,9 +81,9 @@ Bring your own STARTGEM program. The TOS 1.00 emulator test used a 974-byte copy
 
 ```sh
 python3 sidecart/build_firmware.py --output /path/to/new/output
-python3 test_studio_hatari.py --disk VSCTRL.ST --rom /path/to/tos.img --identity
-python3 test_studio_hatari.py --disk VSCTRL.ST --rom /path/to/tos.img --sidecart-control
-python3 test_virtual_vs.py --disk VSCTRL.ST --rom /path/to/tos.img --sync Clock
+python3 test_studio_hatari.py --disk ISOCTRL.ST --rom /path/to/tos.img --identity
+python3 test_studio_hatari.py --disk ISOCTRL.ST --rom /path/to/tos.img --sidecart-control
+python3 test_virtual_vs.py --disk ISOCTRL.ST --rom /path/to/tos.img --sync Clock
 ```
 
 The firmware builder uses the pinned Drives Emulator v1.2.0 tag, vasm, vlink, the Arm bare-metal toolchain, CMake and Pico SDK dependencies. It accepts the existing PICO_SDK_PATH, PICO_EXTRAS_PATH and FATFS_SDK_PATH when their revisions match the upstream submodules. PICOTOOL_OVERRIDE_DIR can point to an installed picotool. The output contains a Booster manifest and UF2 with a separate app UUID. The builder checks every UF2 block against the linked binary and application flash range.
@@ -93,22 +93,22 @@ The running desktop client sends a canonical JSON line containing a random reque
 To operate the virtual pair interactively, launch it with a new bench directory:
 
 ```sh
-/usr/bin/python3 virtual_vs.py --disk VSCTRL.ST --rom /path/to/tos.img --run-dir /tmp/my-vs-bench --sidecart-control
+/usr/bin/python3 virtual_vs.py --disk ISOCTRL.ST --rom /path/to/tos.img --run-dir /tmp/my-vs-bench --sidecart-control
 ```
 
-Once GEM opens, launch VSTUDIO.PRG from the emulated A drive. Pass `--link /tmp/my-vs-bench/studio.link` to the same client. Each bench has its own writable disk copy, virtual recorder and mailbox. To run the paired workflows over this path, add `--sidecart-control` to `test_virtual_vs.py`.
+Once GEM opens, launch ISOBRONT.PRG from the emulated A drive. Pass `--link /tmp/my-vs-bench/studio.link` to the same client. Each bench has its own writable disk copy, virtual recorder and mailbox. To run the paired workflows over this path, add `--sidecart-control` to `test_virtual_vs.py`.
 
 The Hatari control gate runs the same C request dispatcher with a POSIX serial and filesystem adapter. It boots the Atari program, checks the rendered pages, sends local input, exercises prompt handling, monitors virtual VS-1680 MIDI traffic and measures Linux-injected Play and Stop keys to virtual recorder dispatch.
 
 For a standalone installation, copy the matching UF2 and JSON files to the microSD card's `/apps` directory and select the new app in Booster. Keep the stock Drives Emulator installed to return to its original settings. Use a separate `.ST.RW` disk image when saving Atari sessions on the emulated floppy. [SidecarTridge firmware packaging](https://docs.sidecartridge.com/sidecartridge-multidevice/programming/)
 
-On the physical bench, Booster listed the separate app and the SC1224 displayed its `v1.2.0-vsctl1` setup screen. Its first setup used GEMDRIVE C: and an empty drive A. Press Space during the countdown, press A to select the control image, then press E to reach GEM. Connect the Pico USB cable to Linux and open the control build of VS Studio.
+On the physical bench, Booster listed the separate app and the SC1224 displayed its `v1.2.0-vsctl1` setup screen. Its first setup used GEMDRIVE C: and an empty drive A. Press Space during the countdown, press A to select the control image, then press E to reach GEM. Connect the Pico USB cable to Linux and open the control build of Isobront.
 
 The expanded firmware identifies as `Drives + Studio Controls`, version `v1.2.0-vsctl2`. Use its matching PRG. It has a separate Booster UUID from the first USB build. On this bench, boot Booster with Pico USB disconnected and reconnect USB once Drives is running.
 
 Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge returned a matching `expired` reply to `state`. The client's default six-second timeout allows that reply to arrive after the five-second guest deadline.
 
-The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUDIO.RSC` alongside it and GEMDRIVE C: mapped to `/hd`. In ST Medium, ai-lab sent `state`, `arrange`, `tracks` and `state` through `/dev/ttyACM0`. All four client invocations exited 0. Studio reported Tracks, Arrange, Tracks and Tracks, with strip 1, bank 1 and track 1 throughout. Marc confirmed the change on the Atari and the camera showed the Tracks mixer afterward. The bench used `sudo -n` to open the serial device.
+The 1040ST also ran the control build from `C:\ISOBRONT\ISOBRONT.PRG` with `ISOBRONT.RSC` alongside it and GEMDRIVE C: mapped to `/hd`. In ST Medium, ai-lab sent `state`, `arrange`, `tracks` and `state` through `/dev/ttyACM0`. All four client invocations exited 0. Studio reported Tracks, Arrange, Tracks and Tracks, with strip 1, bank 1 and track 1 throughout. Marc confirmed the change on the Atari and the camera showed the Tracks mixer afterward. The bench used `sudo -n` to open the serial device.
 
 ### Cable-free GEM and Studio control
 
@@ -118,21 +118,32 @@ The USB and Wi-Fi packages reserve the RAM-backed cartridge ROM at link time. Th
 
 On a freshly formatted control card, copy the Wi-Fi build's matching `<uuid>.json` and `<uuid>.uf2` into `/apps` using the local reader. Include both in the card read-back alongside `/hd/GEMCTL.ACC` and the Studio files. Booster reads its app list from the inserted card, so check that the Wi-Fi app is listed and boots while the card is still keyless.
 
-The firmware reads a 32-byte pre-shared key as 64 hex digits in `/VSNET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager serves the entire card without authentication.
+The firmware reads a 32-byte pre-shared key as 64 hex digits in `/ISONET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager serves the entire card without authentication.
 
-With one card, power down the Atari, disconnect Pico USB and put the existing card in a trusted local reader. Keep its files and filesystem intact. The operator supplies `VSNET.KEY` at the card root and the matching key to the Linux relay. Eject the card cleanly, return it to the unpowered cartridge and boot the selected Drives app with SELECT released. Leave Pico USB disconnected through setup, which supports USB mass storage. Before using Booster or File Manager again, remove the key file from the card using the trusted reader and keep the matching secret on the host. If using separate cards, switch to the keyless maintenance card instead. Power down before each card change.
+With one card, power down the Atari, disconnect Pico USB and put the existing card in a trusted local reader. Keep its files and filesystem intact. The operator supplies `ISONET.KEY` at the card root and the matching key to the Linux relay. Eject the card cleanly, return it to the unpowered cartridge and boot the selected Drives app with SELECT released. Leave Pico USB disconnected through setup, which supports USB mass storage. Before using Booster or File Manager again, remove the key file (`ISONET.KEY`, and `VSNET.KEY` if it is there) from the card using the trusted reader and keep the matching secret on the host. If using separate cards, switch to the keyless maintenance card instead. Power down before each card change.
 
-On Linux, the operator supplies the matching key through `VS_STUDIO_WIFI_PSK` in the relay's environment. Use Python 3.13 or newer with OpenSSL PSK support. Set `PICO_HOST` to the Pico's station address. The relay opens one outbound connection and gives both agents a local FIFO directory.
+Firmware from before the name Isobront uses the folder `VSCTRL` and the key file `/VSNET.KEY`. To update a card, keep this order:
+
+1. Put the new Studio program on the card. It works with old and new firmware.
+2. Look at the root of the card in the trusted reader. Remove an `ISONET.KEY` that you did not put there.
+3. Install the new firmware. It makes the folder `ISOCTRL` and removes the mark `VSCTRL/READY.VS1`. An old Studio program has no remote control from then on. GEM control stays.
+4. Rename `VSNET.KEY` to `ISONET.KEY`, or leave it. The new firmware reads the old file while there is no new one.
+
+Do not put `ISONET.KEY` on a card with old firmware. That firmware does not read it, and it does not keep the file from the Atari when the virtual drive is the whole card. A damaged or empty `ISONET.KEY` leaves Wi-Fi off. The old file is not used then. To go back to old firmware, take `ISONET.KEY` off the card and put `VSNET.KEY` there.
+
+The Linux side works with both firmwares. It reads `VS_STUDIO_WIFI_PSK` while `ISOBRONT_WIFI_PSK` is not set. Log files from before stay in `~/.local/state/vs-studio`.
+
+On Linux, the operator supplies the matching key through `ISOBRONT_WIFI_PSK` in the relay's environment. Use Python 3.13 or newer with OpenSSL PSK support. Set `PICO_HOST` to the Pico's station address. The relay opens one outbound connection and gives both agents a local FIFO directory.
 
 ```sh
-python3 sidecart/relay.py --wifi "$PICO_HOST" --directory "$HOME/vs-wifi-link" --pico-stats
+python3 sidecart/relay.py --wifi "$PICO_HOST" --directory "$HOME/isobront-wifi-link" --pico-stats
 ```
 
 From a separate terminal, either agent can run these commands.
 
 ```sh
-python3 sidecart/gem_control.py --bench "$ATARI_BENCH" --link "$HOME/vs-wifi-link" status
-python3 sidecart/control.py --link "$HOME/vs-wifi-link" info
+python3 sidecart/gem_control.py --bench "$ATARI_BENCH" --link "$HOME/isobront-wifi-link" status
+python3 sidecart/control.py --link "$HOME/isobront-wifi-link" info
 ```
 
 Run the first command with GEM active and the second with Studio active. The relay authenticates to the Pico and exposes its pipes to the operator. Clients using the pipes need no key. A direct client can also use `--wifi` when the relay is closed.
@@ -163,7 +174,7 @@ Each mailbox remembers the IDs of the last 128 superseded inputs across both lin
 
 #### Check reception while keeping GEM open
 
-The optional **Drives + GEM Signal** application (`v1.2.0-signal6`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+The optional **Drives + GEM Signal** application (`v1.2.0-signal7`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
 
 #### Recover an earlier TOS exception
 
@@ -182,7 +193,7 @@ When GEMDRIVE receives the Atari's reset command, the Pico cancels both pending 
 With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
 
 ```sh
-python3 -B sidecart/gem_control.py --link "$HOME/vs-studio-link" signal
+python3 -B sidecart/gem_control.py --link "$HOME/isobront-link" signal
 ```
 
 The command makes one request. A successful response has `source=pico`, a negative `rssi_dbm`, the Drives quality label, the Pico uptime in `ms` and the time spent reading the radio in `sample_ms`. A reading closer to zero means stronger reception. Compare several readings before and after changing access point placement. Check for relay reconnects separately. A momentary signal value cannot identify the cause of a disconnect or a TOS fault.
@@ -195,32 +206,32 @@ See [the emulator checks](linux/README.md#signal-diagnostic) before any test on 
 
 ## GEM desktop control
 
-The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog4`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog6`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
 Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
-Start the existing private relay or use `--tty` directly. Set `ATARI_BENCH` to the atari-1040st checkout for its RC1 keyboard and screen codecs. Run the client from the VS Studio checkout.
+Start the existing private relay or use `--tty` directly. Set `ATARI_BENCH` to the atari-1040st checkout for its RC1 keyboard and screen codecs. Run the client from the Isobront checkout.
 
 ```sh
 export ATARI_BENCH=/data/projects/atari-1040st
-python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" status
-python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.png
-python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" crash
+python3 sidecart/gem_control.py --link "$HOME/isobront-link" status
+python3 sidecart/gem_control.py --link "$HOME/isobront-link" screen /tmp/gem.png
+python3 sidecart/gem_control.py --link "$HOME/isobront-link" crash
 ```
 
 Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
 
-On the physical 1040ST, a double-click on drive C: returned an acknowledgement and the desktop stayed closed. Selecting the icon and choosing **File → Open** worked for the drive, the VSSTUDIO folder and the program. The following batch opened the selected target on the English TOS 1.00 desktop in ST Medium. Set `X` and `Y` to the center of the target icon in a fresh native screenshot. On another desktop layout, check the positions of File and Open first.
+On the physical 1040ST, a double-click on drive C: returned an acknowledgement and the desktop stayed closed. Selecting the icon and choosing **File → Open** worked for the drive, the ISOBRONT folder and the program. The following batch opened the selected target on the English TOS 1.00 desktop in ST Medium. Set `X` and `Y` to the center of the target icon in a fresh native screenshot. On another desktop layout, check the positions of File and Open first.
 
 ```sh
-python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" batch \
+python3 sidecart/gem_control.py --link "$HOME/isobront-link" batch \
   "move $X $Y" 'down l' 'wait 130' 'up l' 'wait 180' \
   'move 84 4' 'wait 250' 'move 90 15' 'wait 150' 'down l' 'wait 130' 'up l'
 ```
 
-After opening `C:\VSSTUDIO\VSTUDIO.PRG`, `control.py state` returned Tracks and `control.py arrange` returned Arrange. The next state request expired, and the camera showed GEM and then the Drives startup screen. After startup, `gem_control.py status` answered again.
+After opening `C:\ISOBRONT\ISOBRONT.PRG`, `control.py state` returned Tracks and `control.py arrange` returned Arrange. The next state request expired, and the camera showed GEM and then the Drives startup screen. After startup, `gem_control.py status` answered again.
 
-To diagnose a freeze that also stops USB replies, build a separate program with `python3 build_studio.py --sidecart-control C --phase-probe VSPROBE.PRG`. Place it beside the matching `VSTUDIO.RSC` and launch it from GEM in ST Medium. The first four characters in the top left show the most recently entered stage and an eight-bit hexadecimal counter. Watch the counter across several frames. A single still image during normal execution also shows a stage. The diagnostic writes the marker directly to video RAM and to the screen buffer that Studio sends over USB.
+To diagnose a freeze that also stops USB replies, build a separate program with `python3 build_studio.py --sidecart-control C --phase-probe VSPROBE.PRG`. Place it beside the matching `ISOBRONT.RSC` and launch it from GEM in ST Medium. The first four characters in the top left show the most recently entered stage and an eight-bit hexadecimal counter. Watch the counter across several frames. A single still image during normal execution also shows a stage. The diagnostic writes the marker directly to video RAM and to the screen buffer that Studio sends over USB.
 
 | Code | Operation that follows the marker |
 | --- | --- |
@@ -231,7 +242,7 @@ To diagnose a freeze that also stops USB replies, build a separate program with 
 | DR, AR | Draw the page, draw Arrange |
 | MH, CP, MS | Hide the mouse, copy the frame, show the mouse |
 
-For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy -i GEMBOOT.ST GEMCTL.ACC ::GEMCTL.ACC`. Pass `--disk GEMBOOT.ST --floppy-accessory` to the regression to boot that exact image with the accessory on A: only. The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
+For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy -i GEMBOOT.ST GEMCTL.ACC ::GEMCTL.ACC`. Pass `--disk GEMBOOT.ST --floppy-accessory` to the regression to boot that exact image with the accessory on A: only. The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\ISOBRONT` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
 
 ```sh
 python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
@@ -240,14 +251,14 @@ python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
 
 ## Remote debug log
 
-Run both agents through the same relay with `--link` to capture the session. The relay appends private JSON lines to `~/.local/state/vs-studio/remote.jsonl`. Use `--debug-log PATH` to select another file. Each record has UTC time, monotonic nanoseconds, a relay session ID and a sequence number. Raw client input, serial writes and serial reads include every byte in hex, including retries and partial replies. Decoded entries include the transaction ID, GEM RC1 text, Studio fields and results. The relay records rejected requests, missing replies after five seconds, dropped FIFO output and disconnects. Direct clients opening the tty bypass the relay.
+Run both agents through the same relay with `--link` to capture the session. The relay appends private JSON lines to `~/.local/state/isobront/remote.jsonl`. Use `--debug-log PATH` to select another file. Each record has UTC time, monotonic nanoseconds, a relay session ID and a sequence number. Raw client input, serial writes and serial reads include every byte in hex, including retries and partial replies. Decoded entries include the transaction ID, GEM RC1 text, Studio fields and results. The relay records rejected requests, missing replies after five seconds, dropped FIFO output and disconnects. Direct clients opening the tty bypass the relay.
 
 With **Drives + GEM Debug**, add `--pico-stats` to sample both guest mailboxes once per second. Each sample includes the ID last stored successfully, SD store failures and locks, pending state, and the times and counts of guest attempts to open each inbox. The Pico also retains the last 128 GEMDRIVE dispatches in RAM across USB disconnects while it stays powered. The relay retrieves them in order. Each pair in `calls` contains Pico uptime in milliseconds (32-bit) and the cartridge command ID from the pinned firmware’s `rp/src/include/gemdrive.h`. A nonzero `lost` counts overwritten dispatches. Hatari uses a host directory for GEMDOS and reports its Pico-only measurements as JSON null.
 
 To capture the CRT on a stalled request or serial I/O failure, add `--camera /dev/v4l/by-path/DEVICE --evidence DIRECTORY`. The directory must already exist. One worker opens the camera briefly per fault and records the JPEG path or the capture error. Read the original request, cartridge response and matching Atari acknowledgement separately when diagnosing a freeze. A USB write alone establishes only that Linux accepted those bytes.
 
 ```sh
-tail -F ~/.local/state/vs-studio/remote.jsonl | jq --unbuffered -c 'select(.event=="awaiting_reply" or .event=="camera_saved" or .event=="closed" or (.event=="reply" and .message.result=="expired"))'
+tail -F ~/.local/state/isobront/remote.jsonl | jq --unbuffered -c 'select(.event=="awaiting_reply" or .event=="camera_saved" or .event=="closed" or (.event=="reply" and .message.result=="expired"))'
 ```
 
 The Hatari gate accepts `--relay --debug-freeze` to suspend the guest with a GEM request pending, exercise the bridge deadline, resume GEM and compare the logged screen bytes with the guest capture.
@@ -284,13 +295,13 @@ The two record extractors exit 1 when no matching records exist.
 
 ### Physical 1040ST, 7 December 2026
 
-The SD card read-back of `v1.2.0-gemlog1` matched SHA-256 `52d681c98d77d20110972b791990adb0d9bbc97a21de12839f28f89363a2aa81`. The SC1224 displayed that version after launch. Over USB, `gem_control.py status` returned `ok` and `rez=1`. GEM opened `C:\VSSTUDIO\VSPROBE.PRG` when the relay selected its icon and chose File → Open. The CRT showed Tracks, four bombs, then the Drives startup screen. The probe had polled the Studio inbox three times. The Pico had stored zero Studio requests.
+The SD card read-back of `v1.2.0-gemlog1` matched SHA-256 `52d681c98d77d20110972b791990adb0d9bbc97a21de12839f28f89363a2aa81`. The SC1224 displayed that version after launch. Over USB, `gem_control.py status` returned `ok` and `rez=1`. GEM opened `C:\ISOBRONT\VSPROBE.PRG` when the relay selected its icon and chose File → Open. The CRT showed Tracks, four bombs, then the Drives startup screen. The probe had polled the Studio inbox three times. The Pico had stored zero Studio requests.
 
 Pico diagnostic replies continued through the incident. The drive trace contained two Pterm dispatches followed by a drive reset, then the GEM accessory resumed polling. The first trace download reported 24 overwritten dispatches from before USB attachment. Subsequent trace downloads through crash capture reported zero lost. After GEM returned, the relay opened `CRASHVW.TOS`. It displayed exception `$04`, saved PC `$00000020`, and SR `$2300`.
 
-The same probe bytes and boot accessory passed `python3 -m sidecart.gem_gate` with `--harddisk-launch --floppy-accessory --relay` in Hatari using the bench TOS 1.00 ROM. For this gate the local disk copy named the probe `VSTUDIO.PRG`. GEM launched it, Studio answered Tracks / Arrange / Tracks, and GEM answered again after exit. Gate exit code 0.
+The same probe bytes and boot accessory passed `python3 -m sidecart.gem_gate` with `--harddisk-launch --floppy-accessory --relay` in Hatari using the bench TOS 1.00 ROM. For this gate the local disk copy named the probe `ISOBRONT.PRG`. GEM launched it, Studio answered Tracks / Arrange / Tracks, and GEM answered again after exit. Gate exit code 0.
 
-The regular `C:\VSSTUDIO\VSTUDIO.PRG` also reached Tracks, showed two bombs and returned to GEM. The relay captured 9,024 consecutive events across launch and crash-reader navigation, with zero Studio transmissions. Two subsequent drive resets preceded the reader's report of exception `$03`, PC and access address `$000110B1`, SR `$0304`. That report cannot identify the first exception.
+The regular `C:\ISOBRONT\ISOBRONT.PRG` also reached Tracks, showed two bombs and returned to GEM. The relay captured 9,024 consecutive events across launch and crash-reader navigation, with zero Studio transmissions. Two subsequent drive resets preceded the reader's report of exception `$03`, PC and access address `$000110B1`, SR `$0304`. That report cannot identify the first exception.
 
 The updated accessory and bench codec support `gem_control.py crash` on the bench TOS 1.00 ROM. Run it once at GEM before launching Studio and again as soon as GEM responds after a failure. The query copies the 108 saved bytes without clearing the record. A valid reply contains `present`, `raw_hex`, `exception`, `pc` and `sr`. Bus and address errors also carry `access` and `instruction`. An empty record returns `{"present": false}`. A timeout leaves the record unknown. Identical bytes across two reads cannot distinguish a retained report from an identical new fault.
 
@@ -324,15 +335,15 @@ For the physical recovery boot, File Manager read back the 1,129,472-byte gemlog
 
 ### Upper-RAM comparison
 
-On gemlog2 the physical Atari opened C: and its VSSTUDIO folder over USB. After a horizontal scroll it still acknowledged commands, but part of the window was visibly shifted on both the CRT and the native screenshot. Studio returned Tracks after launch. The next Studio query expired and GEM returned. The saved frame reported exception 3, PC `$0001E62A`, instruction `$60D9` and access address `$0001E603`. Four saved address registers agree with the linked addresses of `label`, `box` and `__divsi3` at text base `$0001E05A`. At offset `$5CE` the matching on-card binary contains `$20D9`, the fourth longword move in `studio_present`. The recorded register values and branch destination are consistent with the changed instruction. A second launch yielded a different record, exception 2, with PC `$40FC4CFA`.
+On gemlog2 the physical Atari opened C: and its ISOBRONT folder over USB. After a horizontal scroll it still acknowledged commands, but part of the window was visibly shifted on both the CRT and the native screenshot. Studio returned Tracks after launch. The next Studio query expired and GEM returned. The saved frame reported exception 3, PC `$0001E62A`, instruction `$60D9` and access address `$0001E603`. Four saved address registers agree with the linked addresses of `label`, `box` and `__divsi3` at text base `$0001E05A`. At offset `$5CE` the matching on-card binary contains `$20D9`, the fourth longword move in `studio_present`. The recorded register values and branch destination are consistent with the changed instruction. A second launch yielded a different record, exception 2, with PC `$40FC4CFA`.
 
-Build a separate comparison copy with `python3 diagnostics/build_upperstudio.py VSTUDIO.PRG UPPER.PRG`, using the actual control PRG from the disk. Run it in the Studio directory with the same RSC. Its entry prints the relocated Studio address, and the regular program starts 512 KiB farther into the same process. Each absolute relocation moves by the same amount. It uses the ordinary GEM program loader, with one basepage and one return to GEM. This test needs enough free contiguous memory for the larger image.
+Build a separate comparison copy with `python3 diagnostics/build_upperstudio.py ISOBRONT.PRG UPPER.PRG`, using the actual control PRG from the disk. Run it in the Studio directory with the same RSC. Its entry prints the relocated Studio address, and the regular program starts 512 KiB farther into the same process. Each absolute relocation moves by the same amount. It uses the ordinary GEM program loader, with one basepage and one return to GEM. This test needs enough free contiguous memory for the larger image.
 
 The 1 MiB Hatari gate, `python3 -m sidecart.gem_gate --upper-image UPPER.PRG` with the normal ROM, accessory, bench and work arguments, launched it twice from A: on TOS 1.00. With `--harddisk-launch`, it launched twice from C: on TOS 1.04. Both gates observed Studio executing in upper RAM, switching pages, exiting and returning control to GEM. With the TOS 1.00 host-folder adapter, the first C: launch worked and the second reported “Program too large”.
 
-On the physical 1040ST, File Manager read back all 590,085 bytes of `C:\VSSTUDIO\UPPER.PRG`. GEM opened the folder over USB and acknowledged the double-click. The CRT showed the program filename, a blank screen, the Drives startup message and then GEM. Studio's state and info requests expired. After GEM returned, the accessory answered again. The crash records before and after launch both reported exception 4, SR `$2304` and PC `$00000020`. Only bytes 103 through 105 of the 108-byte record changed. Neither an upper-RAM address banner nor a Tracks acknowledgement was captured.
+On the physical 1040ST, File Manager read back all 590,085 bytes of `C:\ISOBRONT\UPPER.PRG`. GEM opened the folder over USB and acknowledged the double-click. The CRT showed the program filename, a blank screen, the Drives startup message and then GEM. Studio's state and info requests expired. After GEM returned, the accessory answered again. The crash records before and after launch both reported exception 4, SR `$2304` and PC `$00000020`. Only bytes 103 through 105 of the 108-byte record changed. Neither an upper-RAM address banner nor a Tracks acknowledgement was captured.
 
-To check the normal C: executable before running it, use `python3 diagnostics/build_loadcheck.py --c-studio VSTUDIO.PRG LOADC.TOS` with the exact reference PRG from that installation. Open LOADC in GEM. It reads the file CRC, reports the largest free GEMDOS block while the checker is resident, then compares the loaded TEXT and DATA to the reference in 256-byte blocks. It leaves the report visible until a keypress. On TOS 1.00 in Hatari the checker accepted the matching C: copy and rejected a file differing by one byte before loading it. This measures one diagnostic load at the address GEMDOS reports.
+To check the normal C: executable before running it, use `python3 diagnostics/build_loadcheck.py --c-studio ISOBRONT.PRG LOADC.TOS` with the exact reference PRG from that installation. Open LOADC in GEM. It reads the file CRC, reports the largest free GEMDOS block while the checker is resident, then compares the loaded TEXT and DATA to the reference in 256-byte blocks. It leaves the report visible until a keypress. On TOS 1.00 in Hatari the checker accepted the matching C: copy and rejected a file differing by one byte before loading it. This measures one diagnostic load at the address GEMDOS reports.
 
 On the physical C: drive all 13,684 bytes of LOADC matched the Hatari-tested file on read-back. GEM acknowledged the double-click. The CRT showed the Drives startup text before a checker result appeared. The subsequent GEM crash query expired. A separate 720 KB image with LOADC, the boot accessory and DESKTOP.INF allows TOS to load the same checker from A: and still check the same Studio installation on C:. Hatari TOS 1.00 passed the matching-file and changed-file cases with this disk.
 
@@ -340,17 +351,17 @@ After the Atari returned to GEM, `gem_control.py crash` answered successfully an
 
 File Manager read back all 737,280 bytes of `/floppies/LOADC.ST` on the physical cartridge. Its SHA-256 was `5886e40f1e1f27fd5f177a53e6ce0e855dc278e2e0d0daf72164376b2c4cf74e`. The first camera frame after the request to return to Booster already showed eleven bombs on the File Manager QR screen. The host sent its Drives launch request over ten seconds after that frame. The diagnostic on A: had not been selected.
 
-With `/floppies/LOADC.ST` selected in gemlog2, GEM opened A: over USB and displayed 22,398 bytes in three files. Opening `A:\LOADC.TOS` checked `C:\VSSTUDIO\VSTUDIO.PRG` on the physical 1040ST. The CRT reported disk CRC `$20A48696` matching the reference, largest free block `$000D556E`, loaded TEXT base `$00022B9E` and “PASS: loaded TEXT and DATA match.” The Pico recorded the corresponding GEMDRIVE Pexec dispatch at sequence 401. This run stopped at the checker's key prompt before executing Studio.
+With `/floppies/LOADC.ST` selected in gemlog2, GEM opened A: over USB and displayed 22,398 bytes in three files. Opening `A:\LOADC.TOS` checked `C:\ISOBRONT\ISOBRONT.PRG` on the physical 1040ST. The CRT reported disk CRC `$20A48696` matching the reference, largest free block `$000D556E`, loaded TEXT base `$00022B9E` and “PASS: loaded TEXT and DATA match.” The Pico recorded the corresponding GEMDRIVE Pexec dispatch at sequence 401. This run stopped at the checker's key prompt before executing Studio.
 
 On the next physical desktop, the crash reader already showed exception 4, SR `$2304` and PC `$80000020`. GEM acknowledged a double-click on C:. Its window reported 2,704 bytes in ten items and the CRT showed four bombs before the icons appeared. The probe had not been launched. The Pico recorded Fsfirst, ten Fsnext calls and a DTA release. The final 128 retained dispatches were Pterm, and the trace reported 20 overwritten entries. The GEM screenshot and subsequent crash requests expired while Pico diagnostics continued. The earlier PC cannot be assigned to the directory fault from this capture.
 
-To run the startup probe without opening the C: directory, copy `LOADC.ST` to `PROBEA.ST` and add the phase-probe binary as `VSTUDIO.PRG` beside its matching `VSTUDIO.RSC`. Leave the existing accessory and checker on the copy. On the 1 MiB TOS 1.00 Hatari gate, `python3 -m sidecart.gem_gate` with `--disk PROBEA.ST --floppy-accessory --relay` launched that image, switched Tracks → Arrange → Tracks, exited and reacquired GEM. Studio's control mailbox is still on C: during this comparison.
+To run the startup probe without opening the C: directory, copy `LOADC.ST` to `PROBEA.ST` and add the phase-probe binary as `ISOBRONT.PRG` beside its matching `ISOBRONT.RSC`. Leave the existing accessory and checker on the copy. On the 1 MiB TOS 1.00 Hatari gate, `python3 -m sidecart.gem_gate` with `--disk PROBEA.ST --floppy-accessory --relay` launched that image, switched Tracks → Arrange → Tracks, exited and reacquired GEM. Studio's control mailbox is still on C: during this comparison.
 
 File Manager read back all 737,280 bytes of `/floppies/PROBEA.ST` on the cartridge. SHA-256 was `104ca74f2da01303617b4c5b70743b9171b2af50ce37416c0425d9022ea5ec0b`. On that image, `test_studio_hatari.py --sidecart-control` passed the seven-page, six-desk, joystick, mouse and transport checks with the virtual VS-1680. The first physical Drives countdown after staging finished with `LOADC.ST` still selected on A:.
 
-The physical gemlog2 setup now selects `/floppies/LOADC.ST` with the probe installed as `A:\VSTUDIO.PRG`. File Manager read back the complete default image with the same SHA-256 as `PROBEA.ST`. The previous three-file disk is on the card as `/floppies/LCBK6E35.ST`. Its read-back matched the original SHA-256 starting with `5886e40f`. To use the original disk again, select `LCBK6E35.ST` for drive A in the Drives setup.
+The physical gemlog2 setup now selects `/floppies/LOADC.ST` with the probe installed as `A:\ISOBRONT.PRG`. File Manager read back the complete default image with the same SHA-256 as `PROBEA.ST`. The previous three-file disk is on the card as `/floppies/LCBK6E35.ST`. Its read-back matched the original SHA-256 starting with `5886e40f`. To use the original disk again, select `LCBK6E35.ST` for drive A in the Drives setup.
 
-On the physical 1040ST, the A: window showed 107,625 bytes in five items. The crash query returned an empty record before GEM acknowledged a double-click on `A:\VSTUDIO.PRG`. The CRT showed Tracks reading the mixer, then eight bombs, then the desktop. The Pico recorded three Studio mailbox opens, zero Studio commands, and a Pterm dispatch at sequence 8038. GEM read the subsequent crash request and stopped polling after sequence 8094 without delivering the record.
+On the physical 1040ST, the A: window showed 107,625 bytes in five items. The crash query returned an empty record before GEM acknowledged a double-click on `A:\ISOBRONT.PRG`. The CRT showed Tracks reading the mixer, then eight bombs, then the desktop. The Pico recorded three Studio mailbox opens, zero Studio commands, and a Pterm dispatch at sequence 8038. GEM read the subsequent crash request and stopped polling after sequence 8094 without delivering the record.
 
 After a warm reset, the USB crash query returned exception 4, SR `$2308`, PC `$00002918`. Its exception number differs from the eight bombs captured before the reset. A single USB click inverted the A: icon and label. A USB double-click opened its directory window. The CRT showed the five-item count and two bombs before the file icons appeared. The Pico's last two drive dispatches were Pterm (9079 and 9080). The native screenshot request expired. Studio had not been opened after the reset.
 

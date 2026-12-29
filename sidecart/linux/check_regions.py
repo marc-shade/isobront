@@ -16,6 +16,7 @@ from PIL import Image
 from ..gem_control import Desktop
 from .check_redraw import HEADER, WORK, TOS, pixels, require
 from .gem_cycle import hatari_command, video_frame
+from .network_cycle import folder_offset
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -117,7 +118,8 @@ def run(args):
                    "area": [("w", 0xa0be, 0), ("w", ptr+6, 38), ("w", ptr+10, 132)]}
         start, _ = observed("cause", changes[args.case], deny=args.case != "freeze")
         initial = video_frame(fifo, work)
-        usb.send(["dclick 392 54"])
+        right, down = folder_offset(work/"sd/hd")
+        usb.send([f"dclick {104 + right} {54 + down}"])
         wait_for(lambda: pixels(video_frame(fifo, work), WORK) == pixels(folder, WORK), 12, "no icons")
         time.sleep(.8)
         stale = video_frame(fifo, work)

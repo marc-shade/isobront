@@ -20,12 +20,12 @@ if __package__:
     from .bench_camera import BenchCamera
     from .debug_log import DebugLog, DriveHistory, default_path, describe
     from .ports import connection, studio_opens
-    from .wifi import WifiTarget, address, wifi_connection
+    from .wifi import WifiTarget, address, forget_key, wifi_connection
 else:
     from bench_camera import BenchCamera
     from debug_log import DebugLog, DriveHistory, default_path, describe
     from ports import connection, studio_opens
-    from wifi import WifiTarget, address, wifi_connection
+    from wifi import WifiTarget, address, forget_key, wifi_connection
 
 LIMITS = {"S": (), "A": (), "T": (), "I": (), "G": (), "B": (249,), "J": (31,),
           "F": (15,), "K": (255,), "D": (639, 199, 639, 199),
@@ -305,7 +305,9 @@ def main():
     upstream.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
                           help="TLS-PSK upstream (port 41680 by default, key in ISOBRONT_WIFI_PSK)")
     ap.add_argument("--directory", required=True, type=Path, help="new folder under a user-owned parent")
-    ap.add_argument("--debug-log", type=Path, default=os.environ.get("ISOBRONT_DEBUG_LOG"),
+    # The second name is from before the name Isobront.
+    log_file = os.environ.get("ISOBRONT_DEBUG_LOG", os.environ.get("VS_STUDIO_DEBUG_LOG"))
+    ap.add_argument("--debug-log", type=Path, default=log_file,
                     help="private JSONL file (default: operator state directory/isobront/remote.jsonl)")
     ap.add_argument("--pico-stats", action="store_true", help="sample the diagnostic firmware once per second")
     ap.add_argument("--evidence", type=Path, help="associated bench evidence directory recorded at startup")
@@ -330,7 +332,7 @@ def main():
             if args.wifi is not None:
                 target = WifiTarget(args.wifi)
                 # Camera and other subprocesses do not need the handshake key.
-                os.environ.pop("ISOBRONT_WIFI_PSK", None)
+                forget_key(os.environ)
                 fd = stack.enter_context(wifi_connection(target, timeout=12))
                 source = {"wifi": args.wifi[0], "port": args.wifi[1]}
             path = args.debug_log or default_path()

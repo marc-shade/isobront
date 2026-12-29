@@ -13,7 +13,7 @@ from PIL import Image
 
 from ..ports import client
 from .check_signal import run_relay, stop_relay
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -72,8 +72,8 @@ def run(args):
             raise ValueError("no fresh GEM acknowledgement after relay pause")
         invoke(gem, reverse, wifi, "dclick", 34, 120)
         with Image.open(args.reference) as directory, Image.open(args.studio_reference) as app:
-            _, (x, y) = wait_for_picture(fifo, work, directory.crop((135, 119, 383, 128)))
-            invoke(gem, both, usb, "dclick", x + 306, y - 17)
+            _, (x, y) = find_folder(fifo, work, directory.crop(FIRST_FOLDER))
+            invoke(gem, both, usb, "dclick", x, y)
             _, (x, y) = wait_for_picture(fifo, work, app.crop((355, 71, 422, 80)))
         if invoke(gem, reverse, wifi, "launch-studio", x + 34, y - 17)["studio"]["page"] != "Tracks":
             raise ValueError("GEM failed to launch Studio")

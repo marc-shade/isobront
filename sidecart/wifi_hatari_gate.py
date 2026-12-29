@@ -16,6 +16,7 @@ from . import emulator
 from .control import save_screen
 from .ports import connection
 from .test_wifi import peer, server_context
+from .wifi import forget_key
 
 
 def server(stack, work, key, mbedtls):
@@ -27,7 +28,7 @@ def server(stack, work, key, mbedtls):
         def firmware_peer(sock):
             fd = sock.fileno()
             subprocess.run([executable, str(fd), "0"], pass_fds=(fd,), input=key,
-                           cwd=work/"C/ISOCTRL", timeout=180, check=True)
+                           cwd=emulator.mailbox(work/"C"), timeout=180, check=True)
         return firmware_peer
 
     ctx = server_context(key)
@@ -56,7 +57,7 @@ def server(stack, work, key, mbedtls):
 
 
 def run(args, work):
-    options = emulator.prepare(work)
+    options = emulator.prepare(work, args.mailbox)
     disk = work / "studio.st"
     shutil.copyfile(args.disk, disk)
     shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
@@ -71,7 +72,7 @@ def run(args, work):
     with ExitStack() as stack:
         forward = server(stack, work, key, args.pico_mbedtls)
         agent_env = dict(os.environ, ATARI_BENCH=str(args.bench))
-        agent_env.pop("ISOBRONT_WIFI_PSK", None)
+        forget_key(agent_env)
         operator_env = dict(agent_env, ISOBRONT_WIFI_PSK=key.hex())
         link = work / "link"
         journal = work / "relay.jsonl"
@@ -118,7 +119,7 @@ def run(args, work):
         assert state["studio"]["page"] == "Tracks"
         assert cli("control.py", "arrange")["page"] == "Arrange"
         shot = cli("control.py", "screen", work / "studio.png")
-        frame = (work / "C/ISOCTRL/FRAME.BIN").read_bytes()
+        frame = (work / "C" / args.mailbox / "FRAME.BIN").read_bytes()
         assert shot["page"] == "Arrange" and frame[:16].decode("ascii") == shot["id"]
         save_screen(frame[16:], work / "guest.png")
         assert (work / "studio.png").read_bytes() == (work / "guest.png").read_bytes()
@@ -144,6 +145,8 @@ if __name__ == "__main__":
     for name in ("rom", "bench", "accessory"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--disk", type=Path, default=emulator.HERE.parent/"ISOCTRL.ST")
+    parser.add_argument("--mailbox", choices=emulator.MAILBOXES, default="ISOCTRL",
+                        help="the mailbox folder on drive C (VSCTRL is the one of old firmware)")
     parser.add_argument("--relay", action="store_true", help="exercise both clients through one Wi-Fi relay")
     parser.add_argument("--pico-mbedtls", type=Path, metavar="DIR",
                         help="build and run the firmware TLS server with the pinned Pico SDK's lib/mbedtls")

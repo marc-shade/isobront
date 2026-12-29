@@ -12,7 +12,7 @@ from ..gem_control import Desktop
 from .check_accessory_pc import send
 from .check_reply_frame import batches
 from .gem_cycle import hatari_command, sample
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -81,12 +81,12 @@ def compare(args):
         if desks[1].send(["crash"])[1]["crash"]["present"]:
             raise RuntimeError("unexpected saved exception")
         with Image.open(args.reference) as ref, Image.open(args.studio_reference) as folder:
-            label = ref.crop((135, 119, 383, 128))
+            label = ref.crop(FIRST_FOLDER)
             icon = folder.crop((355, 71, 422, 80))
         desks[1].send(["dclick 34 120"])
-        screen, (x, y) = wait_for_picture(fifo, work, label)
+        screen, (x, y) = find_folder(fifo, work, label)
         screen.save(work / "root.png")
-        desks[0].send([f"dclick {x+306} {y-17}"])
+        desks[0].send([f"dclick {x} {y}"])
         screen, _ = wait_for_picture(fifo, work, icon)
         screen.save(work / "folder.png")
         start = 0x26876 - 0x8800 + ACC_GAP

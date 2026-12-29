@@ -33,8 +33,20 @@ static int store(const char *path,const char *record,unsigned n) {
     return f_close(&f)==FR_OK && r==FR_OK && written==n;
 }
 
+/* A Studio program looks for the mark of the old firmware first and then uses
+   the old folder. This firmware does not serve that folder, so its mark goes.
+   The folder and its other files belong to the user. */
+static void remove_old_mark(const char *root) {
+    char mark[144];
+    int len=snprintf(mark,sizeof mark,"%s%sVSCTRL/READY.VS1",root,
+                     *root && root[strlen(root)-1]=='/' ? "" : "/");
+    if (len<0 || len>=(int)sizeof mark) return;
+    if (f_unlink(mark)==FR_DENIED && f_chmod(mark,0,AM_RDO)==FR_OK) f_unlink(mark);
+}
+
 bool iso_control_prepare(const char *root) {
     char dir[120], marker[144];
+    remove_old_mark(root);
     int len=snprintf(dir,sizeof dir,"%s%sISOCTRL",root,
                      *root && root[strlen(root)-1]=='/' ? "" : "/");
     if (len<0 || len>=(int)sizeof dir) return false;

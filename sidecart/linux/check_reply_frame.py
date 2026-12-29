@@ -18,7 +18,7 @@ from .check_accessory_pc import send
 from .check_studio_fetch import reference
 from .check_tos_exits import observe
 from .gem_cycle import hatari_command, sample, video_frame
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -95,11 +95,11 @@ def case(args):
         if desk.send(["crash"])[1]["crash"]["present"]:
             raise ValueError("unexpected prior fault")
         with Image.open(args.reference) as root, Image.open(args.studio_reference) as folder:
-            label = root.crop((135, 119, 383, 128))
+            label = root.crop(FIRST_FOLDER)
             icon = folder.crop((355, 71, 422, 80))
         desk.send(["dclick 34 120"])
-        _, (x, y) = wait_for_picture(fifo, work, label)
-        desk.send([f"dclick {x+306} {y-17}"])
+        _, (x, y) = find_folder(fifo, work, label)
+        desk.send([f"dclick {x} {y}"])
         wait_for_picture(fifo, work, icon)
         # Keep the files unchanged. Verify every byte at the Studio entry
         # before and after toggling a bit at the designated guest sites.

@@ -19,6 +19,9 @@ class Firmware:
         with elf.open("rb") as stream:
             binary = ELFFile(stream)
             self.symbols = {s.name: s["st_value"] for s in binary.get_section_by_name(".symtab").iter_symbols()}
+            # Firmware from before the name Isobront: vs_ in place of iso_.
+            for name in [name for name in self.symbols if name.startswith("vs_")]:
+                self.symbols.setdefault("iso_" + name[3:], self.symbols[name])
             for section in binary.iter_sections():
                 if section["sh_flags"] & 2 and section["sh_size"] and section["sh_type"] != "SHT_NOBITS":
                     self.cpu.mem_write(section["sh_addr"], section.data())

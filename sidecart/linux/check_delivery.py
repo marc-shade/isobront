@@ -16,9 +16,10 @@ from PIL import Image
 
 from ..control import transact
 from ..gem_control import Desktop
-from ..wifi import wifi_connection
-from .gem_cycle import sample
-from .network_cycle import launch_studio, prepare_flash
+from ..emulator import mailbox
+from ..wifi import forget_key, wifi_connection
+from .gem_cycle import sample, serial_port
+from .network_cycle import FIRST_FOLDER, key_file, launch_studio, prepare_flash
 from .studio_midi import RecorderBench
 from .test_supervision import wait_for
 from test_studio_hatari import stop
@@ -57,8 +58,8 @@ def exercise_delivery(usb, net, codec, args, recorder, record):
           "late_gem_move", stores=delta, x=state["x"], y=state["y"])
 
     with Image.open(args.reference) as root:
-        labels = root.crop((135, 119, 383, 128))
-    launch_studio(a, b, net, fifo, work, labels, args.studio_reference)
+        first_folder = root.crop(FIRST_FOLDER)
+    launch_studio(a, b, net, fifo, work, first_folder, args.studio_reference)
     recorder.cap(fifo, 100)
     # Lose the result of a change of page after the application acknowledges it.
     page_id = secrets.token_hex(8)
@@ -67,7 +68,7 @@ def exercise_delivery(usb, net, codec, args, recorder, record):
         net.sendall(cmd)
     elif os.write(usb, cmd) != len(cmd):
         raise OSError("short serial write")
-    result_file = work / "sd/hd/ISOCTRL/REPLY.JSN"
+    result_file = mailbox(work / "sd/hd") / "REPLY.JSN"
 
     def committed():
         if result_file.is_file():
@@ -168,10 +169,9 @@ def exercise(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
-        for name in ("ISOBRONT_WIFI_PSK", "ISOBRONT_WIFI_PSK_FILE"):
-            env.pop(name, None)
-        key_path = sd / "VSNET.KEY"
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", **serial_port(slave))
+        forget_key(env)
+        key_path = key_file(sd, args.firmware)
         with os.fdopen(os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
             stack.callback(key_path.unlink)
             original = os.environ.get("ISOBRONT_WIFI_PSK")
@@ -201,7 +201,7 @@ def exercise(args):
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(f"Hatari exited {process.returncode}")
-            if not (sd / "hd/ISOCTRL/READY.IB1").is_file():
+            if not mailbox(sd / "hd"):
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 3

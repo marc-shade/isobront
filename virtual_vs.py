@@ -34,6 +34,8 @@ def arguments():
     p.add_argument("--device", type=int, choices=range(1, 33), default=17, metavar="1..32")
     p.add_argument("--sidecart-control", action="store_true",
                    help="attach a local control tty to the ISOCTRL.ST guest (GEMDRIVE C)")
+    p.add_argument("--mailbox", choices=["ISOCTRL", "VSCTRL"], default="ISOCTRL",
+                   help="folder for --sidecart-control (VSCTRL is the one of old firmware and of disks before Isobront)")
     p.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
     p.add_argument("--startgem", type=Path, help="boot C:\\ISOBRONT using your STARTGEM.PRG")
     p.add_argument("--song-name", default="Song 001", help="name of this virtual recorder song")
@@ -340,7 +342,7 @@ def run(args):
         ]
         if args.sidecart_control:
             from sidecart import emulator
-            command.extend(emulator.prepare(folder))
+            command.extend(emulator.prepare(folder, args.mailbox))
             if args.startgem:
                 drive = folder / "C"
                 studio = drive / "ISOBRONT"

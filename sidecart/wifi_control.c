@@ -5,6 +5,8 @@
 #include "ff.h"
 #include "network.h"
 #include "rtc.h"
+#include <stdio.h>
+#include <string.h>
 #include <strings.h>
 #include "lwip/tcp.h"
 #include "mbedtls/ssl.h"
@@ -12,8 +14,6 @@
 #ifdef ISO_WIFI_SIGNAL
 #include "bridge.h"
 #include "gem_bridge.h"
-#include <stdio.h>
-#include <string.h>
 #endif
 
 #define CONTROL_PORT 41680
@@ -35,9 +35,23 @@ static int hex_digit(char ch) {
     return -1;
 }
 
+/* The second name is from before the name Isobront. The guest guard knows both. */
+static const char *const key_files[] = {"ISONET.KEY", "VSNET.KEY"};
+#define KEY_FILES (sizeof key_files / sizeof *key_files)
+
 static bool read_key(unsigned char key[32]) {
     FIL file;
-    if (f_open(&file, "0:/VSNET.KEY", FA_READ) != FR_OK) return false;
+    char path[16];
+    FRESULT opened = FR_NO_FILE;
+    /* Only a missing file leads to the next name. A new file that is damaged or
+       cannot be read gives no key at all, so Wi-Fi stays off. The old file would
+       bring back a key that the operator has replaced, perhaps because it is
+       known to others, and nobody would see it. */
+    for (unsigned i = 0; opened == FR_NO_FILE && i < KEY_FILES; ++i) {
+        snprintf(path, sizeof path, "0:/%s", key_files[i]);
+        opened = f_open(&file, path, FA_READ);
+    }
+    if (opened != FR_OK) return false;
     char text[66];
     UINT n = 0;
     FSIZE_t size = f_size(&file);
@@ -76,8 +90,24 @@ static bool separate_root(const char *root) {
     return components != 0;
 }
 
+/* Whether FatFs can take this name for a key file. It ignores case and dots and
+   spaces at the end. It also reads a letter with an accent as the plain one,
+   so that ISON\x82T.KEY opens ISONET.KEY. Every byte above 0x7f counts here
+   as any letter, whatever the code page. */
+static bool names_key(const char *name, size_t n) {
+    while (n && (name[n-1] == '.' || name[n-1] == ' ')) n--;
+    for (unsigned i = 0; i < KEY_FILES; ++i) {
+        size_t same = 0;
+        if (n != strlen(key_files[i])) continue;
+        while (same < n && ((unsigned char)name[same] > 0x7f || !strncasecmp(name + same, key_files[i] + same, 1)))
+            same++;
+        if (same == n) return true;
+    }
+    return false;
+}
+
 /* FatFs interprets dot-dot itself. Keep guest filenames under the configured
-   drive even when they contain parent references; reserve the PSK at SD root. */
+   drive even when they contain parent references; reserve both PSK names at SD root. */
 bool wifi_guest_path_allowed(const char *root, const char *relative) {
     unsigned depth = 0;
     while (*relative) {
@@ -90,10 +120,7 @@ bool wifi_guest_path_allowed(const char *root, const char *relative) {
             if (!depth) return false;
             depth--;
         } else if (!(n == 1 && *relative == '.')) {
-            size_t trimmed = n;
-            while (trimmed && (relative[trimmed-1] == '.' || relative[trimmed-1] == ' ')) trimmed--;
-            if (!depth && trimmed == 9 && !strncasecmp(relative, "VSNET.KEY", 9) &&
-                !separate_root(root)) return false;
+            if (!depth && names_key(relative, n) && !separate_root(root)) return false;
             depth++;
         }
         relative += n;

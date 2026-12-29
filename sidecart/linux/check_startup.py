@@ -22,8 +22,9 @@ import tty
 
 from .check_idle_pattern import ACC, INF
 from .check_redraw import require
-from .gem_cycle import hatari_command, sample, video_frame
-from .network_cycle import prepare_flash
+from ..wifi import forget_key
+from .gem_cycle import hatari_command, sample, serial_port, video_frame
+from .network_cycle import key_file, prepare_flash
 from .studio_midi import RecorderBench
 from .test_supervision import wait_for
 from test_studio_hatari import stop
@@ -116,7 +117,7 @@ def collect(args, work, ini):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         # Private, ephemeral EmuMD key. No card or host key is consulted.
-        token = sd/"VSNET.KEY"
+        token = key_file(sd, args.firmware)
         with os.fdopen(os.open(token, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
             stack.callback(token.unlink)
             out.write(secrets.token_hex(32))
@@ -124,9 +125,8 @@ def collect(args, work, ini):
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/"config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
-        env.pop("ISOBRONT_WIFI_PSK", None)
-        env.pop("ISOBRONT_WIFI_PSK_FILE", None)
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", **serial_port(slave))
+        forget_key(env)
         cmd = [args.hatari, "--machine", "st", "--memsize", "1", "--monitor", "rgb",
                "--tos", args.tos, "--harddrive", "none", "--disk-a", args.disk,
                "--protect-floppy", "on", "--sound", "off", "--borders", "off",

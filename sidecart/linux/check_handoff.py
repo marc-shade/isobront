@@ -12,9 +12,10 @@ import sys
 import tty
 
 from ..gem_control import Desktop
-from ..wifi import wifi_connection
-from .gem_cycle import sample
-from .network_cycle import prepare_flash
+from ..emulator import mailbox
+from ..wifi import forget_key, wifi_connection
+from .gem_cycle import sample, serial_port
+from .network_cycle import key_file, prepare_flash
 from .test_supervision import wait_for
 from test_studio_hatari import stop
 
@@ -119,10 +120,9 @@ def exercise(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
-        env.pop("ISOBRONT_WIFI_PSK", None)
-        env.pop("ISOBRONT_WIFI_PSK_FILE", None)
-        card_key = sd / "VSNET.KEY"
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", **serial_port(slave))
+        forget_key(env)
+        card_key = key_file(sd, args.firmware)
         with os.fdopen(os.open(card_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
             stack.callback(card_key.unlink)
             original = os.environ.get("ISOBRONT_WIFI_PSK")
@@ -150,7 +150,7 @@ def exercise(args):
         def ready():
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode}")
-            if not (root / "ISOCTRL/READY.IB1").is_file():
+            if not mailbox(root):
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 3

@@ -1272,6 +1272,8 @@ def main():
     parser.add_argument("--transport-timing", action="store_true", help="test the VSREMOTE.TOS MIDI timing display")
     parser.add_argument("--soak-minutes", type=int, help="run one uninterrupted session against the virtual recorder")
     parser.add_argument("--sidecart-control", action="store_true", help="exercise the ISOCTRL.ST serial bridge")
+    parser.add_argument("--mailbox", choices=["ISOCTRL", "VSCTRL"], default="ISOCTRL",
+                        help="mailbox folder for --sidecart-control (VSCTRL is the one of old firmware)")
     parser.add_argument("--burst", type=int, metavar="COUNT",
                         help="trace incoming bulk MIDI packets through the serial chip and the Takes display")
     parser.add_argument("--mixer-restart", action="store_true",
@@ -1304,7 +1306,7 @@ def main():
         drive_options = []
         if args.sidecart_control:
             from sidecart import hatari_gate
-            drive_options = hatari_gate.prepare(folder)
+            drive_options = hatari_gate.prepare(folder, args.mailbox)
         emulator = subprocess.Popen([
             "hatari", "--machine", "st", "--memsize", "1", "--monitor", "rgb", "--tos",
             str(args.rom.resolve()), "--disk-a", str(disk), "--joy1", "keys", "--borders", "off",

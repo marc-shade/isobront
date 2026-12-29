@@ -15,17 +15,18 @@ from unittest.mock import patch
 
 from .control import transact
 from .gem_control import Desktop
-from .wifi import address, client_context, wifi_connection
+from .wifi import IDENTITIES, KEY_NAMES, address, client_context, forget_key, wifi_connection
 
 
 HERE = Path(__file__).resolve().parent
 
 
-def server_context(key):
+def server_context(key, identities=IDENTITIES):
+    """New firmware takes both identities. Old firmware takes only the second one."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_ciphers("PSK-AES128-GCM-SHA256")
-    ctx.set_psk_server_callback(lambda identity: key if identity == "isobront" else b"")
+    ctx.set_psk_server_callback(lambda identity: key if identity in identities else b"")
     return ctx
 
 
@@ -53,7 +54,9 @@ def peer(handler):
 class WifiTest(unittest.TestCase):
     def setUp(self):
         self.key = secrets.token_bytes(32)
-        self.enterContext(patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()))
+        self.enterContext(patch.dict(os.environ))
+        forget_key(os.environ)
+        os.environ["ISOBRONT_WIFI_PSK"] = self.key.hex()
 
     def test_addresses_and_key_format(self):
         self.assertEqual(address("pico.local"), ("pico.local", 41680))
@@ -67,6 +70,36 @@ class WifiTest(unittest.TestCase):
         del os.environ["ISOBRONT_WIFI_PSK"]
         with self.assertRaises(ValueError):
             client_context()
+
+    def test_new_and_old_variable(self):
+        new, old = KEY_NAMES
+        good, other = self.key.hex(), secrets.token_hex(32)
+        for variables, blamed in (({new: good}, None), ({old: good}, None), ({new: good, old: other}, None),
+                                  ({new: good, old: "bad"}, None),
+                                  # A mistake in the new one never brings the old key back.
+                                  ({new: "bad", old: good}, new), ({new: "", old: good}, new),
+                                  ({old: "bad"}, old), ({}, new)):
+            forget_key(os.environ)
+            os.environ.update(variables)
+            with self.subTest(variables=list(variables), blamed=blamed):
+                if blamed:
+                    with self.assertRaisesRegex(ValueError, "^" + blamed):
+                        client_context()
+                    continue
+                with peer(self.answer) as endpoint, wifi_connection(endpoint) as tls:
+                    self.assertEqual(tls.recv(1), b"!")
+
+    def answer(self, sock):
+        with server_context(self.key).wrap_socket(sock, server_side=True) as tls:
+            tls.sendall(b"!")
+
+    def test_key_leaves_the_environment(self):
+        names = [name + end for name in KEY_NAMES for end in ("", "_FILE")]
+        environment = dict.fromkeys(names, "x") | {"PATH": "/bin"}
+        forget_key(environment)
+        self.assertEqual(environment, {"PATH": "/bin"})
+        self.assertEqual(names, ["ISOBRONT_WIFI_PSK", "ISOBRONT_WIFI_PSK_FILE",
+                                 "VS_STUDIO_WIFI_PSK", "VS_STUDIO_WIFI_PSK_FILE"])
 
     def test_studio_cli_retries_identical_line_and_reads_fragmented_reply(self):
         ctx = server_context(self.key)

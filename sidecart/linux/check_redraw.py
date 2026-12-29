@@ -14,6 +14,7 @@ from PIL import Image
 from ..gem_control import Desktop
 from .check_accessory_pc import send
 from .gem_cycle import hatari_command, video_frame
+from .network_cycle import folder_offset
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -106,7 +107,11 @@ def run(args):
                 raise ValueError(f"accepted {actions} instead of refusing {reason}")
 
         time.sleep(1)
+        # The recorded gestures at 392,54 were on VSSTUDIO, the fifth folder.
+        right, down = folder_offset(work/"sd/hd")
+        studio = f"{104 + right} {54 + down}"
         for step, (token, name, cmd) in enumerate(recorded(args.incident, codec)):
+            cmd = cmd.replace("392 54", studio)
             if step == 18:
                 before, root = snapshot("root")
                 require(complete_root(root), "root display changed during capture")

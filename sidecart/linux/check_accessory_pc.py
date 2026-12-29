@@ -11,7 +11,7 @@ from ..control import transact, wait_ready
 from ..gem_control import Desktop
 from .check_tos_exits import add_programs, observe
 from .gem_cycle import hatari_command, sample, video_frame
-from .network_cycle import wait_for_picture
+from .network_cycle import FIRST_FOLDER, find_folder, wait_for_picture
 from .private_guest import boot
 from .test_supervision import wait_for
 
@@ -69,11 +69,11 @@ def run(args):
         if desktop.send(["crash"])[1]["crash"]["present"]:
             raise ValueError("expected a clean guest at boot")
         with Image.open(args.reference) as root, Image.open(args.studio_reference) as studio:
-            folder = root.crop((135, 119, 383, 128))
+            folder = root.crop(FIRST_FOLDER)
             program = studio.crop((355, 71, 422, 80))
         desktop.send(["dclick 34 120"])
-        _, (x, y) = wait_for_picture(fifo, work, folder)
-        desktop.send([f"dclick {x+306} {y-17}"])
+        _, (x, y) = find_folder(fifo, work, folder)
+        desktop.send([f"dclick {x} {y}"])
         _, (x, y) = wait_for_picture(fifo, work, program)
         # CRASHVW, VSTUDIO.PRG, VSTUDIO.RSC, then XBUS.PRG.
         column = 34 + 2*72 if args.bus_error else 34

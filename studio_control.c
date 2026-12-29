@@ -1,20 +1,26 @@
 #include "studio.h"
 #include "sidecart/wire.h"
 
-#define READY ISO_CONTROL_DRIVE ":\\ISOCTRL\\READY.IB1"
-#define REQUEST ISO_CONTROL_DRIVE ":\\ISOCTRL\\REQUEST.JSN"
-#define REPLY ISO_CONTROL_DRIVE ":\\ISOCTRL\\REPLY.JSN"
+/* Firmware from before the name Isobront writes VSCTRL\READY.VS1 at every
+   start. Newer firmware removes that mark. While it is there, the old firmware
+   ran last, so it is looked for first. */
+#define FOLDER(name) ISO_CONTROL_DRIVE ":\\" name "\\"
+static const struct mailbox { const char *ready,*mark,*request,*reply,*frame; } mailboxes[]={
+    {FOLDER("VSCTRL") "READY.VS1","VS1\n",FOLDER("VSCTRL") "REQUEST.JSN",
+     FOLDER("VSCTRL") "REPLY.JSN",FOLDER("VSCTRL") ISO_FRAME_FILE},
+    {FOLDER("ISOCTRL") "READY.IB1","IB1\n",FOLDER("ISOCTRL") "REQUEST.JSN",
+     FOLDER("ISOCTRL") "REPLY.JSN",FOLDER("ISOCTRL") ISO_FRAME_FILE}};
 
 static char last_id[ISO_ID_LEN];
 static _Alignas(2) char reply[ISO_REPLY_CAP];
 static long reply_size;
-static int enabled;
+static const struct mailbox *mailbox; /* The one with a mark at launch. */
 static Tick next_poll;
 
 /* No filesystem polling unless the operator selected the control build and
    its mailbox was present at launch. Never dispatch a pre-launch request. */
 static long read_request(char *buf) {
-    long h=gd_fopen(REQUEST,0);
+    long h=gd_fopen(mailbox->request,0);
     if (h<0) return h;
     long n=gd_fread(h,ISO_REQUEST_SIZE+1,buf);
     if (gd_fclose(h)<0) return -1;
@@ -23,19 +29,21 @@ static long read_request(char *buf) {
 
 void studio_control_open(void) {
     _Alignas(2) char buf[ISO_REQUEST_SIZE+1];
-    long h=gd_fopen(READY,0);
-    if (h<0) return;
-    long n=gd_fread(h,5,buf);
-    enabled=gd_fclose(h)==0 && n==4 && iso_equal(buf,"IB1\n",4);
-    if (!enabled) return;
-    n=read_request(buf);
+    for (unsigned i=0; !mailbox && i<2; i++) {
+        long h=gd_fopen(mailboxes[i].ready,0);
+        if (h<0) continue;
+        long n=gd_fread(h,5,buf);
+        if (gd_fclose(h)==0 && n==4 && iso_equal(buf,mailboxes[i].mark,4)) mailbox=&mailboxes[i];
+    }
+    if (!mailbox) return;
+    long n=read_request(buf);
     int args[4];
     if (n>=0 && iso_request(buf,n,args))
         for (unsigned i=0; i<ISO_ID_LEN; i++) last_id[i]=buf[ISO_ID_POS+i];
 }
 
 static void publish(void) {
-    long h=gd_fcreate(REPLY,0);
+    long h=gd_fcreate(mailbox->reply,0);
     if (h<0) return;
     long n=gd_fwrite(h,reply_size,reply);
     if (gd_fclose(h)==0 && n==reply_size) reply_size=0;
@@ -54,7 +62,7 @@ static char *number_field(char *p,const char *key,int value) {
 }
 
 static int write_frame(const char *id) {
-    long f=gd_fcreate(ISO_CONTROL_DRIVE ":\\ISOCTRL\\" ISO_FRAME_FILE,0);
+    long f=gd_fcreate(mailbox->frame,0);
     if(f<0) return 0;
     /* A GEMDOS transfer may require a word-aligned buffer. */
     _Alignas(2) char header[ISO_ID_LEN];
@@ -77,7 +85,7 @@ static char *add_notice(char *p) {
     return p;
 }
 void studio_control_poll(Tick now,int pressed) {
-    if (!enabled || (long)(now-next_poll)<0) return;
+    if (!mailbox || (long)(now-next_poll)<0) return;
     next_poll=now+50; /* 200 Hz TOS clock */
     if (reply_size) {publish();return;}
     _Alignas(2) char buf[ISO_REQUEST_SIZE+1];

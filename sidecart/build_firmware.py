@@ -14,27 +14,27 @@ HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
 APP = "0b249801-d810-4692-9716-26a669ba7e84"
-VERSION = "v1.2.0-gemlog5"
+VERSION = "v1.2.0-gemlog6"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
-WIFI_VERSION = "v1.2.0-gemwifi4"
+WIFI_VERSION = "v1.2.0-gemwifi5"
 SIGNAL_APP = "41968e4f-cfd6-4f3c-8388-738bbe79142a"
-SIGNAL_VERSION = "v1.2.0-signal6"
+SIGNAL_VERSION = "v1.2.0-signal7"
 ACIA_APP = "706e7398-d39f-432a-83a8-a4b7568c64f5"
-ACIA_VERSION = "v1.2.0-acia1"
+ACIA_VERSION = "v1.2.0-acia2"
 TOS100_APP = "c2ad6dab-29f2-4df4-b13e-486bf8666ff2"
-TOS100_VERSION = "v1.2.0-tos100a"
+TOS100_VERSION = "v1.2.0-tos100b"
 TRAP_APP = "324e10c8-c38c-4a41-84db-3ccf9bc50f3e"
-TRAP_VERSION = "v1.2.0-trap1"
+TRAP_VERSION = "v1.2.0-trap2"
 RECOVERY_APP = "ff83fc86-ab61-4486-95cd-995a5c341ad9"
-RECOVERY_VERSION = "v1.2.0-recover1"
+RECOVERY_VERSION = "v1.2.0-recover2"
 BANK_APP = "ff3cc5f2-2a32-4722-9c1e-01e74b5286be"
-BANK_VERSION = "v1.2.0-bank1"
+BANK_VERSION = "v1.2.0-bank2"
 IDLE_APP = "16c1319d-e791-4529-a6f2-5cef3495c74f"
-IDLE_VERSION = "v1.2.0-idle1"
+IDLE_VERSION = "v1.2.0-idle2"
 ARGS_APP = "1866cd65-c0d1-410d-b29a-28d714a2b7f2"
-ARGS_VERSION = "v1.2.0-args1"
+ARGS_VERSION = "v1.2.0-args2"
 WORD_APP = "07432174-4ee6-4969-bdf6-56246c9f23cb"
-WORD_VERSION = "v1.2.0-word1"
+WORD_VERSION = "v1.2.0-word2"
 
 
 def word_status_reads(body):
@@ -134,6 +134,10 @@ def check_wifi_tls(work, mbedtls):
     import secrets
     import socket
     import ssl
+    try:
+        from .wifi import IDENTITIES
+    except ImportError:
+        from wifi import IDENTITIES
 
     host = work/"host"
     run("cmake", "-S", mbedtls, "-B", host, "-DENABLE_TESTING=OFF", "-DENABLE_PROGRAMS=OFF",
@@ -185,11 +189,15 @@ def check_wifi_tls(work, mbedtls):
                 raise ValueError(f"host BIO failed with exit {status}")
             return negotiated, answered, int(server.stdout.read())
 
-    _, ok, arena = exchange(0)
-    if not ok:
-        raise ValueError("firmware TLS handshake failed at its configured arena size")
-    if exchange(0, identity="unknown")[0] or exchange(0, client_key=secrets.token_bytes(32))[0]:
-        raise ValueError("firmware accepted an invalid identity or PSK")
+    for identity in IDENTITIES:
+        _, ok, arena = exchange(0, identity)
+        if not ok:
+            raise ValueError(f"firmware TLS handshake failed for {identity} at its configured arena size")
+        if exchange(0, identity, secrets.token_bytes(32))[0]:
+            raise ValueError(f"firmware accepted an invalid PSK for {identity}")
+    for identity in ("unknown", "", "isobron", "isobront2", "ISOBRONT", "vs-studi"):
+        if exchange(0, identity)[0]:
+            raise ValueError(f"firmware accepted the identity {identity!r}")
     # Probe the actual allocator including its metadata and fragmentation. All
     # probes use a new process and the exact same compiled mbedTLS configuration.
     low, high = 1, arena
@@ -199,15 +207,16 @@ def check_wifi_tls(work, mbedtls):
             high = limit
         else:
             low = limit + 1
-    if not exchange(high)[1] or (high > 1 and exchange(high-1)[1]):
+    if (not all(exchange(high, identity)[1] for identity in IDENTITIES)
+            or (high > 1 and exchange(high-1)[1])):
         raise ValueError("TLS arena boundary did not reproduce")
-    print(f"TLS loopback passed, wrong key and identity rejected, {struct.calcsize('P')*8}-bit host "
+    print(f"TLS loopback passed for {' and '.join(IDENTITIES)}, wrong key and identity rejected, {struct.calcsize('P')*8}-bit host "
           f"handshake and diagnostic reply fit {high}/{arena} arena bytes, {arena-high} bytes headroom")
 
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__, epilog=(
-        "Provision /VSNET.KEY offline. For Booster or File Manager, use a keyless card "
+        "Provision /ISONET.KEY offline. For Booster or File Manager, use a keyless card "
         "or first remove the key from the existing card in a trusted reader. "
         "Power off before changing cards. See sidecart/README.md for single-card setup."))
     ap.add_argument("--watchdog", action="store_true", help="build the separate watchdog-enabled test image")
@@ -217,7 +226,7 @@ def main():
     ap.add_argument("--tos100", action="store_true",
                     help="build a separate TOS 1.00 comparison with ACIA recovery, AES startup stack and Pexec ownership")
     ap.add_argument("--trap-check", action="store_true",
-                    help="compare Signal 6 with a checked GEMDOS termination dispatch")
+                    help="compare Signal 7 with a checked GEMDOS termination dispatch")
     ap.add_argument("--bank-screen", action="store_true",
                     help="reserve lower-bank video RAM on a matching 1 MiB TOS 1.00 ST")
     ap.add_argument("--idle-guard", action="store_true",
@@ -257,7 +266,7 @@ def main():
     app, version = (WIFI_APP, WIFI_VERSION) if args.wifi else (APP, VERSION)
     if args.watchdog:
         app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
-        version = "v1.2.0-gemwatch4" if not args.wifi else "v1.2.0-wifiwatch4"
+        version = "v1.2.0-gemwatch5" if not args.wifi else "v1.2.0-wifiwatch5"
     if args.signal:
         app, version = SIGNAL_APP, SIGNAL_VERSION
     if args.acia:
@@ -379,28 +388,28 @@ def main():
         if args.signal:
             manifest.update(name="Drives + GEM Signal", description="USB and Wi-Fi control with the watchdog, TOS exit records and manual signal readings.")
         if args.acia:
-            manifest.update(name="Drives + GEM ACIA", description="Signal 6 plus one guarded TOS 1.00 keyboard and MIDI interrupt check at startup.")
+            manifest.update(name="Drives + GEM ACIA", description="Signal 7 plus one guarded TOS 1.00 keyboard and MIDI interrupt check at startup.")
         if args.tos100:
             manifest.update(name="Drives + GEM TOS100",
                             description="TOS 1.00 startup and resident program comparison with USB and Wi-Fi diagnostics.")
         if args.trap_check:
-            manifest.update(name="Drives + GEM Trap 1",
-                            description="Signal 6 with GEMDOS exit frame verification and USB dispatch records.")
+            manifest.update(name="Drives + GEM Trap 2",
+                            description="Signal 7 with GEMDOS exit frame verification and USB dispatch records.")
         if args.tos100 and args.trap_check:
             manifest.update(name="Drives + GEM Recovery",
                             description="TOS 1.00 startup, checked wait code and GEMDOS exit records.")
         if args.bank_screen:
-            manifest.update(name="Drives + GEM Bank 1",
+            manifest.update(name="Drives + GEM Bank 2",
                             description="Recovery with a lower bank display test on matching 1 MiB TOS 1.00 systems.")
         if args.idle_guard:
-            manifest.update(name="Drives + GEM Idle 1",
-                            description="Bank 1 with a checked user status word on Fopen and USB correction records.")
+            manifest.update(name="Drives + GEM Idle 2",
+                            description="Bank 2 with a checked user status word on Fopen and USB correction records.")
         if args.open_args:
-            manifest.update(name="Drives + GEM Args 1",
-                            description="Idle 1 with an independent Fopen stack selection check before reading the filename.")
+            manifest.update(name="Drives + GEM Args 2",
+                            description="Idle 2 with an independent Fopen stack selection check before reading the filename.")
         if args.word_status:
-            manifest.update(name="Drives + GEM Word 1",
-                            description="Args 1 with two word reads for GEMDOS stack selection on TOS 1.00.")
+            manifest.update(name="Drives + GEM Word 2",
+                            description="Args 2 with two word reads for GEMDOS stack selection on TOS 1.00.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"

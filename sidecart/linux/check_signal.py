@@ -14,8 +14,10 @@ import time
 import tty
 
 from ..gem_control import Desktop, read_signal
-from .gem_cycle import sample
-from .network_cycle import prepare_flash
+from ..emulator import mailbox
+from ..wifi import forget_key
+from .gem_cycle import sample, serial_port
+from .network_cycle import key_file, prepare_flash
 from .test_supervision import relay_process, wait_for
 from test_studio_hatari import stop
 
@@ -122,10 +124,9 @@ def exercise(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   ISOBRONT_EMUMD_PTY=os.ttyname(slave), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-        for name in ("ISOBRONT_WIFI_PSK", "ISOBRONT_WIFI_PSK_FILE"):
-            env.pop(name, None)
-        key = sd / "VSNET.KEY"
+                   **serial_port(slave), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        forget_key(env)
+        key = key_file(sd, args.firmware)
         with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
             stack.callback(key.unlink)
             out.write(secrets.token_hex(32))
@@ -146,7 +147,7 @@ def exercise(args):
         def ready():
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode} during boot")
-            if not (sd / "hd/ISOCTRL/READY.IB1").exists():
+            if not mailbox(sd / "hd"):
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 2
