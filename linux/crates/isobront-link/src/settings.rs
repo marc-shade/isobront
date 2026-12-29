@@ -326,7 +326,7 @@ impl Place {
             match claim(&self.runtime_dir, SETTINGS_LOCK) {
                 Err(LinkError::InUse) if began.elapsed() < WAIT => thread::sleep(WAIT / 200),
                 Err(LinkError::InUse) => {
-                    return Err("Another VS Studio window has the settings and does not let them go.".into());
+                    return Err("Another Isobront window has the settings and does not let them go.".into());
                 }
                 turn => return turn.map_err(|why| why.to_string()),
             }
@@ -1174,7 +1174,7 @@ mod tests {
         let other = claim(&folder.0.join("runtime"), SETTINGS_LOCK).unwrap();
         let began = Instant::now();
         let why = writes().recv_timeout(LIMIT).unwrap().0.unwrap_err();
-        assert_eq!(why, "Another VS Studio window has the settings and does not let them go.");
+        assert_eq!(why, "Another Isobront window has the settings and does not let them go.");
         let took = began.elapsed();
         assert!((WAIT..WAIT * 2).contains(&took), "{took:?}");
         assert!(!folder.file().exists());

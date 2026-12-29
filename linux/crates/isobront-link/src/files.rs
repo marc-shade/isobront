@@ -495,7 +495,7 @@ impl SongFiles {
 
     /// A song from the folder, and whether it may move the recorder's mixer:
     /// when it was saved so and is still that file, or when nothing was noted
-    /// and VS Studio wrote it, as on the Atari's disk.
+    /// and Isobront wrote it, as on the Atari's disk.
     pub fn load(&self, name: &str) -> Result<(Opened, bool), String> {
         let path = self.0.file(name)?;
         let bytes = song_bytes(&path)?;

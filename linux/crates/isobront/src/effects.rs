@@ -232,7 +232,7 @@ fn absent(unit: Unit, effect: &EffectState) -> String {
             unit_name(unit.partner())
         ),
         (true, _) => format!("{name} does not answer. Its effect board may be missing."),
-        (_, Some(other)) => format!("{name} runs effect {other}, which VS Studio does not know."),
+        (_, Some(other)) => format!("{name} runs effect {other}, which Isobront does not know."),
         _ => format!("Reading {name}..."),
     }
 }

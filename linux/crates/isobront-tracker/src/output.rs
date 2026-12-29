@@ -21,7 +21,7 @@ use std::{
 
 /// What a panic below an output is told as. The display of the Maschine Mikro
 /// has two lines of 21 letters for it.
-pub const MISTAKE: &str = "A fault in VS Studio stopped the output.";
+pub const MISTAKE: &str = "A fault in Isobront stopped the output.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -844,7 +844,7 @@ pub fn listen(port: &str, device: Device, kit: Kit, rate: u32, bus: Bus) -> Resu
     if !bus.valid() {
         return Err("Invalid print bus.".into());
     }
-    let mut input = MidiInput::new("VS Studio sampler").map_err(|e| e.to_string())?;
+    let mut input = MidiInput::new("Isobront sampler").map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);
     let found: Vec<_> =
         input.ports().into_iter().filter(|p| input.port_name(p).is_ok_and(|s| s == port)).collect();

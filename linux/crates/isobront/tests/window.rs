@@ -4384,7 +4384,7 @@ fn the_offline_window_outlives_a_panic_elsewhere() {
 /// has the Mikro as soon as the first one is closed.
 #[test]
 fn the_second_window_says_who_has_the_mikro() {
-    const USED: &str = "The Maschine Mikro is used by another VS Studio window.";
+    const USED: &str = "The Maschine Mikro is used by another Isobront window.";
     let dir = folder("one-mikro");
     // It is no real one, but it has a lock as the real one has.
     let at = || {

@@ -1,8 +1,8 @@
-# Songs for the VS Studio Tracker
+# Songs for the Isobront Tracker
 
 A song is one text file. `isobront-tracker check FILE` says whether it is valid, or
 what is wrong in which line. `isobront-tracker save FILE` puts it into the song
-library of VS Studio, where the Tracker page opens it with its kit.
+library of Isobront, where the Tracker page opens it with its kit.
 
 ## A song
 
@@ -11,7 +11,7 @@ library of VS Studio, where the Tracker page opens it with its kit.
 - A song has one tempo, from 30 to 250 beats per minute. A bar lasts
   240 / tempo seconds, a tick 2.5 / tempo seconds.
 - It has at most 128 bars and at most 4096 events. Each strike is two events.
-- It ends with its last bar. VS Studio can go on with bar 1 without a gap.
+- It ends with its last bar. Isobront can go on with bar 1 without a gap.
 
 ## The eight lanes
 

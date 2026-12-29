@@ -1,4 +1,4 @@
-//! The connection between VS Studio and the recorder.
+//! The connection between Isobront and the recorder.
 //!
 //! [`Link`] owns the MIDI port and an [`Engine`](isobront_engine::Engine) on one
 //! thread, and serves a Unix socket. [`Client`] uses the socket of a running

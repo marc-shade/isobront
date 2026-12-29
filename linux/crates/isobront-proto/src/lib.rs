@@ -1,6 +1,6 @@
 //! Roland VS-1680 MIDI messages as typed values. No I/O and no clock.
 //!
-//! The Atari version of VS Studio is the reference: `conformance/expected.json`
+//! The Atari version of Isobront is the reference: `conformance/expected.json`
 //! holds what its C code sends and understands, and the tests here compare.
 
 mod addr;

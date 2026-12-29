@@ -1,4 +1,4 @@
-//! What VS Studio knows about the recorder and what it sends next.
+//! What Isobront knows about the recorder and what it sends next.
 //!
 //! Nothing here does I/O or reads a clock: bytes and the current time are
 //! passed in, and [`Engine::poll`] returns the messages that are due.

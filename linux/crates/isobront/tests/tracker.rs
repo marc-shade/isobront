@@ -1,4 +1,4 @@
-//! Real VS Studio window, engine, MIDI link and Python VS-1680. The only PCM
+//! Real Isobront window, engine, MIDI link and Python VS-1680. The only PCM
 //! available to this subprocess is a file. No settings or physical ports.
 use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
 use egui_kittest::{

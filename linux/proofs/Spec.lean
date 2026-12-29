@@ -1,7 +1,7 @@
 import Spec.Control
 import Spec.Record
 
-/-! The rules of VS Studio that have to hold in every case. They are Marc's: an
+/-! The rules of Isobront that have to hold in every case. They are Marc's: an
 agent proves them in Proofs.lean and does not change them. -/
 
 /-- A control that did not set this value in the last half second never changes

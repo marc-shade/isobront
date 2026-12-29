@@ -67,7 +67,7 @@ fn header(rate: u32, origin: &Origin) -> Vec<u8> {
     head.extend((BEXT as u32).to_le_bytes());
     let start = head.len();
     text(&mut head, origin.description, 256);
-    text(&mut head, "VS Studio", 32);
+    text(&mut head, "Isobront", 32);
     text(&mut head, "", 32);
     text(&mut head, origin.started.get(..10).unwrap_or_default(), 10);
     text(&mut head, origin.started.get(11..19).unwrap_or_default(), 8);
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(file.len(), 664);
         assert_eq!(file[..20], *b"RIFF\x90\x02\0\0WAVEbext\x5a\x02\0\0");
         assert_eq!(file[20..35], *b"Jungle, take 4\0");
-        assert_eq!(file[276..286], *b"VS Studio\0");
+        assert_eq!(file[276..285], *b"Isobront\0");
         assert_eq!(file[340..358], *b"2026-12-2314:40:09");
         assert_eq!(file[358..368], [0x89, 0x67, 0x45, 0x23, 1, 0, 0, 0, 1, 0]);
         assert!(file[368..622].iter().all(|b| *b == 0));

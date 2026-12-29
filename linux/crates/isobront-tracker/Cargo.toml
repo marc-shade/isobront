@@ -1,6 +1,6 @@
 [package]
 name = "isobront-tracker"
-description = "Eight-part sample tracker, renderer and stereo print deck for VS Studio"
+description = "Eight-part sample tracker, renderer and stereo print deck for Isobront"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

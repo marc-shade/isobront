@@ -19,7 +19,7 @@ pub enum LinkError {
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InUse => f.write_str("VS Studio is already connected to the recorder."),
+            Self::InUse => f.write_str("Isobront is already connected to the recorder."),
             Self::Earlier => f.write_str(
                 "VS Studio is open. That is this program under its earlier name: save its song and close it first.",
             ),
@@ -28,7 +28,7 @@ impl fmt::Display for LinkError {
             }
             Self::Unsafe(path) => write!(f, "{} must be a folder that only you can open.", path.display()),
             Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
-            Self::Turned(why) => write!(f, "VS Studio did not accept the connection: {why}"),
+            Self::Turned(why) => write!(f, "Isobront did not accept the connection: {why}"),
             Self::Midi(error) => write!(f, "MIDI is not available: {error}"),
         }
     }
@@ -48,7 +48,7 @@ impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refusal) => refusal.fmt(f),
-            Self::Disconnected(why) => write!(f, "The connection to VS Studio ended: {why}"),
+            Self::Disconnected(why) => write!(f, "The connection to Isobront ended: {why}"),
         }
     }
 }

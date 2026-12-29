@@ -1,4 +1,4 @@
-use crate::{LinkError, worker::Event};
+use crate::{LinkError, earlier, worker::Event};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CLIENT: &str = "VS Studio";
+const CLIENT: &str = "Isobront";
 const O_NONBLOCK: i32 = 0o4000;
 /// How often a keyboard or mixer that is a file is looked at.
 const LOOK: Duration = Duration::from_millis(1);
@@ -105,7 +105,9 @@ pub(crate) fn way_back(name: &str, inputs: &[PortInfo], outputs: &[PortInfo]) ->
 /// the name of another port, and a port listed twice keeps its first name.
 fn listed(ports: impl Iterator<Item = (String, String)>) -> Vec<PortInfo> {
     let ports: Vec<_> = ports
-        .filter(|(_, name)| !name.starts_with("Midi Through") && !name.starts_with(CLIENT))
+        .filter(|(_, name)| {
+            !["Midi Through", CLIENT, earlier::CLIENT].iter().any(|own| name.starts_with(own))
+        })
         .map(|(id, name)| (id, readable(&name)))
         .collect();
     let taken = |list: &[PortInfo], shown: &str| {
@@ -130,8 +132,8 @@ fn listed(ports: impl Iterator<Item = (String, String)>) -> Vec<PortInfo> {
 
 pub(crate) fn scan() -> Result<Found, LinkError> {
     let error = |e: midir::InitError| LinkError::Midi(e.to_string());
-    let input = MidiInput::new("VS Studio scan").map_err(error)?;
-    let output = MidiOutput::new("VS Studio scan").map_err(error)?;
+    let input = MidiInput::new("Isobront scan").map_err(error)?;
+    let output = MidiOutput::new("Isobront scan").map_err(error)?;
     // A port without a name went away just now.
     let (inputs, outputs) = (input.ports(), output.ports());
     let mut found = found(
@@ -471,6 +473,19 @@ mod tests {
 
     fn names(ports: &[PortInfo]) -> Vec<(&str, &str)> {
         ports.iter().map(|p| (&p.id[..], &p.name[..])).collect()
+    }
+
+    #[test]
+    fn the_ports_of_this_program_and_of_its_earlier_name_are_no_devices() {
+        let ports = [
+            ("a", "Midi Through:Midi Through Port-0 14:0"),
+            ("b", "Isobront scan:midir 128:0"),
+            ("c", "VS Studio:midir 129:0"),
+            ("d", "VS-1680 player:out 130:0"),
+        ];
+        let found = found(named(&ports), named(&ports));
+        assert_eq!(names(&found.inputs), [("d", "out")]);
+        assert_eq!(names(&found.outputs), [("d", "out")]);
     }
 
     #[test]

@@ -11,6 +11,8 @@ use std::{
 };
 
 const EARLIER: &str = "vs-studio";
+/// How its MIDI ports begin.
+pub(crate) const CLIENT: &str = "VS Studio";
 
 /// What the variables of this program with this ending say, the one of today
 /// first.

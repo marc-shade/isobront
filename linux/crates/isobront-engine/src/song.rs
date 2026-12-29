@@ -279,7 +279,7 @@ impl std::error::Error for SongError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
     pub song: Song,
-    /// Written by VS Studio on the Atari or here, not by another program.
+    /// Written by Isobront on the Atari or here, not by another program.
     pub own: bool,
     /// What the song has differently from the file, one sentence each.
     pub changes: Vec<String>,

@@ -390,7 +390,7 @@ fn the_song_is_driven_from_the_command_line() {
         (output.status.code().unwrap(), String::from_utf8([output.stdout, output.stderr].concat()).unwrap())
     };
     let (code, output) = alone("song tempo 100");
-    assert!(code == 1 && output.contains("VS Studio is not open"), "{output}");
+    assert!(code == 1 && output.contains("Isobront is not open"), "{output}");
     let (code, output) = alone("song list");
     assert!(code == 0 && output.contains("First"), "{output}");
 }

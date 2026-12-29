@@ -25,7 +25,7 @@ impl Drop for Sampler {
 #[ignore = "Needs the Linux ALSA sequencer. Uses one private software MIDI port and file PCM."]
 fn midi_into_isolated_left_channel() {
     let seq = Seq::open(None, Some(alsa::Direction::Playback), false).unwrap();
-    seq.set_client_name(c"VS tracker test").unwrap();
+    seq.set_client_name(c"Isobront tracker test").unwrap();
     let source = Addr {
         client: seq.client_id().unwrap(),
         port: seq
@@ -81,7 +81,7 @@ fn midi_into_isolated_left_channel() {
         let receiver = PortSubscribeIter::new(&seq, source, QuerySubsType::READ)
             .map(|subscription| subscription.get_dest())
             .find(|&a| {
-                seq.get_any_client_info(a.client).unwrap().get_name().unwrap() == "VS Studio sampler"
+                seq.get_any_client_info(a.client).unwrap().get_name().unwrap() == "Isobront sampler"
                     && seq.get_any_port_info(a).unwrap().get_name().unwrap() == "Atari tracker"
             });
         if let Some(a) = receiver

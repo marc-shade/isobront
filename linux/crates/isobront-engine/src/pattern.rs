@@ -1,4 +1,4 @@
-//! The Tracker's bar: eight lanes of sixteen steps in VS Studio's actual MIDI song.
+//! The Tracker's bar: eight lanes of sixteen steps in Isobront's actual MIDI song.
 use crate::{Note, Song, SongCommand, TICKS_PER_BAR};
 
 type Result<T> = std::result::Result<T, String>;

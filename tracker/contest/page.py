@@ -121,7 +121,7 @@ class Page:
             report = self.text(f"songs/{letter}-report.txt")
             maker = f"<p><strong>{self.name(self.maker[letter])}</strong></p>" if self.ranking else ""
             name, why = library_name(self.place.name, letter), self.library.get(letter)
-            library = f"This song is not in VS Studio: {why}" if why else f'In VS Studio: Tracker page, song list, "{name}".'
+            library = f"This song is not in Isobront: {why}" if why else f'In Isobront: Tracker page, song list, "{name}".'
             yield (f"<section class=song><h3>{letter}</h3>{maker}<p>{escape(report.splitlines()[0])}</p>"
                    f'<audio controls preload=metadata src="songs/{letter}.wav"></audio>'
                    f"{f'<p class=quiet>{escape(library)}</p>' if letter in self.library else ''}"
@@ -132,7 +132,7 @@ class Page:
         return f"<h2>The brief</h2><p class=quiet>{escape(in_short(self.brief))}</p><p class=brief>{escape(self.brief.style)}</p>"
 
     def how_to_rank(self):
-        return ("<h2>Your ranking</h2><p>All songs on this page are equally loud. In VS Studio each plays as loud as "
+        return ("<h2>Your ranking</h2><p>All songs on this page are equally loud. In Isobront each plays as loud as "
                 "it was written. Listen as often as you want. Then enter this command with the letters of the songs in the "
                 "place of BEST and NEXT, the best song first:</p>"
                 f"<code class=command>{escape(rank_command(self.place))}</code>"

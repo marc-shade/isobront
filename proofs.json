@@ -1,7 +1,7 @@
 {
   "format": "proofgate.v1",
   "lean": "linux/proofs",
-  "rules_sha256": "66e903df40e231792c47632a438d6cb75b3d2af558e409fc6b27ca75b3205c45",
+  "rules_sha256": "0c7dc22b2ef381a4cffd1c31c8bce2c12df88bd2e92b3a1812db91f6ba0b2e51",
   "rule_files": [
     "linux/Cargo.toml",
     "linux/crates/isobront-engine/tests/model.rs",

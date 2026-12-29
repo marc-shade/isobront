@@ -1,4 +1,4 @@
-//! The window of VS Studio. See [`console::Console`] for its parts.
+//! The window of Isobront. See [`console::Console`] for its parts.
 
 pub mod adjust;
 pub mod arrange;

@@ -1,6 +1,6 @@
 [package]
 name = "isobront-link"
-description = "Connection between VS Studio and the recorder"
+description = "Connection between Isobront and the recorder"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 //! Controls a Roland VS-1680 from the command line.
 //!
-//! Uses the window's connection when VS Studio runs, and its own otherwise.
+//! Uses the window's connection when Isobront runs, and its own otherwise.
 //!
 //! Ends with 0 when the recorder confirmed the change, with 3 when the command
 //! was sent and the recorder has no way to confirm it, and with 1 otherwise.
@@ -415,7 +415,7 @@ impl Session {
 /// Chooses the mixer with faders of its own when a port is given, and tells
 /// which tracks it works and where its controls wait.
 fn surface(port: Option<String>, as_json: bool) -> Result<String, String> {
-    let session = Session::of_window()?.ok_or("VS Studio is not open. Its window reads the mixer.")?;
+    let session = Session::of_window()?.ok_or("Isobront is not open. Its window reads the mixer.")?;
     let state = match port {
         None => session.desk.state(),
         Some(name) => {
@@ -451,7 +451,7 @@ fn surface(port: Option<String>, as_json: bool) -> Result<String, String> {
 
 /// Chooses whether the Mikro is used, and tells what it does and shows.
 fn mikro(switch: Option<Switch>, as_json: bool) -> Result<String, String> {
-    let session = Session::of_window()?.ok_or("VS Studio is not open. Its window uses the Mikro.")?;
+    let session = Session::of_window()?.ok_or("Isobront is not open. Its window uses the Mikro.")?;
     if let Some(on) = switch.map(|switch| switch == Switch::On) {
         session.desk.control(Control::Mikro { on }).map_err(|e| e.to_string())?;
         let settled = |s: &State| s.mikro.on == on && (s.mikro.open || !on || s.mikro_trouble().is_some());
@@ -859,7 +859,7 @@ fn wave(
     };
     let state =
         session.until(limit, done).map_err(|s| format!("The waveform did not arrive. {}", s.notice))?;
-    let wave = ours(&state).ok_or("VS Studio asked for another waveform meanwhile. Try again.")?;
+    let wave = ours(&state).ok_or("Isobront asked for another waveform meanwhile. Try again.")?;
     if wave.failed {
         return Err(state.notice.clone());
     }

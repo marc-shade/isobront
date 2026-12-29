@@ -8,7 +8,7 @@ mod tools;
 use tools::Stop;
 
 #[derive(Parser)]
-#[command(version, about = "VS Studio tracker for Linux and Atari ST")]
+#[command(version, about = "Isobront tracker for Linux and Atari ST")]
 struct Args {
     #[command(subcommand)]
     action: Action,
@@ -49,7 +49,7 @@ enum Action {
         #[arg(long)]
         yes: bool,
     },
-    /// Put a song text into the song library of VS Studio, with its kit.
+    /// Put a song text into the song library of Isobront, with its kit.
     Save {
         file: String,
         /// Save it under this name instead of its title.
@@ -114,7 +114,7 @@ fn run(args: Args) -> Result<(), Stop> {
             for d in devices()? {
                 println!("PCM   {d}");
             }
-            let inputs = midir::MidiInput::new("VS Studio inputs").map_err(|e| e.to_string())?;
+            let inputs = midir::MidiInput::new("Isobront inputs").map_err(|e| e.to_string())?;
             for port in inputs.ports() {
                 println!("MIDI  {}", inputs.port_name(&port).map_err(|e| e.to_string())?);
             }

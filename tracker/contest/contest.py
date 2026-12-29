@@ -146,7 +146,7 @@ def new_contest(place, words):
               if (why := hindrance(who, not words.open))]
     names = listen.taken(place.name, len(contestants))
     if names:
-        faults.append(f"the song library of VS Studio has {', '.join(names)} already. Give this contest another name.")
+        faults.append(f"the song library of Isobront has {', '.join(names)} already. Give this contest another name.")
     if faults:
         raise Faults(faults)
     rounds.folder(place)

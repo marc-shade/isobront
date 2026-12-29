@@ -645,7 +645,7 @@ class TheRounds(Contest):
         for n, prompt in enumerate(prompts):
             self.assertEqual([text in prompt for text in songs], [at == n - 1 for at in range(3)])
             self.assertEqual([text in prompt for text in reports], [at == n - 1 for at in range(3)])
-            for part in ["# Songs for the VS Studio Tracker", "The sounds of the kit.", "A drum, far away.",
+            for part in ["# Songs for the Isobront Tracker", "The sounds of the kit.", "A drum, far away.",
                          "The tempo is 200 to 250 beats per minute.", "The song has 1 to 4 bars."]:
                 self.assertTrue(part in prompt, part)
         self.assertEqual(["Write the song." in prompt for prompt in prompts], [True, False, False])
@@ -1060,8 +1060,8 @@ class TheListening(Contest):
         self.assertEqual((library / "Contest contest B.mid").read_bytes(), mine)
         self.assertTrue((library / "Contest contest A.mid").exists())
         self.assertEqual([line for line in self.said if "library" in line], [
-            "Contest contest A is in the song library of VS Studio.",
-            "Contest contest B is not in the song library of VS Studio: Another song is saved as Contest contest B. "
+            "Contest contest A is in the song library of Isobront.",
+            "Contest contest B is not in the song library of Isobront: Another song is saved as Contest contest B. "
             "Add --yes to replace it."])
 
     def test_the_names_that_are_taken_are_found_where_isobront_tracker_saves(self):
@@ -1147,7 +1147,7 @@ class TheJudges(Contest):
             for letter in "ABC":
                 for end in (".txt", "-report.txt"):
                     self.assertTrue((self.folder / f"songs/{letter}{end}").read_text().rstrip() in prompt)
-            for part in ["# Songs for the VS Studio Tracker", "The sounds of the kit.", "A drum, far away.",
+            for part in ["# Songs for the Isobront Tracker", "The sounds of the kit.", "A drum, far away.",
                          "The tempo is 200 to 250 beats per minute."]:
                 self.assertTrue(part in prompt, part)
             for word in ("Maker", "title A", "your own", "sealed", "AI"):
@@ -1217,15 +1217,15 @@ class ThePage(Contest):
         for part in ["A drum <script>alert(1)</script> & more.", "200 to 250 beats per minute, 1 to 4 bars, kit Factory kit. Rounds: 2. Repairs in each: at most 1.",
                      f"rank {self.folder.name} ", " ".join((self.folder / "songs/B-report.txt").read_text().split()),
                      " ".join((self.folder / "songs/C.txt").read_text().split()), "Contest contest A",
-                     "All songs on this page are equally loud. In VS Studio each plays as loud as it was written."]:
+                     "All songs on this page are equally loud. In Isobront each plays as loud as it was written."]:
             self.assertIn(part, text)
         for part in ["Maker", "stand-in", "113", "drifts", "glows", "judge 1", "1.1", "<script>", "http://", "https://"]:
             self.assertNotIn(part, whole)
         # Only what is in the library can be opened there.
         rounds.write(self.folder / "library.json", json.dumps({"A": None, "B": "Another <song> has this name."}))
         text = self.text()
-        self.assertEqual(re.findall('In VS Studio: Tracker page, song list, "([^"]*)"', text), ["Contest contest A"])
-        self.assertEqual(text.count("This song is not in VS Studio: Another <song> has this name."), 1)
+        self.assertEqual(re.findall('In Isobront: Tracker page, song list, "([^"]*)"', text), ["Contest contest A"])
+        self.assertEqual(text.count("This song is not in Isobront: Another <song> has this name."), 1)
         # The words in the command are no letters: a copy of it seals nothing.
         self.assertIn(f"rank {self.folder.name} BEST NEXT NEXT --folder {self.dir} ", text)
 
@@ -1245,7 +1245,7 @@ class ThePage(Contest):
             self.assertNotIn(tag, whole)
         self.assertIn("A <i>Maker 1</i>, place 1: a <b>bold</b> start <i>Maker 2</i>, place 2: a slow start <i>Maker 3</i>, place 3: late C", text)
         self.assertEqual(re.findall('<audio [^>]*src="([^"]*)"', whole), ["songs/B.wav", "songs/A.wav", "songs/C.wav"])
-        self.assertRegex(text, r"B <i>Maker 2</i> The report of song (\d+)\. In VS Studio.* What its sounds measure The report of song \1\. Its numbers\. Its notes isobront-song 1 ")
+        self.assertRegex(text, r"B <i>Maker 2</i> The report of song (\d+)\. In Isobront.* What its sounds measure The report of song \1\. Its numbers\. Its notes isobront-song 1 ")
         self.assertNotIn(f"rank {self.folder.name} ", text)
 
     def test_after_the_ranking_it_tells_what_each_song_took(self):
@@ -1542,7 +1542,7 @@ class TheCommands(Contest):
             self.assertEqual(err.splitlines(), [
                 f'contest.py: contestant 1 (Gone): there is no program "{self.home}/bin/gone".',
                 "contestant 3 (Due): the keyring has no open entry for its sign-in. Sign in to the program first.",
-                "the song library of VS Studio has Contest dub 1 A, Contest dub 1 C already. Give this contest another name."])
+                "the song library of Isobront has Contest dub 1 A, Contest dub 1 C already. Give this contest another name."])
             self.assertFalse(self.folder.exists())
             # An open program finds the keyring by itself.
             self.assertNotIn("Due", self.begin("--open")[2])

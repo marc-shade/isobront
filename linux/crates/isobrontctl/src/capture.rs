@@ -29,7 +29,7 @@ pub enum CaptureAction {
     Inputs,
     /// Record until Ctrl+C, into one 24-bit WAV file per channel.
     ///
-    /// The files go to `recordings/SONG/take-NNN` in VS Studio's data folder.
+    /// The files go to `recordings/SONG/take-NNN` in Isobront's data folder.
     /// A new take never replaces another. Ends with 1 when the take has a
     /// fault, such as lost sound or nothing but silence. Its files are kept.
     Take {

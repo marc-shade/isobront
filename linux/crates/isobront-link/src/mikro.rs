@@ -1063,7 +1063,7 @@ impl Mikro {
                 // That is no trouble yet.
                 let since = *self.taken.insert(taken.unwrap_or_else(Instant::now));
                 self.trouble = (since.elapsed() > LAST)
-                    .then(|| format!("{} is used by another VS Studio window.", Used::NAME));
+                    .then(|| format!("{} is used by another Isobront window.", Used::NAME));
                 return self.trouble.clone();
             }
             if taken.is_some() {
@@ -1131,7 +1131,7 @@ impl Mikro {
 
     /// Its thread ended by a mistake of this program. That is always told.
     pub fn panicked(&mut self) {
-        self.stopped("VS Studio made a mistake");
+        self.stopped("Isobront made a mistake");
         self.close();
     }
 
@@ -3510,7 +3510,7 @@ mod tests {
         ended(&mikro);
         assert!(place.is_free());
         let trouble = mikro.look_after(true, &events).unwrap();
-        assert_eq!(trouble, "The Maschine Mikro stopped working: VS Studio made a mistake.");
+        assert_eq!(trouble, "The Maschine Mikro stopped working: Isobront made a mistake.");
     }
 
     /// One that worked for long and ends is looked for again, and that is all.
@@ -3569,7 +3569,7 @@ mod tests {
             why
         };
         let mistake = told(true, true, || panic!("a mistake"));
-        assert_eq!(mistake.as_deref(), Some("The Maschine Mikro stopped working: VS Studio made a mistake."));
+        assert_eq!(mistake.as_deref(), Some("The Maschine Mikro stopped working: Isobront made a mistake."));
         let broken: End = || Err(io::Error::other("it is broken"));
         let why = Some("The Maschine Mikro stopped working: it is broken.");
         assert_eq!(told(false, true, broken).as_deref(), why);
@@ -3612,7 +3612,7 @@ mod tests {
     /// over then.
     #[test]
     fn the_second_program_says_who_has_it_and_takes_it_over() {
-        const USED: &str = "The Maschine Mikro is used by another VS Studio window.";
+        const USED: &str = "The Maschine Mikro is used by another Isobront window.";
         let place = Place::new("taken");
         let (at, _reports, heard) = place.one_user(Duration::from_millis(60));
         let (events, inbox) = mpsc::channel();

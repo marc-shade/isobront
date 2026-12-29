@@ -1,4 +1,4 @@
-//! VS Studio for Linux.
+//! Isobront for Linux.
 
 #[cfg(test)]
 mod connected_test;
@@ -33,7 +33,7 @@ const RETRY: Duration = Duration::from_secs(1);
 #[derive(Parser)]
 #[command(version, about = "Mixer and transport for the Roland VS-1680")]
 struct Args {
-    /// Show Tracker on the active VS Studio connection or open it in a new window.
+    /// Show Tracker on the active Isobront connection or open it in a new window.
     #[arg(long)]
     tracker: bool,
     /// Edit and play tracker audio without opening MIDI ports or the control socket.
@@ -254,7 +254,7 @@ fn main() -> eframe::Result {
         }
     }
     let viewport = egui::ViewportBuilder::default()
-        .with_title("VS Studio")
+        .with_title("Isobront")
         .with_app_id("isobront")
         .with_inner_size([1600.0, 900.0])
         .with_min_inner_size([900.0, 460.0]);

@@ -1,5 +1,5 @@
 //! The stereo output remains open across the MIDI Start edge. Only the
-//! normal VS Studio confirmation dialog can turn a cue into a recording.
+//! normal Isobront confirmation dialog can turn a cue into a recording.
 use super::{
     band::Band,
     outputs::{Choice, Outputs},
@@ -282,7 +282,7 @@ impl Deck {
             return Err("Local playback and export available. Connect the VS-1680 to record.".into());
         }
         if desk.clock_origin().is_none() {
-            return Err("Use the VS Studio window that owns the MIDI connection.".into());
+            return Err("Use the Isobront window that owns the MIDI connection.".into());
         }
         PrintTarget::read(state, self.transfer.plan(), self.outputs.digital(), self.outputs.rate())
             .map_err(str::to_owned)

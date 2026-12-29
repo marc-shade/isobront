@@ -4,7 +4,7 @@ Each song gets a letter by lot. All get the same loudness, because the louder
 of two songs seems the better one: the highest loudness at which no song goes
 above -1 dB. A song is made louder or softer as a whole, and nothing else.
 
-Gaps / not covered: the songs in the library of VS Studio play as loud as they
+Gaps / not covered: the songs in the library of Isobront play as loud as they
 are. A style of writing notes can still tell a judge who wrote them.
 """
 import json
@@ -163,20 +163,20 @@ def data_folder():
 
 def taken(contest, many):
     """The names of a contest with so many songs that other songs have in the
-    library of VS Studio."""
+    library of Isobront."""
     there = {path.stem for path in (data_folder() / "songs").glob("*.[mM][iI][dD]")}
     return [name for name in (library_name(contest, letter) for letter in string.ascii_uppercase[:many]) if name in there]
 
 
 def save(place, tracker, say):
-    """The songs in the library of VS Studio. What is there already stays."""
+    """The songs in the library of Isobront. What is there already stays."""
     file = place / "library.json"
     saved = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     for letter in sorted(drawn(place).keys() - saved.keys()):
         name = library_name(place.name, letter)
         done = tracker.run(place / "songs", "save", f"{letter}.txt", "--name", name)
         why = None if done.returncode == 0 else (last_line(done.stderr) or "no reason is told.").removeprefix("isobront-tracker: ")
-        say(f"{name} is {'not ' if why else ''}in the song library of VS Studio{f': {why}' if why else '.'}")
+        say(f"{name} is {'not ' if why else ''}in the song library of Isobront{f': {why}' if why else '.'}")
         write(file, json.dumps(saved := {**saved, letter: why}))
 
 

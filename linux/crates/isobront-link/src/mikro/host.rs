@@ -798,7 +798,7 @@ mod tests {
         link_there.control(Control::Mikro { on: true }).unwrap();
         until("complaint of the link", || {
             let busy =
-                "The choice is not kept: Another VS Studio window has the settings and does not let them go.";
+                "The choice is not kept: Another Isobront window has the settings and does not let them go.";
             link_there.state().ports.troubles.iter().any(|trouble| trouble == busy)
         });
         drop(other);
@@ -1252,7 +1252,7 @@ mod tests {
         until("dark", || !hands.is_lit());
         assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
         let busy =
-            "The choice is not kept: Another VS Studio window has the settings and does not let them go.";
+            "The choice is not kept: Another Isobront window has the settings and does not let them go.";
         comes(&engine, "other complaint", |s| s.ports.troubles == [busy]);
         drop(other);
         fs::remove_dir_all(dir).unwrap();
@@ -1339,7 +1339,7 @@ mod tests {
         assert!(!lock(&engine.0).state().mikro.open && !host.mikro.is_open());
         host.looked = None;
         host.look_after();
-        let why = "The Maschine Mikro stopped working: VS Studio made a mistake.";
+        let why = "The Maschine Mikro stopped working: Isobront made a mistake.";
         assert_eq!(lock(&engine.0).state().mikro_trouble(), Some(why));
     }
 

@@ -145,7 +145,7 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
         let names = SongFiles::open()?.names()?;
         return Ok(if as_json { serde_json::json!(names).to_string() } else { names.join("\n") });
     }
-    let session = Session::of_window()?.ok_or("VS Studio is not open. Its window keeps the song.")?;
+    let session = Session::of_window()?.ok_or("Isobront is not open. Its window keeps the song.")?;
     let state = session.desk.state();
     let (now, song) = (&state.session, &state.session.song);
     let tick = |text: &str| tick_at(text).ok_or(PLACES);

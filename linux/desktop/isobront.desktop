@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=VS Studio
+Name=Isobront
 GenericName=Recorder Control
 Comment=Mixer, MIDI tracker and transport for the Roland VS-1680
 Exec=isobront
