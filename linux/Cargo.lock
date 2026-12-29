@@ -1651,6 +1651,83 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "isobront"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "hound",
+ "isobront-engine",
+ "isobront-link",
+ "isobront-proto",
+ "isobront-tracker",
+ "serde_json",
+]
+
+[[package]]
+name = "isobront-engine"
+version = "0.1.0"
+dependencies = [
+ "isobront-proto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "isobront-link"
+version = "0.1.0"
+dependencies = [
+ "hidapi",
+ "isobront-engine",
+ "isobront-proto",
+ "midir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "isobront-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "isobront-tracker"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "clap",
+ "hound",
+ "isobront-engine",
+ "isobront-link",
+ "isobront-proto",
+ "libm",
+ "midir",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "isobrontctl"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "hound",
+ "isobront-engine",
+ "isobront-link",
+ "isobront-proto",
+ "isobront-tracker",
+ "serde",
+ "serde_json",
+ "signal-hook",
+]
+
+[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3432,83 +3509,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vs-engine"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "vs-proto",
-]
-
-[[package]]
-name = "vs-link"
-version = "0.1.0"
-dependencies = [
- "hidapi",
- "midir",
- "serde",
- "serde_json",
- "vs-engine",
- "vs-proto",
-]
-
-[[package]]
-name = "vs-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "vs-studio"
-version = "0.1.0"
-dependencies = [
- "clap",
- "eframe",
- "egui",
- "egui_kittest",
- "hound",
- "serde_json",
- "vs-engine",
- "vs-link",
- "vs-proto",
- "vs-tracker",
-]
-
-[[package]]
-name = "vs-tracker"
-version = "0.1.0"
-dependencies = [
- "alsa",
- "clap",
- "hound",
- "libm",
- "midir",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "vs-engine",
- "vs-link",
- "vs-proto",
-]
-
-[[package]]
-name = "vsctl"
-version = "0.1.0"
-dependencies = [
- "clap",
- "hound",
- "serde",
- "serde_json",
- "signal-hook",
- "vs-engine",
- "vs-link",
- "vs-proto",
- "vs-tracker",
-]
 
 [[package]]
 name = "wasm-bindgen"

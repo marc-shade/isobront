@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vs-proto", "crates/vs-engine", "crates/vs-link", "crates/vsctl", "crates/vs-studio"]
+members = ["crates/isobront-proto", "crates/isobront-engine", "crates/isobront-link", "crates/isobrontctl", "crates/isobront"]
 resolver = "3"
 
 [workspace.package]
@@ -10,9 +10,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-vs-proto = { path = "crates/vs-proto" }
-vs-engine = { path = "crates/vs-engine" }
-vs-link = { path = "crates/vs-link" }
+isobront-proto = { path = "crates/isobront-proto" }
+isobront-engine = { path = "crates/isobront-engine" }
+isobront-link = { path = "crates/isobront-link" }
 clap = { version = "4.6.10", features = ["derive"] }
 midir = "0.11.2"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }

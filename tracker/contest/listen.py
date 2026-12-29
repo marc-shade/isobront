@@ -152,7 +152,7 @@ def library_name(contest, letter):
 
 
 def data_folder():
-    """Where vs-tracker saves songs, by its own rule: `linux/crates/vs-link/src/earlier.rs`
+    """Where isobront-tracker saves songs, by its own rule: `linux/crates/isobront-link/src/earlier.rs`
     has it, with the names from before the program had its name."""
     said = [os.environ.get(name, "") for name in ("ISOBRONT_DATA_DIR", "VS_STUDIO_DATA_DIR", "XDG_DATA_HOME")]
     *own, desktop = [Path(folder) if folder.startswith("/") else None for folder in said]
@@ -175,7 +175,7 @@ def save(place, tracker, say):
     for letter in sorted(drawn(place).keys() - saved.keys()):
         name = library_name(place.name, letter)
         done = tracker.run(place / "songs", "save", f"{letter}.txt", "--name", name)
-        why = None if done.returncode == 0 else (last_line(done.stderr) or "no reason is told.").removeprefix("vs-tracker: ")
+        why = None if done.returncode == 0 else (last_line(done.stderr) or "no reason is told.").removeprefix("isobront-tracker: ")
         say(f"{name} is {'not ' if why else ''}in the song library of VS Studio{f': {why}' if why else '.'}")
         write(file, json.dumps(saved := {**saved, letter: why}))
 

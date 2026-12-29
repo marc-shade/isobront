@@ -1,4 +1,4 @@
-; Negate the bounds used by tick_frame in vs-tracker/src/render.rs.
+; Negate the bounds used by tick_frame in isobront-tracker/src/render.rs.
 (set-logic QF_NIA)
 (declare-const bpm Int)
 (declare-const tick Int)

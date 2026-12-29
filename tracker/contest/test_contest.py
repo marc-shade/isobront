@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tests of the contest. No test calls an AI program or uses the network.
 
-    VS_TRACKER=PROGRAM test_contest.py [CLASS...]
+    ISOBRONT_TRACKER=PROGRAM test_contest.py [CLASS...]
 
-`cargo test -p vs-tracker --test contest` runs them with the vs-tracker of the
+`cargo test -p isobront-tracker --test contest` runs them with the isobront-tracker of the
 same build.
 """
 import contextlib
@@ -498,7 +498,7 @@ def command(*words, typed=""):
 
 
 class QuickTracker(rounds.Tracker):
-    """vs-tracker without its measuring and without a kit: in a test build both
+    """isobront-tracker without its measuring and without a kit: in a test build both
     take many seconds."""
     sound = [0, 1 << 20]
 
@@ -571,7 +571,7 @@ class Contest(Folder):
         super().setUp()
         self.folder = self.dir / "contest"
         self.said = []
-        for name, place in [("VS_STUDIO_DATA_DIR", "data"), ("VS_STUDIO_KITS_DIR", "kits"), ("XDG_RUNTIME_DIR", "run")]:
+        for name, place in [("ISOBRONT_DATA_DIR", "data"), ("ISOBRONT_KITS_DIR", "kits"), ("XDG_RUNTIME_DIR", "run")]:
             os.environ[name] = str(self.dir / place)
         # The time between two tries of a call goes by at once, and is written down.
         self.waited = []
@@ -588,7 +588,7 @@ class Contest(Folder):
 
     def play(self, *contestants, tracker=QuickTracker, as_is=False, **changes):
         brief = replace(self.brief, **changes)
-        tracker = tracker(os.environ["VS_TRACKER"], brief.kit)
+        tracker = tracker(os.environ["ISOBRONT_TRACKER"], brief.kit)
         if not (self.folder / "brief.txt").exists():
             head = {"tempo": "-".join(map(str, brief.tempo)), "bars": "-".join(map(str, brief.bars)), "kit": brief.kit,
                     "rounds": brief.rounds, "repairs": brief.repairs}
@@ -604,7 +604,7 @@ class Contest(Folder):
         return self.seal_again(tracker)
 
     def seal_again(self, tracker=QuickTracker):
-        listen.seal(self.folder, tracker(os.environ["VS_TRACKER"], "Factory kit"), self.said.append)
+        listen.seal(self.folder, tracker(os.environ["ISOBRONT_TRACKER"], "Factory kit"), self.said.append)
         return json.loads((self.folder / "sealed.json").read_text())
 
     def stop_in_calls(self, *numbers):
@@ -663,13 +663,13 @@ class TheRounds(Contest):
             for part in ("Its map.", "A section."):
                 self.assertNotIn(part, prompt)
 
-    def test_an_older_vs_tracker_is_told_before_the_first_call(self):
+    def test_an_older_isobront_tracker_is_told_before_the_first_call(self):
         class Older(QuickTracker):
             def told(self, place, *words):
                 return super().told(place, *words).replace("Loudness: -13.6 LUFS\n", "")
         with self.assertRaises(Faults) as caught:
             self.play(self.answers(("round", song())), tracker=Older)
-        self.assertEqual(caught.exception.lines, [f"{os.environ['VS_TRACKER']} measures no loudness. The contest needs a newer vs-tracker."])
+        self.assertEqual(caught.exception.lines, [f"{os.environ['ISOBRONT_TRACKER']} measures no loudness. The contest needs a newer isobront-tracker."])
         self.assertFalse((self.folder / "work").exists())
 
         class Earlier(QuickTracker):
@@ -677,8 +677,8 @@ class TheRounds(Contest):
                 return super().told(place, *words).replace("isobront-song 1", "vs-tracker-song 1")
         with self.assertRaises(Faults) as caught:
             self.play(self.answers(("round", song())), tracker=Earlier)
-        self.assertEqual(caught.exception.lines, [f"{os.environ['VS_TRACKER']} knows no song that begins with \"isobront-song 1\". "
-                                                  "The contest needs a newer vs-tracker."])
+        self.assertEqual(caught.exception.lines, [f"{os.environ['ISOBRONT_TRACKER']} knows no song that begins with \"isobront-song 1\". "
+                                                  "The contest needs a newer isobront-tracker."])
         self.assertFalse((self.folder / "work").exists())
 
     def test_the_contestants_know_what_counts(self):
@@ -885,7 +885,7 @@ class TheRounds(Contest):
             place = rounds.folder(self.dir / str(is_closed))
             for name in ("guide.txt", "kit.txt", "finished.txt"):
                 (place / name).write_text(name)
-            rounds.play(place, replace(self.brief, rounds=1, repairs=0), [who], QuickTracker(os.environ["VS_TRACKER"], ""),
+            rounds.play(place, replace(self.brief, rounds=1, repairs=0), [who], QuickTracker(os.environ["ISOBRONT_TRACKER"], ""),
                         is_closed, self.said.append)
             kept = json.loads((place / "work/1/1.1.json").read_text())
             self.assertEqual([there for there, _ in json.loads(kept["text"])["paths"].values()], [sees])
@@ -935,7 +935,7 @@ order
 class TheListening(Contest):
     def test_a_plain_song_is_the_same_music(self):
         self.assertEqual(listen.plain(SIGNED), PLAIN)
-        tracker, tunes = rounds.Tracker(os.environ["VS_TRACKER"], "Factory kit"), []
+        tracker, tunes = rounds.Tracker(os.environ["ISOBRONT_TRACKER"], "Factory kit"), []
         for name, text in [("signed", SIGNED), ("plain", PLAIN)]:
             (self.dir / f"{name}.txt").write_text(text)
             tracker.told(self.dir, "build", f"{name}.txt", f"{name}.mid")
@@ -1051,10 +1051,10 @@ class TheListening(Contest):
             self.seal([None, None])
         self.assertEqual(caught.exception.lines, ["no contestant has a valid song."])
 
-    def test_the_songs_are_in_the_library_of_vs_studio(self):
+    def test_the_songs_are_in_the_library_of_isobront(self):
         library = self.dir / "data" / "songs"
         (self.dir / "mine.txt").write_text(song(key="B4"))
-        QuickTracker(os.environ["VS_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", "Contest contest B")
+        QuickTracker(os.environ["ISOBRONT_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", "Contest contest B")
         mine = (library / "Contest contest B.mid").read_bytes()
         self.seal([song(key="C4"), song(key="D4")])
         self.assertEqual((library / "Contest contest B.mid").read_bytes(), mine)
@@ -1064,7 +1064,7 @@ class TheListening(Contest):
             "Contest contest B is not in the song library of VS Studio: Another song is saved as Contest contest B. "
             "Add --yes to replace it."])
 
-    def test_the_names_that_are_taken_are_found_where_vs_tracker_saves(self):
+    def test_the_names_that_are_taken_are_found_where_isobront_tracker_saves(self):
         (self.dir / "mine.txt").write_text(song())
         own, desktop = str(self.dir / "own"), str(self.dir / "desktop")
         earlier, both = self.dir / "earlier", self.dir / "both"
@@ -1080,7 +1080,7 @@ class TheListening(Contest):
                     os.environ.pop(variable, None)
                 os.environ.update(places)
                 self.assertEqual(listen.taken(name, 2), [])
-                QuickTracker(os.environ["VS_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", f"Contest {name} B")
+                QuickTracker(os.environ["ISOBRONT_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", f"Contest {name} B")
                 self.assertEqual((listen.taken(name, 2), listen.taken(name, 1)), ([f"Contest {name} B"], []))
                 song_file = next(self.dir.rglob(f"Contest {name} B.mid"))
                 song_file.rename(song_file.with_suffix(".MID"))
@@ -1368,8 +1368,8 @@ class TheCommands(Contest):
         self.folder = self.home / "Music/Tracker-Contests/dub 1"
         self.brief_file, self.list = self.dir / "brief.txt", self.dir / "list.json"
         self.brief_file.write_text(self.BRIEF)
-        self.tracker, self.real = os.environ["VS_TRACKER"], rounds.Tracker
-        # The installed vs-tracker is not found: each command has to take the one that it is given.
+        self.tracker, self.real = os.environ["ISOBRONT_TRACKER"], rounds.Tracker
+        # The installed isobront-tracker is not found: each command has to take the one that it is given.
         for change in [mock.patch.object(rounds, "Tracker", QuickTracker), mock.patch.dict(os.environ, PATH="/usr/bin")]:
             change.start()
             self.addCleanup(change.stop)
@@ -1477,8 +1477,8 @@ class TheCommands(Contest):
         self.brief_file.write_text(self.BRIEF.replace("Factory kit", "No such kit"))
         with mock.patch.object(rounds, "Tracker", self.real):
             code, out, err = self.begin()
-        self.assertEqual((code, out), (1, "vs-tracker measures the kit and two finished songs first.\n"))
-        self.assertRegex(err, "^contest.py: vs-tracker.*No such kit.*\n$")
+        self.assertEqual((code, out), (1, "isobront-tracker measures the kit and two finished songs first.\n"))
+        self.assertRegex(err, "^contest.py: isobront-tracker.*No such kit.*\n$")
         self.brief_file.write_text(self.BRIEF)
         self.assertEqual(self.begin()[0], 0)
 
@@ -1513,7 +1513,7 @@ class TheCommands(Contest):
 
     def test_it_says_what_it_understood_and_begins_on_the_word_of_the_user(self):
         self.two_makers()
-        told = ["vs-tracker measures the kit and two finished songs first.",
+        told = ["isobront-tracker measures the kit and two finished songs first.",
                 "200 to 250 beats per minute, 1 to 4 bars, kit Factory kit. Rounds: 1. Repairs in each: at most 0.",
                 "The style begins: A drum, far away.", f"The contestants are 1 Uno, 2 Due. They stand in {self.list}.",
                 "They give 4 answers when nothing has a fault, and 10 at most. Tries that fail are not counted.", self.QUESTION]

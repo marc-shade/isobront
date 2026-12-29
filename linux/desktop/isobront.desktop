@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=VS Studio
+GenericName=Recorder Control
+Comment=Mixer, MIDI tracker and transport for the Roland VS-1680
+Exec=isobront
+Icon=isobront
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Midi;
+Keywords=Roland;VS-1680;mixer;recorder;MIDI;tracker;sampler;
+StartupWMClass=isobront
+Actions=ConnectedTracker;Tracker;
+
+[Desktop Action ConnectedTracker]
+Name=Tracker with VS-1680
+Exec=isobront --tracker
+
+[Desktop Action Tracker]
+Name=Open Tracker offline
+Exec=isobront --offline

@@ -1,5 +1,5 @@
-/-! When recording is sent: `may_record` of vs-engine and the reading of the
-tracks before it. crates/vs-engine/tests/model.rs compares them with the engine. -/
+/-! When recording is sent: `may_record` of isobront-engine and the reading of the
+tracks before it. crates/isobront-engine/tests/model.rs compares them with the engine. -/
 
 /-- For this long, a reading of which tracks are armed is good enough. -/
 def fresh : Nat := 3000

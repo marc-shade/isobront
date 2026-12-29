@@ -1,6 +1,6 @@
 """The rounds: each contestant writes a song, gets its report, and writes again.
 
-What a contestant wrote is data. It goes to `vs-tracker` as a file and into its
+What a contestant wrote is data. It goes to `isobront-tracker` as a file and into its
 own next prompt as text, and nothing of it is ever run.
 
 Each answer is kept in one step as soon as it is there (`2.1.json`), so a
@@ -24,7 +24,7 @@ from closed import call, last_line, minutes, stop_all, stopping
 FIRST, EARLIER = "isobront-song 1", "vs-tracker-song 1"
 # The built-in songs have about 90,000 and 120,000 letters. A judge reads all songs in one prompt.
 LONGEST = 150_000
-# Finished songs that vs-tracker knows by these names, with the sounds of FACTORY.
+# Finished songs that isobront-tracker knows by these names, with the sounds of FACTORY.
 BUILT_IN, FACTORY = ("jungle", "triphop"), "Factory kit"
 # Seconds before each try of a call.
 WAITS = (0, 60, 300)
@@ -83,7 +83,7 @@ def folder(path):
 
 
 class Tracker:
-    """The commands of vs-tracker, with the kit of the brief and one at a time."""
+    """The commands of isobront-tracker, with the kit of the brief and one at a time."""
 
     def __init__(self, program, kit):
         self.program, self.kit, self.turn = program, kit, threading.Lock()
@@ -101,7 +101,7 @@ class Tracker:
         done = self.run(place, *words)
         if done.returncode != 0:
             why = last_line(done.stderr) or last_line(done.stdout) or f"it ended with code {done.returncode}."
-            raise Faults([why if why.startswith("vs-tracker") else f"vs-tracker {words[0]}: {why}"])
+            raise Faults([why if why.startswith("isobront-tracker") else f"isobront-tracker {words[0]}: {why}"])
         return done.stdout
 
     def check(self, file):
@@ -113,7 +113,7 @@ class Tracker:
             return [], int(valid[1]), int(valid[2]), lines[1:]
         if done.returncode == 3 and lines:
             return lines, None, None, []
-        raise Faults([last_line(done.stderr) or f"vs-tracker check ended with code {done.returncode}."])
+        raise Faults([last_line(done.stderr) or f"isobront-tracker check ended with code {done.returncode}."])
 
 
 def comparison(place, tracker):
@@ -124,7 +124,7 @@ def comparison(place, tracker):
         head, *blocks = tracker.told(place, "report", name).split("\n\n")
         whole = next(block for block in blocks if block.startswith("Bars 1 to "))
         if "\nLoudness: " not in whole:
-            raise Faults([f"{tracker.program} measures no loudness. The contest needs a newer vs-tracker."])
+            raise Faults([f"{tracker.program} measures no loudness. The contest needs a newer isobront-tracker."])
         songs.append(f"{name}: {head}\n\n{whole}\n")
     return "\n".join(songs)
 
@@ -134,7 +134,7 @@ def prepare(place, tracker):
     folder(place)
     guide = tracker.told(place, "guide")
     if FIRST not in guide:
-        raise Faults([f'{tracker.program} knows no song that begins with "{FIRST}". The contest needs a newer vs-tracker.'])
+        raise Faults([f'{tracker.program} knows no song that begins with "{FIRST}". The contest needs a newer isobront-tracker.'])
     for name, text in [("guide.txt", guide), ("kit.txt", tracker.told(place, "kit")),
                        ("finished.txt", comparison(place, tracker))]:
         write(place / name, text)

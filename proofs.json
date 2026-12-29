@@ -1,11 +1,11 @@
 {
   "format": "proofgate.v1",
   "lean": "linux/proofs",
-  "rules_sha256": "e37f1f5c8ba906dbe809456dcef1e78bc1d49ac803d425b85dbf63b8cb0cac66",
+  "rules_sha256": "66e903df40e231792c47632a438d6cb75b3d2af558e409fc6b27ca75b3205c45",
   "rule_files": [
     "linux/Cargo.toml",
-    "linux/crates/vs-engine/tests/model.rs",
-    "linux/crates/vs-engine/tests/common/mod.rs"
+    "linux/crates/isobront-engine/tests/model.rs",
+    "linux/crates/isobront-engine/tests/common/mod.rs"
   ],
   "timeout_s": 240,
   "claims": [
@@ -13,14 +13,14 @@
       "name": "control_never_jumps",
       "rule": "A control of the mixer that did not set a value in the last half second never changes it by more than the control itself was just moved. So no level jumps.",
       "guards": [
-        "linux/crates/vs-engine/src/engine/surface.rs"
+        "linux/crates/isobront-engine/src/engine/surface.rs"
       ]
     },
     {
       "name": "recording_only_as_agreed",
       "rule": "Recording is sent only for tracks that the user agreed to, all of them and no others, on a reading of the recorder that is at most three seconds old.",
       "guards": [
-        "linux/crates/vs-engine/src/engine.rs"
+        "linux/crates/isobront-engine/src/engine.rs"
       ]
     }
   ],
@@ -35,7 +35,7 @@
         "--offline",
         "-q",
         "-p",
-        "vs-engine",
+        "isobront-engine",
         "--test",
         "model",
         "a_control_takes_over_like_its_model",
@@ -54,7 +54,7 @@
         "--offline",
         "-q",
         "-p",
-        "vs-engine",
+        "isobront-engine",
         "--test",
         "model",
         "recording_is_sent_like_its_model",
@@ -68,7 +68,7 @@
     {
       "name": "no-pick-up",
       "claim": "control_never_jumps",
-      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "file": "linux/crates/isobront-engine/src/engine/surface.rs",
       "find": " || (before.min(now)..=before.max(now)).contains(&there)",
       "replace": " || before <= 127",
       "refused_by": "control"
@@ -76,7 +76,7 @@
     {
       "name": "endless-hold",
       "claim": "control_never_jumps",
-      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "file": "linux/crates/isobront-engine/src/engine/surface.rs",
       "find": "since.is_some_and(|since| since < GRIP)",
       "replace": "since.is_some()",
       "refused_by": "control"
@@ -84,7 +84,7 @@
     {
       "name": "engine-does-not-ask",
       "claim": "control_never_jumps",
-      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "file": "linux/crates/isobront-engine/src/engine/surface.rs",
       "find": "if !takes_over(moved.map(|moved| now - moved), before, value, there) {",
       "replace": "if false {",
       "refused_by": "control"
@@ -92,7 +92,7 @@
     {
       "name": "knobs-do-not-wait",
       "claim": "control_never_jumps",
-      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "file": "linux/crates/isobront-engine/src/engine/surface.rs",
       "find": "if !takes_over(",
       "replace": "if row == 3 && !takes_over(",
       "refused_by": "control"
@@ -100,7 +100,7 @@
     {
       "name": "tracks-9-to-16-do-not-wait",
       "claim": "control_never_jumps",
-      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "file": "linux/crates/isobront-engine/src/engine/surface.rs",
       "find": "if !takes_over(",
       "replace": "if self.state.surface.bank == 0 && !takes_over(",
       "refused_by": "control"
@@ -116,7 +116,7 @@
     {
       "name": "records-on-other-tracks",
       "claim": "recording_only_as_agreed",
-      "file": "linux/crates/vs-engine/src/engine.rs",
+      "file": "linux/crates/isobront-engine/src/engine.rs",
       "find": "if !self.state.tracks_checked || tracks != self.state.armed() {",
       "replace": "if !self.state.tracks_checked {",
       "refused_by": "recording"
@@ -124,7 +124,7 @@
     {
       "name": "records-on-an-old-reading",
       "claim": "recording_only_as_agreed",
-      "file": "linux/crates/vs-engine/src/engine.rs",
+      "file": "linux/crates/isobront-engine/src/engine.rs",
       "find": "self.now - at < TRACKS_FRESH",
       "replace": "self.now - at <= TRACKS_FRESH",
       "refused_by": "recording"
@@ -132,7 +132,7 @@
     {
       "name": "records-by-transport",
       "claim": "recording_only_as_agreed",
-      "file": "linux/crates/vs-engine/src/engine.rs",
+      "file": "linux/crates/isobront-engine/src/engine.rs",
       "find": "            Command::Transport { action: Mmc::Record, .. }\n            | Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
       "replace": "            Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
       "refused_by": "recording"

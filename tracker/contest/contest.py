@@ -151,7 +151,7 @@ def new_contest(place, words):
         raise Faults(faults)
     rounds.folder(place)
     with alone(place):
-        say("vs-tracker measures the kit and two finished songs first.")
+        say("isobront-tracker measures the kit and two finished songs first.")
         rounds.prepare(place, rounds.Tracker(words.tracker, brief.kit))
         for line in plan(brief, contestants, file):
             say(line)
@@ -304,7 +304,7 @@ def command_line():
     one.add_argument("name", metavar="NAME", type=name_of)
     one.add_argument("--brief", metavar="FILE", type=path_of, help="what the songs have to be like; begins a contest")
     one.add_argument("--contestants", metavar="FILE", type=path_of, help="the AI programs that take part")
-    one.add_argument("--tracker", metavar="PROGRAM", default="vs-tracker", help="another vs-tracker than the installed one")
+    one.add_argument("--tracker", metavar="PROGRAM", default="isobront-tracker", help="another isobront-tracker than the installed one")
     one.add_argument("--open", action="store_true", help="the programs run without the box, and see your files")
     one.add_argument("--as-is", action="store_true", help="go on with the songs that are there, and ask for none that failed")
     one.set_defaults(does=run)

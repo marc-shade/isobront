@@ -135,7 +135,7 @@ def check_stereo_file(binary, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "linux/target/release/vs-tracker")
+    parser.add_argument("--binary", type=Path, default=ROOT / "linux/target/release/isobront-tracker")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tracker-audio-") as d:
         check_stereo_file(args.binary, Path(d))

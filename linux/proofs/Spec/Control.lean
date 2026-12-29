@@ -1,5 +1,5 @@
 /-! When a fader or a knob of the mixer (an Akai MIDImix) may set the recorder's
-value: `takes_over` of vs-engine. crates/vs-engine/tests/model.rs compares it for
+value: `takes_over` of isobront-engine. crates/isobront-engine/tests/model.rs compares it for
 every position and every value. -/
 
 def distance (a b : Nat) : Nat := (a - b) + (b - a)
