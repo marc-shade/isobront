@@ -12,14 +12,14 @@
 static int device = -1;
 
 bool tud_init(unsigned port) {
-    const char *name = getenv("VS_EMUMD_PTY");
+    const char *name = getenv("ISOBRONT_EMUMD_PTY");
     if (!name || port != BOARD_TUD_RHPORT) return false;
     if (device >= 0) return true;
     device = open(name, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    if (device < 0) { perror("open VS_EMUMD_PTY"); return false; }
+    if (device < 0) { perror("open ISOBRONT_EMUMD_PTY"); return false; }
     struct statfs fs;
     if (fstatfs(device, &fs) < 0 || fs.f_type != DEVPTS_SUPER_MAGIC || !isatty(device)) {
-        fprintf(stderr, "VS_EMUMD_PTY requires a Linux pseudo-terminal\n");
+        fprintf(stderr, "ISOBRONT_EMUMD_PTY requires a Linux pseudo-terminal\n");
         close(device);
         device = -1;
     }

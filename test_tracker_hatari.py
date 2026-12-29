@@ -24,7 +24,7 @@ def exercise(b, tty=None):
     b.point_at_program()
     b.control("hatari-event doubleclick")
     until(
-        lambda: re.search(r'Pexec\(0, "(?:A:\\)?VSTUDIO\.PRG"', b.trace()), "GEM did not launch VS Studio"
+        lambda: re.search(r'Pexec\(0, "(?:A:\\)?ISOBRONT\.PRG"', b.trace()), "GEM did not launch Isobront"
     )
     # Wait for the complete MIDI read before switching to wall-clock speed.
     until(
@@ -119,10 +119,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sidecart-control", action="store_true")
     args = parser.parse_args()
-    folder = Path(tempfile.mkdtemp(prefix="vs-tracker-hatari-"))
+    folder = Path(tempfile.mkdtemp(prefix="isobront-tracker-hatari-"))
     print("Evidence", folder, flush=True)
     disk = folder / "studio.st"
-    shutil.copyfile(ROOT / ("VSCTRL.ST" if args.sidecart_control else "VSTUDIO.ST"), disk)
+    shutil.copyfile(ROOT / ("ISOCTRL.ST" if args.sidecart_control else "ISOBRONT.ST"), disk)
     os.mkfifo(folder / "midiin")
     with ExitStack() as stack:
         midi = os.open(folder / "midiin", os.O_RDWR | os.O_NONBLOCK)

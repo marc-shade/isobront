@@ -85,7 +85,7 @@ def check(elf, log, history):
     for _ in range(135):
         cpu.reg_write(UC_ARM_REG_R1, 0xffffffff)
         fw.call("diag_drive_call", 0x43d)
-    fw.call("vs_control_guest_reset", 0)
+    fw.call("iso_control_guest_reset", 0)
     for operation in ("K", "dclick"):
         cart.invoke(pair[operation], 20, "retired")
     cursor = 0

@@ -13,7 +13,7 @@ def default_path():
     state = os.environ.get("XDG_STATE_HOME")
     if not state:
         state = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state"
-    return Path(state) / "vs-studio" / "remote.jsonl"
+    return Path(state) / "isobront" / "remote.jsonl"
 
 
 class DebugLog:

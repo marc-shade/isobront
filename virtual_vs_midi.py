@@ -1,4 +1,4 @@
-"""MIDI side of the VS Studio bench. Addresses are from VS-1680 Appendices pp. 35-44."""
+"""MIDI side of the Isobront bench. Addresses are from VS-1680 Appendices pp. 35-44."""
 
 import json
 import math

@@ -1,8 +1,8 @@
-VS STUDIO     ATARI 1040ST / SC1224 / ROLAND VS-1680
+ISOBRONT     ATARI 1040ST / SC1224 / ROLAND VS-1680
 
 START
 In the GEM Options menu choose Set Preferences, then Medium.
-Open VSTUDIO.PRG on drive A. Keep VSTUDIO.RSC beside it. The display uses 640 x 200 in four
+Open ISOBRONT.PRG on drive A. Keep ISOBRONT.RSC beside it. The display uses 640 x 200 in four
 colors. Connect Atari MIDI OUT to VS IN and VS OUT to Atari IN.
 On the VS choose MMC Slave, Device ID 17, MIDI Thru = Out,
 SysEx Rx and Tx on, and Mixer Control Type = C.C.
@@ -176,9 +176,9 @@ Delete clears a hit. Use the note editor for complex cells.
 On Break, keys 60-75 play slices 1-16 and 76-91 reverse them.
 Use < and > to change bars. C copies all channels. V pastes
 into an empty bar. Press 4 for Session and save in a free slot.
-Play sends MIDI. For sampled sound, feed the Linux vs-tracker
+Play sends MIDI. For sampled sound, feed the Linux isobront-tracker
 sampler on a dedicated MIDI input or open the saved .MID in
-Linux VS Studio. The Linux Tracker prints four stereo passes.
+Linux Isobront. The Linux Tracker prints four stereo passes.
 
 FILES
 Select a slot in Session and Save or Load. SONG1.MID to SONG9.MID

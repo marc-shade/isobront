@@ -55,7 +55,7 @@ class RecoveryTests(unittest.TestCase):
         with subprocess.Popen(
                 [sys.executable, "-B", relay.__file__, "--wifi", f"{host}:{port}",
                  "--directory", self.link, "--debug-log", self.journal],
-                env=dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()),
+                env=dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 sock, _ = listener.accept()
@@ -113,7 +113,7 @@ class RecoveryTests(unittest.TestCase):
                     os.write(tx, line)
                     self.assertEqual(tls.recv(1024), line)
 
-        with (patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()),
+        with (patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()),
               peer(upstream) as endpoint, wifi_connection(endpoint) as tls,
               closing(DebugLog(self.journal)) as log,
               patch.object(relay, "WIFI_PROBE_AFTER", .1),
@@ -132,7 +132,7 @@ class RecoveryTests(unittest.TestCase):
                     self.assertEqual(stream.readline(), relay.SUMMARY)
                     self.assertLess(len(stream.read(512)), 512)
 
-        with (patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()),
+        with (patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()),
               peer(upstream) as endpoint, wifi_connection(endpoint) as tls,
               closing(DebugLog(self.journal)) as log,
               patch.object(relay, "WIFI_KEEPALIVE", .08),

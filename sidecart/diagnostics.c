@@ -7,7 +7,7 @@
 
 struct counters {
     uint32_t stored, locked, errors, opens, pending_opens, last_open;
-    char id[VS_ID_LEN+1];
+    char id[ISO_ID_LEN+1];
 };
 static struct counters counts[2];
 
@@ -16,11 +16,11 @@ static struct counters counts[2];
 struct drive_call {
     uint32_t ms;
     uint16_t command;
-#ifdef VS_TRAP_CHECK
+#ifdef ISO_TRAP_CHECK
     uint8_t frame_kind;
     uint32_t pc, sr_op, args;
 #endif
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
     uint8_t has_owner;
     uint32_t owner;
 #endif
@@ -32,17 +32,17 @@ void diag_drive_call(uint16_t command, uint32_t now) {
     struct drive_call *call = &drive_history[drive_seq % DRIVE_HISTORY];
     call->ms = now;
     call->command = command;
-#ifdef VS_TRAP_CHECK
+#ifdef ISO_TRAP_CHECK
     call->frame_kind = 0;
 #endif
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
     call->has_owner = 0;
 #endif
     drive_seq++;
 }
 
-#ifdef VS_TRAP_CHECK
-#if !defined(VS_RUNTIME_WATCHDOG) || !defined(VS_WIFI_SIGNAL)
+#ifdef ISO_TRAP_CHECK
+#if !defined(ISO_RUNTIME_WATCHDOG) || !defined(ISO_WIFI_SIGNAL)
 #error The GEMDOS frame check requires the Signal firmware
 #endif
 /* Register payloads put the low word first. Only these four registers
@@ -59,11 +59,11 @@ void diag_guard_frame(const uint16_t *words, unsigned bytes_with_token, int is_e
     if (is_exit) {
         if (call->command != 0x44c || !call->has_owner || tag != call->owner) return;
         call->frame_kind = 1;
-#ifdef VS_IDLE_GUARD
+#ifdef ISO_IDLE_GUARD
     } else if (call->command == 0x482 && tag == 0x47535231) {
         if (pair(words+4) != 0x8300003d) return;
         call->frame_kind = 4;
-#ifdef VS_OPEN_ARGS
+#ifdef ISO_OPEN_ARGS
     } else if (call->command == 0x482 && tag == 0x47415231) {
         uint32_t usp = pair(words+6);
         if (pair(words+4) != 0x0300003d || (usp & 1) || usp < 0x800 || usp > 0xffff8) return;
@@ -83,7 +83,7 @@ void diag_guard_frame(const uint16_t *words, unsigned bytes_with_token, int is_e
 }
 #endif
 
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
 /* Called in the Pterm dispatch, after GEMDRIVE decodes the basepage and
  * before it closes any of the process's files. Both hooks run on core 0. */
 void diag_pterm_owner(uint32_t basepage) {
@@ -92,7 +92,7 @@ void diag_pterm_owner(uint32_t basepage) {
     call->has_owner = 1;
 }
 
-#ifdef VS_WIFI_SIGNAL
+#ifdef ISO_WIFI_SIGNAL
 /* A TOS record can outlive the process that produced it. Retain the first
    observation of each change, with the exit on which it was observed.
    No SD access, traps, writes to Atari RAM or reads at saved addresses. */
@@ -108,7 +108,7 @@ static uint64_t snapshot_count;
 static int last_valid;
 
 void diag_pterm_tos(const uint16_t *payload, unsigned bytes_with_token) {
-#ifdef VS_TRAP_CHECK
+#ifdef ISO_TRAP_CHECK
     if (bytes_with_token == 20) {
         last_valid = 0;
         return;
@@ -177,7 +177,7 @@ static int drive_trace(const char *line, unsigned len, char *out) {
     uint64_t cursor = after > drive_seq ? 0 : after;
     uint64_t dropped = cursor < oldest ? oldest-cursor : 0;
     uint64_t limit = drive_seq;
-#if defined(VS_RUNTIME_WATCHDOG) && defined(VS_WIFI_SIGNAL)
+#if defined(ISO_RUNTIME_WATCHDOG) && defined(ISO_WIFI_SIGNAL)
     uint64_t first = snapshot_count > TOS_HISTORY ? snapshot_count - TOS_HISTORY : 0;
     for (uint64_t i = first; i < snapshot_count; i++) {
         const struct tos_snapshot *s = &snapshots[i % TOS_HISTORY];
@@ -188,10 +188,10 @@ static int drive_trace(const char *line, unsigned len, char *out) {
     }
 #endif
     cursor += dropped;
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
     uint64_t start = cursor;
 #endif
-#ifdef VS_TRAP_CHECK
+#ifdef ISO_TRAP_CHECK
     /* Preserve ordinary throughput. In a frame burst, break before the
        first record or include up to four calls including their frames. */
     for (unsigned i = 0; i < 12 && cursor+i < limit; ++i) {
@@ -209,7 +209,7 @@ static int drive_trace(const char *line, unsigned len, char *out) {
         n += snprintf(out+n, GEM_OUTPUT_CAP-n, "%s[%lu,%u]", count ? "," : "",
                       (unsigned long)call->ms, (unsigned)call->command);
     }
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
     n += snprintf(out+n, GEM_OUTPUT_CAP-n, "],\"pterm_owners\":[");
     unsigned written = 0;
     for (uint64_t index = start; index < cursor; index++) {
@@ -221,7 +221,7 @@ static int drive_trace(const char *line, unsigned len, char *out) {
         }
     }
 #endif
-#ifdef VS_TRAP_CHECK
+#ifdef ISO_TRAP_CHECK
     written = 0;
     for (uint64_t index = start; index < cursor; index++) {
         const struct drive_call *call = &drive_history[index % DRIVE_HISTORY];
@@ -243,7 +243,7 @@ void diag_store(enum mailbox box, const char *id, int result) {
     struct counters *c = &counts[box];
     if (result == 1) {
         c->stored++;
-        memcpy(c->id, id, VS_ID_LEN);
+        memcpy(c->id, id, ISO_ID_LEN);
     } else if (result < 0) {
         c->locked++;
     } else {
@@ -276,11 +276,11 @@ int diag_line(const char *line, unsigned len, uint32_t now, int on_pico, char *r
     }
     char gem[240], studio[240];
     int g = describe(gem, sizeof gem, &counts[MAIL_GEM], gem_pending(now), on_pico);
-    int s = describe(studio, sizeof studio, &counts[MAIL_STUDIO], vs_bridge_pending(now), on_pico);
+    int s = describe(studio, sizeof studio, &counts[MAIL_STUDIO], iso_bridge_pending(now), on_pico);
     if (g < 0 || g >= (int)sizeof gem || s < 0 || s >= (int)sizeof studio) return 0;
     char seq[24] = "null";
     if (on_pico) snprintf(seq, sizeof seq, "%" PRIu64, drive_seq);
-#ifdef VS_RUNTIME_WATCHDOG
+#ifdef ISO_RUNTIME_WATCHDOG
     const char *watch = ",\"runtime_watchdog\":true";
 #else
     const char *watch = "";

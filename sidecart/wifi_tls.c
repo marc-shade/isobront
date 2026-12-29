@@ -12,7 +12,7 @@ static mbedtls_ssl_config config;
 static mbedtls_entropy_context entropy;
 static mbedtls_ctr_drbg_context drbg;
 static mbedtls_ssl_context ssl;
-static const unsigned char identity[] = "vs-studio";
+static const unsigned char identity[] = "isobront";
 static uint32_t last_io;
 static char line[GEM_LINE_CAP], reply[GEM_OUTPUT_CAP];
 static unsigned used, sent, output;
@@ -95,7 +95,7 @@ bool wifi_tls_tick(uint32_t now) {
         if (used == sizeof line) return false;
         line[used++] = (char)input[pos++];
         if (line[used - 1] == '\n') {
-            output = vs_control_dispatch(line, used, now, reply);
+            output = iso_control_dispatch(line, used, now, reply);
             sent = used = 0;
             break;
         }

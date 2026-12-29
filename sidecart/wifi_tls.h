@@ -1,5 +1,5 @@
-#ifndef VS_WIFI_TLS_H
-#define VS_WIFI_TLS_H
+#ifndef ISO_WIFI_TLS_H
+#define ISO_WIFI_TLS_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

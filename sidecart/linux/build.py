@@ -40,7 +40,7 @@ def enable_wifi(out, sdk):
         shutil.copyfile(SIDECART/name, out/"rp/src"/name)
     shutil.copyfile(FILES/"entropy.c", out/"emu/entropy.c")
     replace_once(out/"emu/standins.c", "/* The Wi-Fi: never started, never connected. */",
-                 "#ifndef VS_CONTROL_WIFI")
+                 "#ifndef ISO_CONTROL_WIFI")
     replace_once(out/"emu/standins.c", "/* The SELECT button.", "#endif\n\n/* The SELECT button.")
     # This pinned Hatari serializes multiple options with semicolons. Other
     # EmuMD hosts use newline separators, as specified by the plugin ABI.
@@ -48,7 +48,7 @@ def enable_wifi(out, sdk):
                  r'const char *eol = strpbrk(p, ";\n");')
     config = out/"mdfw.ini"
     replace_once(config, "    rp/src/network.c\n", "")
-    replace_once(config, "_DEBUG=0", '_DEBUG=0\n    VS_CONTROL_WIFI=1\n    MBEDTLS_CONFIG_FILE="wifi_mbedtls_config.h"')
+    replace_once(config, "_DEBUG=0", '_DEBUG=0\n    ISO_CONTROL_WIFI=1\n    MBEDTLS_CONFIG_FILE="wifi_mbedtls_config.h"')
     tls = sdk/"lib/mbedtls"
     lib = out/"build/mbedtls"
     subprocess.run(["cmake", "-S", tls, "-B", lib, "-DENABLE_TESTING=OFF", "-DENABLE_PROGRAMS=OFF",
@@ -114,19 +114,19 @@ def main():
         run("git", "apply", SIDECART / "watchdog-drives.patch")
         for name in ("runtime_health.c", "runtime_health.h"):
             shutil.copyfile(SIDECART / name, out / "rp/src" / name)
-        replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    VS_RUNTIME_WATCHDOG=1\n    VS_EMUMD_WATCHDOG=1")
+        replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    ISO_RUNTIME_WATCHDOG=1\n    ISOBRONT_EMUMD_WATCHDOG=1")
     if args.wifi_sdk:
         enable_wifi(out, args.wifi_sdk)
     if args.signal:
         run("git", "apply", "--include=rp/src/gemdrive.c", SIDECART / "drives-tos-snapshot.patch")
-        replace_once(out/"mdfw.ini", "    VS_CONTROL_WIFI=1\n", "    VS_CONTROL_WIFI=1\n    VS_WIFI_SIGNAL=1\n")
+        replace_once(out/"mdfw.ini", "    ISO_CONTROL_WIFI=1\n", "    ISO_CONTROL_WIFI=1\n    ISO_WIFI_SIGNAL=1\n")
     if args.trap_check:
         run("git", "apply", "--include=rp/src/gemdrive.c", SIDECART / "drives-trap-check.patch")
-        replace_once(out/"mdfw.ini", "    VS_WIFI_SIGNAL=1\n", "    VS_WIFI_SIGNAL=1\n    VS_TRAP_CHECK=1\n")
+        replace_once(out/"mdfw.ini", "    ISO_WIFI_SIGNAL=1\n", "    ISO_WIFI_SIGNAL=1\n    ISO_TRAP_CHECK=1\n")
         if b"GSR1" in raw:
-            replace_once(out/"mdfw.ini", "    VS_TRAP_CHECK=1\n", "    VS_TRAP_CHECK=1\n    VS_IDLE_GUARD=1\n")
+            replace_once(out/"mdfw.ini", "    ISO_TRAP_CHECK=1\n", "    ISO_TRAP_CHECK=1\n    ISO_IDLE_GUARD=1\n")
         if open_args:
-            replace_once(out/"mdfw.ini", "    VS_IDLE_GUARD=1\n", "    VS_IDLE_GUARD=1\n    VS_OPEN_ARGS=1\n")
+            replace_once(out/"mdfw.ini", "    ISO_IDLE_GUARD=1\n", "    ISO_IDLE_GUARD=1\n    ISO_OPEN_ARGS=1\n")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.

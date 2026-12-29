@@ -29,13 +29,13 @@ def arguments():
     p.add_argument(
         "--rom", type=Path, required=True, help="your Atari TOS ROM image"
     )
-    p.add_argument("--disk", type=Path, default=ROOT / "VSTUDIO.ST")
+    p.add_argument("--disk", type=Path, default=ROOT / "ISOBRONT.ST")
     p.add_argument("--run-dir", type=Path, help="empty directory for floppy copy, log and state")
     p.add_argument("--device", type=int, choices=range(1, 33), default=17, metavar="1..32")
     p.add_argument("--sidecart-control", action="store_true",
-                   help="attach a local control tty to the VSCTRL.ST guest (GEMDRIVE C)")
+                   help="attach a local control tty to the ISOCTRL.ST guest (GEMDRIVE C)")
     p.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
-    p.add_argument("--startgem", type=Path, help="boot C:\\VSSTUDIO using your STARTGEM.PRG")
+    p.add_argument("--startgem", type=Path, help="boot C:\\ISOBRONT using your STARTGEM.PRG")
     p.add_argument("--song-name", default="Song 001", help="name of this virtual recorder song")
     audio = p.add_mutually_exclusive_group()
     audio.add_argument("--input-wav", type=Path, help="start with empty tracks, record from this PCM WAV and export takes on exit")
@@ -343,16 +343,16 @@ def run(args):
             command.extend(emulator.prepare(folder))
             if args.startgem:
                 drive = folder / "C"
-                studio = drive / "VSSTUDIO"
+                studio = drive / "ISOBRONT"
                 studio.mkdir()
-                for name in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
+                for name in ("ISOBRONT.PRG", "ISOBRONT.RSC"):
                     subprocess.run(["mcopy", "-i", disk, "::" + name, studio / name], check=True)
                 (drive / "AUTO").mkdir()
                 shutil.copyfile(args.startgem, drive / "AUTO" / "STARTGEM.PRG")
-                (drive / "STARTGEM.INF").write_bytes(b"C:\\VSSTUDIO\\VSTUDIO.PRG\r\n")
+                (drive / "STARTGEM.INF").write_bytes(b"C:\\ISOBRONT\\ISOBRONT.PRG\r\n")
                 # Keep the desktop in Medium without opening an empty floppy drive.
                 desktop = drive / "DESKTOP.INF"
-                desktop.write_bytes(desktop.read_bytes().replace(b"A:\\*.*@", b"C:\\VSSTUDIO\\*.*@"))
+                desktop.write_bytes(desktop.read_bytes().replace(b"A:\\*.*@", b"C:\\ISOBRONT\\*.*@"))
             device=emulator.attach(folder,stack)
             link=folder/"studio.link"
             relay=stack.enter_context(subprocess.Popen(
@@ -361,7 +361,7 @@ def run(args):
             print("Studio control: --link",link,flush=True)
         # With STARTGEM the normal TOS 1.00 boot launches Studio from drive C.
         panel.trace.configure(state="normal")
-        panel.trace.insert("end", "Starting Studio from C.\n" if args.startgem else "Open VSTUDIO.PRG in Hatari's drive A.\n")
+        panel.trace.insert("end", "Starting Studio from C.\n" if args.startgem else "Open ISOBRONT.PRG in Hatari's drive A.\n")
         panel.trace.configure(state="disabled")
         child = subprocess.Popen(command, cwd=folder, stdout=hatlog, stderr=hatlog)
         stack.callback(finish_child, child, folder / "control")

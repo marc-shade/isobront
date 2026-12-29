@@ -1,4 +1,4 @@
-"""Build the native VS Studio PRG and package it on a standalone 720 KiB Atari disk."""
+"""Build the native Isobront PRG and package it on a standalone 720 KiB Atari disk."""
 from build_disk import build_base
 from fx_catalog import build_resource
 from studio_prg import add_relocations
@@ -17,7 +17,7 @@ parser.add_argument("--mixer-trace", action="store_true", help="produce the inst
 parser.add_argument("--phase-probe", type=Path, metavar="PRG",
                     help="write a separate diagnostic PRG with live screen markers")
 parser.add_argument("--sidecart-control", choices=list("CDEFGHIJKLMNOP"), metavar="DRIVE",
-                    help="build VSCTRL.ST for the selected GEMDRIVE letter")
+                    help="build ISOCTRL.ST for the selected GEMDRIVE letter")
 args = parser.parse_args()
 trace = args.mixer_trace
 if trace and args.sidecart_control:
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
         run("m68k-linux-gnu-gcc", "-Os", "-m68000", "-fno-pic", "-fno-pie", "-ffreestanding",
             "-fno-builtin", "-fcall-used-d2", "-fcall-used-a2", "-fno-jump-tables",
             "-fno-store-merging",  # GCC can merge byte stores at odd offsets on 68000.
-            *([f'-DVS_CONTROL_DRIVE="{args.sidecart_control}"'] if args.sidecart_control else []),
+            *([f'-DISO_CONTROL_DRIVE="{args.sidecart_control}"'] if args.sidecart_control else []),
             *(["-DSTUDIO_PHASE_PROBE"] if args.phase_probe else []),
             *(["-DMIX_TRACE"] if trace else []), "-I", sdk, "-Wall", "-Wextra", "-Werror", "-c", src, "-o", obj)
         if src.stem in ("identity","check"):
@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
         run("m68k-linux-gnu-ld", "--emit-relocs", "--defsym", f"_base={base}", "-T", root / "studio.ld",
             "-o", elf, *objects)
         run("m68k-linux-gnu-objcopy", "-O", "binary", elf, work / f"{base}.bin")
-    prg=work/"VSTUDIO.PRG"
+    prg=work/"ISOBRONT.PRG"
     run(sys.executable,sdk/"mkprg.py",elf,work/"0.bin",prg)
     add_relocations(prg,elf,(work/"131072.bin").read_bytes(),131072)
     if args.phase_probe:
@@ -62,20 +62,20 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
             output.write(prg.read_bytes())
         raise SystemExit(0)
     image = build_base(work)
-    run("mcopy","-i",image,prg,"::VSTUDIO.PRG")
-    (work/"VSTUDIO.RSC").write_bytes(build_resource())
-    run("mcopy","-i",image,work/"VSTUDIO.RSC","::VSTUDIO.RSC")
+    run("mcopy","-i",image,prg,"::ISOBRONT.PRG")
+    (work/"ISOBRONT.RSC").write_bytes(build_resource())
+    run("mcopy","-i",image,work/"ISOBRONT.RSC","::ISOBRONT.RSC")
     run("mcopy","-t","-i",image,root/"STUDIO.TXT","::STUDIO.TXT")
     for score in ("JUNGLE.MID", "TRIPHOP.MID"):
         run("mcopy", "-i", image, root / "tracker" / score, "::" + score)
-    run("mcopy","-i",image,"::VSTUDIO.PRG",work/"verify.prg")
+    run("mcopy","-i",image,"::ISOBRONT.PRG",work/"verify.prg")
     run("cmp",prg,work/"verify.prg")
     if trace:
         (root/"MIXTRACE.SYM").write_bytes(subprocess.check_output(["m68k-linux-gnu-nm","-n",elf]))
         os.replace(image,root/"MIXTRACE.ST")
     elif args.sidecart_control:
-        os.replace(image,root/"VSCTRL.ST")
+        os.replace(image,root/"ISOCTRL.ST")
     else:
         os.replace(prg,root/prg.name)
-        os.replace(image,root/"VSTUDIO.ST")
+        os.replace(image,root/"ISOBRONT.ST")
 

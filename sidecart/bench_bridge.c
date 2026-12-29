@@ -24,26 +24,26 @@ int gem_read(enum gem_file file,unsigned total,unsigned offset,char *data,unsign
     int failed=ferror(f);
     return fclose(f)==0 && !failed ? count : -1;
 }
-int vs_write_request(const char *s,unsigned n) {
+int iso_write_request(const char *s,unsigned n) {
     FILE *f=fopen("INBOX.TMP","wb");
     if (!f) return 0;
     int ok=fwrite(s,1,n,f)==n;
     return fclose(f)==0 && ok && rename("INBOX.TMP","REQUEST.JSN")==0;
 }
-int vs_read_reply(char *s,unsigned n) {
+int iso_read_reply(char *s,unsigned n) {
     FILE *f=fopen("REPLY.JSN","rb");
     if (!f) return errno==ENOENT ? 0 : -1;
     int len=(int)fread(s,1,n,f);
     int failed=ferror(f);
     return fclose(f)==0 && !failed ? len : -1;
 }
-int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUNK]) {
-    FILE *f=fopen(VS_FRAME_FILE,"rb");
+int iso_read_frame(const char *id,unsigned block,unsigned char data[ISO_FRAME_CHUNK]) {
+    FILE *f=fopen(ISO_FRAME_FILE,"rb");
     if (!f) return 0;
-    char header[VS_ID_LEN];
-    int ok=fread(header,1,sizeof header,f)==sizeof header && vs_equal(header,id,VS_ID_LEN)
-        && fseek(f,VS_ID_LEN+block*VS_FRAME_CHUNK,SEEK_SET)==0
-        && fread(data,1,VS_FRAME_CHUNK,f)==VS_FRAME_CHUNK;
+    char header[ISO_ID_LEN];
+    int ok=fread(header,1,sizeof header,f)==sizeof header && iso_equal(header,id,ISO_ID_LEN)
+        && fseek(f,ISO_ID_LEN+block*ISO_FRAME_CHUNK,SEEK_SET)==0
+        && fread(data,1,ISO_FRAME_CHUNK,f)==ISO_FRAME_CHUNK;
     return fclose(f)==0 && ok;
 }
 int main(void) {
@@ -59,7 +59,7 @@ int main(void) {
         uint32_t now=ts.tv_sec*1000u+ts.tv_nsec/1000000u;
         int size;
         if (n>2 && line[2]=='d') size=diag_line(line,n,now,0,reply);
-        else size=n>2 && line[2]=='g' ? gem_line(line,n,now,reply) : vs_bridge_line(line,n,now,reply);
+        else size=n>2 && line[2]=='g' ? gem_line(line,n,now,reply) : iso_bridge_line(line,n,now,reply);
         if (size && (fwrite(reply,1,size,stdout)!=(unsigned)size || fflush(stdout)!=0)) return 1;
         n=0;
     }

@@ -9,7 +9,7 @@
 #include "lwip/tcp.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/platform_util.h"
-#ifdef VS_WIFI_SIGNAL
+#ifdef ISO_WIFI_SIGNAL
 #include "bridge.h"
 #include "gem_bridge.h"
 #include <stdio.h>
@@ -123,7 +123,7 @@ static const ip_addr_t *station_address(void) {
     return netif_ip_addr4(sta);
 }
 
-#ifdef VS_WIFI_SIGNAL
+#ifdef ISO_WIFI_SIGNAL
 /* Owned by the USB loop, never called from a TLS callback or periodic poll.
    The CYW43 RSSI ioctl is synchronous. Avoid it with a command in progress. */
 unsigned wifi_signal_request(const char *line, unsigned size, uint32_t now, char *reply) {
@@ -144,7 +144,7 @@ unsigned wifi_signal_request(const char *line, unsigned size, uint32_t now, char
     bool connected = joining && join_accepted && station_address() != NULL;
     if (!connected) {
         result = "offline";
-    } else if (gem_pending(now) || vs_bridge_pending(now) || rx) {
+    } else if (gem_pending(now) || iso_bridge_pending(now) || rx) {
         result = "busy";
     } else if (sampled && now - last_read < 5000u) {
         result = "cooldown";
@@ -163,7 +163,7 @@ unsigned wifi_signal_request(const char *line, unsigned size, uint32_t now, char
             result = "unavailable";
         }
     }
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
     const char *source = "emumd";
 #else
     const char *source = "pico";

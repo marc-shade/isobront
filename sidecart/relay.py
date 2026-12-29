@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Share a VS Studio cartridge with local clients through two owner-only FIFOs."""
+"""Share an Isobront cartridge with local clients through two owner-only FIFOs."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -303,10 +303,10 @@ def main():
     upstream = ap.add_mutually_exclusive_group(required=True)
     upstream.add_argument("--tty", type=Path)
     upstream.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
-                          help="TLS-PSK upstream (port 41680 by default, key in VS_STUDIO_WIFI_PSK)")
+                          help="TLS-PSK upstream (port 41680 by default, key in ISOBRONT_WIFI_PSK)")
     ap.add_argument("--directory", required=True, type=Path, help="new folder under a user-owned parent")
-    ap.add_argument("--debug-log", type=Path, default=os.environ.get("VS_STUDIO_DEBUG_LOG"),
-                    help="private JSONL file (default: operator state directory/vs-studio/remote.jsonl)")
+    ap.add_argument("--debug-log", type=Path, default=os.environ.get("ISOBRONT_DEBUG_LOG"),
+                    help="private JSONL file (default: operator state directory/isobront/remote.jsonl)")
     ap.add_argument("--pico-stats", action="store_true", help="sample the diagnostic firmware once per second")
     ap.add_argument("--evidence", type=Path, help="associated bench evidence directory recorded at startup")
     ap.add_argument("--camera", type=Path, help="V4L2 device for a fault snapshot in --evidence")
@@ -330,7 +330,7 @@ def main():
             if args.wifi is not None:
                 target = WifiTarget(args.wifi)
                 # Camera and other subprocesses do not need the handshake key.
-                os.environ.pop("VS_STUDIO_WIFI_PSK", None)
+                os.environ.pop("ISOBRONT_WIFI_PSK", None)
                 fd = stack.enter_context(wifi_connection(target, timeout=12))
                 source = {"wifi": args.wifi[0], "port": args.wifi[1]}
             path = args.debug_log or default_path()

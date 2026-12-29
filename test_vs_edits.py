@@ -12,7 +12,6 @@ from fx_catalog import CATALOG
 from virtual_audio import pack, unpack
 from virtual_vs_midi import Recorder
 
-
 def dt(address, payload, command=0x12):
     body = bytes(address) + bytes(payload)
     return (
@@ -21,7 +20,6 @@ def dt(address, payload, command=0x12):
         + body
         + bytes([-sum(body) & 127, 247])
     )
-
 
 class Editing(unittest.TestCase):
     def setUp(self):
@@ -123,9 +121,17 @@ class Editing(unittest.TestCase):
                 count += 1
         print(f"Read back upper, out-of-range and zero writes at {count} insert addresses.")
 
+    def test_the_disk_has_the_name_of_today(self):
+        disk = Path(__file__).with_name("ISOBRONT.ST")
+        program = subprocess.check_output(["mtype", "-i", disk, "::ISOBRONT.PRG"])
+        self.assertIn(b"\0ISOBRONT\0", program, "the title bar")
+        for file in subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).split():
+            content = subprocess.check_output(["mtype", "-i", disk, file])
+            self.assertNotRegex(content.upper(), rb"VS ?S?TUDIO|VSCTRL", file)
+
     def test_disk_fx_fields_at_both_wire_limits(self):
-        disk = Path(__file__).with_name("VSTUDIO.ST")
-        resource = subprocess.check_output(["mtype", "-i", disk, "::VSTUDIO.RSC"])
+        disk = Path(__file__).with_name("ISOBRONT.ST")
+        resource = subprocess.check_output(["mtype", "-i", disk, "::ISOBRONT.RSC"])
         self.assertEqual(resource[:4], b"FX01")
         catalog = json.loads(CATALOG.read_text())
         count = 0
@@ -163,7 +169,6 @@ class Editing(unittest.TestCase):
             f"Read {count} parameter records from the floppy and exercised both limits over MIDI."
         )
         self.assertEqual(len(catalog), 36)
-
 
 if __name__ == "__main__":
     unittest.main()

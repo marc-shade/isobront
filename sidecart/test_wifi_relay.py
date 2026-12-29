@@ -39,7 +39,7 @@ class WifiRelayTest(unittest.TestCase):
         host, port = endpoint
         return subprocess.Popen([sys.executable, Path(relay.__file__), "--wifi", f"{host}:{port}",
                                  "--directory", self.link, "--debug-log", self.journal],
-                                env=dict(os.environ, VS_STUDIO_WIFI_PSK=key.hex()),
+                                env=dict(os.environ, ISOBRONT_WIFI_PSK=key.hex()),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def events(self):
@@ -106,7 +106,7 @@ class WifiRelayTest(unittest.TestCase):
                     self.assertEqual(json.loads(os.read(rx, 512)),
                                      {"studio_polls": "1234567890abcdef", "opens": 11})
 
-        with patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
+        with patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
             with wifi_connection(endpoint) as tls, closing(DebugLog(self.journal)) as log:
                 with patch.object(relay, "WIFI_KEEPALIVE", .25), self.assertRaises(ConnectionError):
                     relay.serve(tls, self.link, log, False, None)
@@ -131,7 +131,7 @@ class WifiRelayTest(unittest.TestCase):
                 tls.sendall(b'{"diag":1,"drive_seq":23}\n')
                 self.assertEqual(reader.readline(80), b'{"diag":1}\n')
 
-        with patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
+        with patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
             with wifi_connection(endpoint) as tls, closing(DebugLog(self.journal)) as log:
                 with patch.object(relay, "WIFI_KEEPALIVE", .1), self.assertRaises(ConnectionError):
                     relay.serve(tls, self.link, log, False, None)
@@ -141,7 +141,7 @@ class WifiRelayTest(unittest.TestCase):
             with self.ctx.wrap_socket(sock, server_side=True) as tls, tls.makefile("rb") as reader:
                 self.assertEqual(reader.read(), b'{"di')
 
-        with patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
+        with patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
             with wifi_connection(endpoint) as tls, closing(DebugLog(self.journal)) as log:
                 original_send = tls.send
                 with patch.object(tls, "send", lambda data: original_send(data[:4])):

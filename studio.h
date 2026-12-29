@@ -68,7 +68,7 @@ void mixtrace_rx(int value),mixtrace_tx(long end,const Byte *p),mixtrace_key(int
 void mixtrace_input(Tick now,const short *m,int joy,int edges,int page);
 #endif
 
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
 void studio_control_open(void),studio_control_poll(Tick now,int pressed);
 typedef struct {
     int page,desk,strip,bank,track,pending,playing,recording_requested,audio_waiting;

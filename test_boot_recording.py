@@ -64,7 +64,7 @@ def exercise(root, duration):
         "GEM executed the normal path from cold boot",
         lambda: (
             (root / "gemdos.log").exists()
-            and 'Pexec(0, "C:\\VSSTUDIO\\VSTUDIO.PRG"'
+            and 'Pexec(0, "C:\\ISOBRONT\\ISOBRONT.PRG"'
             in (root / "gemdos.log").read_text()
         ),
         55,
@@ -89,7 +89,7 @@ def exercise(root, duration):
     )
     ctl("screen", root / "song-guide.png")
     events("hatari-event keypress 0x3e")
-    song = root / "C/VSSTUDIO/SONG1.MID"
+    song = root / "C/ISOBRONT/SONG1.MID"
     check(
         "F4 created MIDI session in normal folder",
         lambda: song.exists() and song.read_bytes().startswith(b"MThd"),
@@ -342,7 +342,7 @@ def main():
                 "use a nonempty stereo 16-bit PCM WAV with signal in both channels"
             )
         duration = wav.getnframes() / wav.getframerate()
-    root = Path(tempfile.mkdtemp(prefix="vs-song-test-"))
+    root = Path(tempfile.mkdtemp(prefix="isobront-song-test-"))
     run = root / "run"
     print("Evidence", root, flush=True)
     with ExitStack() as stack:

@@ -7,7 +7,7 @@ It reads MIDI from --rx and writes MIDI to --tx, and creates the pipes when they
 do not exist. There is no Atari emulator and no window. Stop it with SIGTERM.
 
 An audio command is answered only after the time a MIDI cable needs to carry
-it, as VS Studio does not believe an answer that comes sooner.
+it, as Isobront does not believe an answer that comes sooner.
 
 Gaps / not covered: only the parameters of the model are answered, and all other
 replies arrive faster than from the real recorder.

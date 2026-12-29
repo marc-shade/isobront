@@ -149,8 +149,8 @@ def run(args):
                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                EMU_ROM4_DUMP=str(work / "rom4.bin"))
     # No control requests or accessory polls during observation.
-    env.pop("VS_EMUMD_PTY", None)
-    env.pop("VS_EMUMD_STALL_FILE", None)
+    env.pop("ISOBRONT_EMUMD_PTY", None)
+    env.pop("ISOBRONT_EMUMD_STALL_FILE", None)
     with (work / "hatari.log").open("w") as log:
         subprocess.run(argv, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT,
                        timeout=90, check=True)

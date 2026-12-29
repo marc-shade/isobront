@@ -52,7 +52,7 @@ def run(program, folder, script):
     steps = [expand(s) for s in script["steps"]]
     work = folder / "work"
     work.mkdir(exist_ok=True)
-    (work / "VSTUDIO.RSC").write_bytes(build_resource())
+    (work / "ISOBRONT.RSC").write_bytes(build_resource())
     out = subprocess.run([program], input="\n".join([*steps, "dump"]) + "\n", text=True,
                          cwd=work, capture_output=True, timeout=10)
     if out.returncode:

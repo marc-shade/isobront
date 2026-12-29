@@ -13,7 +13,7 @@ static const char *string_at(int pos) {
     return 0;
 }
 int fx_catalog_load(void) {
-    long f=gd_fopen("VSTUDIO.RSC",0);
+    long f=gd_fopen("ISOBRONT.RSC",0);
     if(f<0) return 0;
     length=gd_fseek(0,f,2);
     if(length>=220 && length<=65535 && gd_fseek(0,f,0)==0) {

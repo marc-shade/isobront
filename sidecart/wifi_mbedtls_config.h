@@ -1,5 +1,5 @@
-#ifndef VS_WIFI_MBEDTLS_CONFIG_H
-#define VS_WIFI_MBEDTLS_CONFIG_H
+#ifndef ISO_WIFI_MBEDTLS_CONFIG_H
+#define ISO_WIFI_MBEDTLS_CONFIG_H
 
 /* Server-only profile for the bounded line protocol and the pinned SDK. */
 #define MBEDTLS_SSL_TLS_C

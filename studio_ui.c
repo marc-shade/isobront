@@ -46,7 +46,7 @@ static void common(int entering) {
     static int prev_play=-1,prev_rec=-1,prev_bar=-1;
     static int tc_valid=-1,h=-1,m=-1,s=-1,f=-1;
     if(entering) {
-        box(0,0,640,24,1);label(4,1,"VS STUDIO",0);
+        box(0,0,640,24,1);label(4,1,"ISOBRONT",0);
         const char titles[][9]={"Tracks","Arrange","Editor","Session","Takes"};
         for(int i=0;i<5;i++) {
             box(95+85*i,0,80,10,(page==i || (page==6 && i==3))?2:1);label(98+85*i,1,titles[i],0);
@@ -681,7 +681,7 @@ static void stick_edges(int edges) {
         if(edges&(1<<order[i])) joystick_press(order[i],page);
     redraw=1;
 }
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
 static int remote_hold;
 static Tick release_at;
 void studio_control_release(void) {
@@ -754,7 +754,7 @@ int studio_control_action(int op,const int args[4],int pressed,StudioControlStat
 }
 #endif
 static void key_pressed(int raw) {
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
     studio_control_release();
 #endif
     key_event(raw);
@@ -766,20 +766,20 @@ static void drag_to(long place) {
 long main(void *unused) {
     (void)unused;
     if(!screen_open()) {
-        gd_cconws("VS Studio needs ST Medium on a color monitor.\r\nChoose Medium in GEM Set Preferences. Press a key.");
+        gd_cconws("Isobront needs ST Medium on a color monitor.\r\nChoose Medium in GEM Set Preferences. Press a key.");
         gd_cnecin();return 1;
     }
     probe_mark("AL");
     if(!studio_files_init() || (long)(clipboard=(Event*)gd_malloc(MAX_EVENTS*sizeof(Event)))<=0) {
         screen_close();return 2;
     }
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
     probe_mark("OP");
     studio_control_open();
 #endif
     probe_mark("IN");
     engine_init();joystick_load();protocol_init();
-    if(!fx_catalog_load()) notice="VSTUDIO.RSC missing or damaged. Check the studio disk.";
+    if(!fx_catalog_load()) notice="ISOBRONT.RSC missing or damaged. Check the studio disk.";
     xb_supexec(joy_install);
 #ifdef MIX_TRACE
     mixtrace_start();
@@ -798,7 +798,7 @@ long main(void *unused) {
         int fire_press=!fire_held && (fire || (edge&128));
         fire_held=fire;
         if(!pending && (fire_press || (edge&15))) {
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
             studio_control_release();
 #endif
             stick_edges((fire_press?16:0)|(edge&15));
@@ -822,7 +822,7 @@ long main(void *unused) {
             else if(press && (flags&1)) {key_pressed(ev[4]);flags&=~1;} /* before the next click */
         }
         if(press && !quit) {
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
             studio_control_release();
 #endif
             pressed=1;lift=mouse_taken[2];
@@ -837,7 +837,7 @@ long main(void *unused) {
         mixtrace_input(now,mouse,joy_state,edge,page);
         mixtrace_poll(now);
 #endif
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
         if(remote_hold && (long)(now-release_at)>=0) studio_control_release();
         probe_mark("IO"); studio_control_poll(now,pressed);
 #endif

@@ -69,9 +69,9 @@ def run(args):
     else:
         shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
     if args.harddisk_launch:
-        install = work / "C/VSSTUDIO"
+        install = work / "C/ISOBRONT"
         install.mkdir()
-        for filename in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
+        for filename in ("ISOBRONT.PRG", "ISOBRONT.RSC"):
             subprocess.run(["mcopy", "-i", disk, "::"+filename, install/filename], check=True)
         if args.upper_image:
             shutil.copyfile(args.upper_image, install / "UPPER.PRG")
@@ -82,7 +82,7 @@ def run(args):
         contents = inf.read_bytes()
         if contents.count(b"A:\\*.*@") != 1:
             raise ValueError("expected one saved drive A window")
-        inf.write_bytes(contents.replace(b"A:\\*.*@", b"C:\\VSSTUDIO\\*.*@"))
+        inf.write_bytes(contents.replace(b"A:\\*.*@", b"C:\\ISOBRONT\\*.*@"))
         # This ROM also consults the desktop file on the mounted floppy.
         subprocess.run(["mcopy", "-o", "-i", disk, inf, "::DESKTOP.INF"], check=True)
         icons = ["::/"+f.name for f in sorted(install.iterdir())]
@@ -91,7 +91,7 @@ def run(args):
             subprocess.run(["mcopy", "-i", disk, args.upper_image, "::UPPER.PRG"], check=True)
         listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).splitlines()
         icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
-    entry = "::/UPPER.PRG" if args.upper_image else "::/VSTUDIO.PRG"
+    entry = "::/UPPER.PRG" if args.upper_image else "::/ISOBRONT.PRG"
     row, col = divmod(icons.index(entry), 8)
 
     def cli(script, *params):
@@ -192,9 +192,9 @@ def run(args):
                 with trace_path.open() as stream:
                     stream.seek(trace_offset)
                     trace = stream.read()
-                match = re.search(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?UPPER\.PRG".*?'
+                match = re.search(r'Pexec\(0, "(?:[AC]:\\(?:ISOBRONT\\)?)?UPPER\.PRG".*?'
                                   r'Mshrink\(0x([0-9A-F]+), [^)]+\) at PC 0x([0-9A-F]+).*?'
-                                  r'Fopen\("C:\\VSCTRL\\REQUEST\.JSN', trace, re.S | re.I)
+                                  r'Fopen\("C:\\ISOCTRL\\REQUEST\.JSN', trace, re.S | re.I)
                 if match:
                     base, pc = (int(value,16) for value in match.groups())
                     assert base + 0x80100 <= pc < base + 0x80200, match.groups()
@@ -207,15 +207,15 @@ def run(args):
         assert state["studio"]["page"]=="Tracks", state
         print("double-click",state,flush=True)
         if not args.upper_image:
-            wait_trace(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?VSTUDIO\.PRG"', "GEM did not execute Studio")
-        wait_trace(r'Fopen\("C:\\VSCTRL\\REQUEST\.JSN', "Studio did not initialize its own mailbox")
+            wait_trace(r'Pexec\(0, "(?:[AC]:\\(?:ISOBRONT\\)?)?ISOBRONT\.PRG"', "GEM did not execute Studio")
+        wait_trace(r'Fopen\("C:\\ISOCTRL\\REQUEST\.JSN', "Studio did not initialize its own mailbox")
         if args.harddisk_launch:
-            target = "UPPER" if args.upper_image else "VSTUDIO"
-            wait_trace(rf'-> host: [^\n]*/C/VSSTUDIO/{target}\.PRG', "GEM did not load the hard-drive executable")
+            target = "UPPER" if args.upper_image else "ISOBRONT"
+            wait_trace(rf'-> host: [^\n]*/C/ISOBRONT/{target}\.PRG', "GEM did not load the hard-drive executable")
         assert studio("state")["page"]=="Tracks"
         assert studio("arrange")["page"]=="Arrange"
         assert studio("tracks")["page"]=="Tracks"
-        print("GEM launched VSTUDIO.PRG, Studio answered Tracks / Arrange / Tracks",flush=True)
+        print("GEM launched ISOBRONT.PRG, Studio answered Tracks / Arrange / Tracks",flush=True)
         # Exit through the app and confirm the same accessory resumes on the desktop.
         state=studio("key","q")
         if state["prompt"]=="exit":
@@ -240,7 +240,7 @@ def run(args):
             # return failure without reserving somebody else's memory.
             late_row, late_col = divmod(icons.index("::/RAMHOLD.TOS"), 8)
             desktop("dclick", min(592,104+72*late_col), 52+40*late_row)
-            wait_trace(r'Pexec\(0, "(?:C:\\VSSTUDIO\\)?RAMHOLD\.TOS"[\s\S]+Pterm\(1\)',
+            wait_trace(r'Pexec\(0, "(?:C:\\ISOBRONT\\)?RAMHOLD\.TOS"[\s\S]+Pterm\(1\)',
                        "late RAMHOLD did not refuse the out-of-range TPA")
             assert desktop("status")["ok"]
             trace = (work / "trace.log").read_text()
@@ -306,9 +306,9 @@ if __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
     for name in ("rom","accessory","bench","work"):
         ap.add_argument("--"+name,type=Path,required=True)
-    ap.add_argument("--disk",type=Path,default=ROOT/"VSCTRL.ST")
+    ap.add_argument("--disk",type=Path,default=ROOT/"ISOCTRL.ST")
     ap.add_argument("--floppy-accessory", action="store_true", help="boot from A: and exercise its installed GEMCTL.ACC with the mailbox on C:")
-    ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
+    ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\ISOBRONT\\ISOBRONT.PRG")
     ap.add_argument("--upper-image", type=Path, help="launch the upper-RAM comparison twice from the selected drive")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")

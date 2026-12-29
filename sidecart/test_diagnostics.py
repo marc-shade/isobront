@@ -23,7 +23,7 @@ class DriveHistoryTest(unittest.TestCase):
 
     def test_pterm_owners_wrap_with_their_commands(self):
         with tempfile.TemporaryDirectory() as temp:
-            lib = self.library(temp, "-DVS_RUNTIME_WATCHDOG")
+            lib = self.library(temp, "-DISO_RUNTIME_WATCHDOG")
             lib.diag_pterm_owner.argtypes = [ct.c_uint32]
             for seq in range(160):
                 if seq >= 144 or seq % 3 == 0:

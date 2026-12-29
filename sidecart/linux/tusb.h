@@ -1,5 +1,5 @@
-#ifndef VS_LINUX_TUSB_H
-#define VS_LINUX_TUSB_H
+#ifndef ISO_LINUX_TUSB_H
+#define ISO_LINUX_TUSB_H
 
 #include <stdbool.h>
 #include <stdint.h>

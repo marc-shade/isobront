@@ -124,9 +124,9 @@ def collect(args, work, ini):
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/"config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", VS_EMUMD_PTY=os.ttyname(slave))
-        env.pop("VS_STUDIO_WIFI_PSK", None)
-        env.pop("VS_STUDIO_WIFI_PSK_FILE", None)
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
+        env.pop("ISOBRONT_WIFI_PSK", None)
+        env.pop("ISOBRONT_WIFI_PSK_FILE", None)
         cmd = [args.hatari, "--machine", "st", "--memsize", "1", "--monitor", "rgb",
                "--tos", args.tos, "--harddrive", "none", "--disk-a", args.disk,
                "--protect-floppy", "on", "--sound", "off", "--borders", "off",

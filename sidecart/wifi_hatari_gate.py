@@ -27,7 +27,7 @@ def server(stack, work, key, mbedtls):
         def firmware_peer(sock):
             fd = sock.fileno()
             subprocess.run([executable, str(fd), "0"], pass_fds=(fd,), input=key,
-                           cwd=work/"C/VSCTRL", timeout=180, check=True)
+                           cwd=work/"C/ISOCTRL", timeout=180, check=True)
         return firmware_peer
 
     ctx = server_context(key)
@@ -62,7 +62,7 @@ def run(args, work):
     shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
     listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).splitlines()
     icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
-    row, col = divmod(icons.index("::/VSTUDIO.PRG"), 8)
+    row, col = divmod(icons.index("::/ISOBRONT.PRG"), 8)
 
     sys.path.insert(0, str(args.bench.resolve() / "scripts"))
     import stprobe
@@ -71,8 +71,8 @@ def run(args, work):
     with ExitStack() as stack:
         forward = server(stack, work, key, args.pico_mbedtls)
         agent_env = dict(os.environ, ATARI_BENCH=str(args.bench))
-        agent_env.pop("VS_STUDIO_WIFI_PSK", None)
-        operator_env = dict(agent_env, VS_STUDIO_WIFI_PSK=key.hex())
+        agent_env.pop("ISOBRONT_WIFI_PSK", None)
+        operator_env = dict(agent_env, ISOBRONT_WIFI_PSK=key.hex())
         link = work / "link"
         journal = work / "relay.jsonl"
         if args.relay:
@@ -118,7 +118,7 @@ def run(args, work):
         assert state["studio"]["page"] == "Tracks"
         assert cli("control.py", "arrange")["page"] == "Arrange"
         shot = cli("control.py", "screen", work / "studio.png")
-        frame = (work / "C/VSCTRL/FRAME.BIN").read_bytes()
+        frame = (work / "C/ISOCTRL/FRAME.BIN").read_bytes()
         assert shot["page"] == "Arrange" and frame[:16].decode("ascii") == shot["id"]
         save_screen(frame[16:], work / "guest.png")
         assert (work / "studio.png").read_bytes() == (work / "guest.png").read_bytes()
@@ -143,10 +143,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("rom", "bench", "accessory"):
         parser.add_argument("--"+name, type=Path, required=True)
-    parser.add_argument("--disk", type=Path, default=emulator.HERE.parent/"VSCTRL.ST")
+    parser.add_argument("--disk", type=Path, default=emulator.HERE.parent/"ISOCTRL.ST")
     parser.add_argument("--relay", action="store_true", help="exercise both clients through one Wi-Fi relay")
     parser.add_argument("--pico-mbedtls", type=Path, metavar="DIR",
                         help="build and run the firmware TLS server with the pinned Pico SDK's lib/mbedtls")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="vs-wifi-hatari-") as directory:
+    with tempfile.TemporaryDirectory(prefix="isobront-wifi-hatari-") as directory:
         run(args, Path(directory))

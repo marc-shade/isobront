@@ -92,7 +92,7 @@ def main():
     for name in ("rom", "boot_bin", "listing", "studio_disk"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    contents = subprocess.check_output(["mtype", "-i", args.studio_disk, "::VSTUDIO.RSC"])
+    contents = subprocess.check_output(["mtype", "-i", args.studio_disk, "::ISOBRONT.RSC"])
     cart = args.boot_bin.read_bytes()
     listing = args.listing.read_text()
     chunk = symbol(listing, "BUFFER_READ_SIZE")

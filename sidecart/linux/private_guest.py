@@ -38,19 +38,19 @@ def boot(args, prepare):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", VS_EMUMD_PTY=os.ttyname(slave))
-        env.pop("VS_STUDIO_WIFI_PSK", None)
-        env.pop("VS_STUDIO_WIFI_PSK_FILE", None)
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
+        env.pop("ISOBRONT_WIFI_PSK", None)
+        env.pop("ISOBRONT_WIFI_PSK_FILE", None)
         card_key = sd / "VSNET.KEY"
         with os.fdopen(os.open(card_key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
             stack.callback(card_key.unlink)
-            original = os.environ.get("VS_STUDIO_WIFI_PSK")
+            original = os.environ.get("ISOBRONT_WIFI_PSK")
             if original is None:
-                stack.callback(os.environ.pop, "VS_STUDIO_WIFI_PSK", None)
+                stack.callback(os.environ.pop, "ISOBRONT_WIFI_PSK", None)
             else:
-                stack.callback(os.environ.__setitem__, "VS_STUDIO_WIFI_PSK", original)
-            os.environ["VS_STUDIO_WIFI_PSK"] = secrets.token_hex(32)
-            stream.write(os.environ["VS_STUDIO_WIFI_PSK"])
+                stack.callback(os.environ.__setitem__, "ISOBRONT_WIFI_PSK", original)
+            os.environ["ISOBRONT_WIFI_PSK"] = secrets.token_hex(32)
+            stream.write(os.environ["ISOBRONT_WIFI_PSK"])
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             endpoint = sock.getsockname()
@@ -69,7 +69,7 @@ def boot(args, prepare):
         def ready():
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode}")
-            if not (root / "VSCTRL/READY.VS1").is_file():
+            if not (root / "ISOCTRL/READY.IB1").is_file():
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 3

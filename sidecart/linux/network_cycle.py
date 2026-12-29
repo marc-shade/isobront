@@ -88,7 +88,7 @@ def launch_studio(folder_desk, program_desk, network, fifo, work, folder_labels,
     picture, (x, y) = wait_for_picture(fifo, work, folder_labels)
     picture.save(work/"root-files.png")
     # The bench's alphabetized folder row begins AUTO, REMOTE, STUDIO2,
-    # VSCTRL, VSSTUDIO. Use the visible text to place the folder gesture.
+    # ISOCTRL, VSSTUDIO. Use the visible text to place the folder gesture.
     folder_desk.send([f"dclick {x+306} {y-17}"])
     with Image.open(disk_reference) as disk:
         prg_name = disk.crop((355, 71, 422, 80))
@@ -269,23 +269,23 @@ def exercise(args):
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/"config"),
                    SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         if args.wifi_only:
-            env.pop("VS_EMUMD_PTY", None)
+            env.pop("ISOBRONT_EMUMD_PTY", None)
         else:
             master, slave = os.openpty()
             stack.callback(os.close, master)
             stack.callback(os.close, slave)
             tty.setraw(slave)
-            env["VS_EMUMD_PTY"] = os.ttyname(slave)
-        env.pop("VS_STUDIO_WIFI_PSK", None)
+            env["ISOBRONT_EMUMD_PTY"] = os.ttyname(slave)
+        env.pop("ISOBRONT_WIFI_PSK", None)
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
-        old_key = os.environ.get("VS_STUDIO_WIFI_PSK")
-        os.environ["VS_STUDIO_WIFI_PSK"] = key.hex()
+        old_key = os.environ.get("ISOBRONT_WIFI_PSK")
+        os.environ["ISOBRONT_WIFI_PSK"] = key.hex()
         if old_key is None:
-            stack.callback(os.environ.pop, "VS_STUDIO_WIFI_PSK", None)
+            stack.callback(os.environ.pop, "ISOBRONT_WIFI_PSK", None)
         else:
-            stack.callback(os.environ.__setitem__, "VS_STUDIO_WIFI_PSK", old_key)
+            stack.callback(os.environ.__setitem__, "ISOBRONT_WIFI_PSK", old_key)
         log = stack.enter_context((work/"hatari.log").open("w"))
         events = stack.enter_context((work/"events.jsonl").open("w"))
         def record(event, **fields):
@@ -318,7 +318,7 @@ def exercise(args):
         while time.monotonic() < deadline:
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode} during boot")
-            if (sd/"hd/VSCTRL/READY.VS1").exists():
+            if (sd/"hd/ISOCTRL/READY.IB1").exists():
                 try:
                     state = sample(master, {"diag": 1})
                 except TimeoutError:

@@ -15,7 +15,7 @@ class TrapFrameTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.lib = test_diagnostics.DriveHistoryTest().library(
-            self.temp.name, "-DVS_RUNTIME_WATCHDOG", "-DVS_WIFI_SIGNAL", "-DVS_TRAP_CHECK",
+            self.temp.name, "-DISO_RUNTIME_WATCHDOG", "-DISO_WIFI_SIGNAL", "-DISO_TRAP_CHECK",
             *self.options)
         self.lib.diag_guard_frame.argtypes = [ct.POINTER(ct.c_uint16), ct.c_uint, ct.c_int]
         self.lib.diag_pterm_owner.argtypes = [ct.c_uint32]
@@ -89,11 +89,11 @@ class TrapFrameTest(unittest.TestCase):
             self.encode(value)
         row = self.page(0)
         self.assertEqual(row["through"], 4)
-        if "-DVS_IDLE_GUARD" in self.options:
+        if "-DISO_IDLE_GUARD" in self.options:
             self.assertEqual(row["frames"], [[3, 4, 0x849b8, 0x8300, 0x3d, 0x85dc]])
         else:
             self.assertNotIn("frames", row)
 
 
 class IdleFrameTest(TrapFrameTest):
-    options = ("-DVS_IDLE_GUARD",)
+    options = ("-DISO_IDLE_GUARD",)

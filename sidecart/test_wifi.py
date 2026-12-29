@@ -25,7 +25,7 @@ def server_context(key):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_ciphers("PSK-AES128-GCM-SHA256")
-    ctx.set_psk_server_callback(lambda identity: key if identity == "vs-studio" else b"")
+    ctx.set_psk_server_callback(lambda identity: key if identity == "isobront" else b"")
     return ctx
 
 
@@ -53,7 +53,7 @@ def peer(handler):
 class WifiTest(unittest.TestCase):
     def setUp(self):
         self.key = secrets.token_bytes(32)
-        self.enterContext(patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()))
+        self.enterContext(patch.dict(os.environ, ISOBRONT_WIFI_PSK=self.key.hex()))
 
     def test_addresses_and_key_format(self):
         self.assertEqual(address("pico.local"), ("pico.local", 41680))
@@ -62,9 +62,9 @@ class WifiTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 address(value)
         for value in ("", "0"*62, "g"*64, self.key.hex()+"\n"):
-            with patch.dict(os.environ, VS_STUDIO_WIFI_PSK=value), self.assertRaises(ValueError):
+            with patch.dict(os.environ, ISOBRONT_WIFI_PSK=value), self.assertRaises(ValueError):
                 client_context()
-        del os.environ["VS_STUDIO_WIFI_PSK"]
+        del os.environ["ISOBRONT_WIFI_PSK"]
         with self.assertRaises(ValueError):
             client_context()
 

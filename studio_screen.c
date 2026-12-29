@@ -51,7 +51,7 @@ void cursor(int start) {
         probe_mark("MS"); studio_mouse(257);
     }
 }
-#ifdef VS_CONTROL_DRIVE
+#ifdef ISO_CONTROL_DRIVE
 const Word *studio_frame(void) {return surface;}
 #endif
 int mouse_y(int y) {return y;}

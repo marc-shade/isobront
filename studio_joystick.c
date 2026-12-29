@@ -117,14 +117,14 @@ void joystick_draw(void) {
 int joystick_click(int x,int y) {
     if(y>=26 && y<36 && x>=111 && x<555 && (x-111)%111<106) {
         use_mapping(presets[(x-111)/111]);
-        notice="Preset active. Save to keep it after closing VS Studio.";
+        notice="Preset active. Save to keep it after closing Isobront.";
     } else if(y>=46 && y<120 && (y-46)%16<10 && x>=5 && x<285) {
         selected=(y-46)/16;
     } else if(y>=44 && y<176 && (y-44)%11<10 && x>=300 && x<635 && (x-300)%170<165) {
         int a=12*((x-300)/170)+(y-44)/11;
         if(selected!=FIRE || a!=PAGE_DIRECTION) {
             binding[selected]=a;
-            notice="Assignment active. Save to keep it after closing VS Studio.";
+            notice="Assignment active. Save to keep it after closing Isobront.";
         }
     } else if(y>=151 && y<161) {
         if(x>=5 && x<82) return 1;

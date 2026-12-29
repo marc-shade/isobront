@@ -27,7 +27,7 @@ index 8d04c9d..ba48fe1 100644
 
          // Call all the "drives" loops
          chandler_loop();
-+        vs_control_tick();
++        iso_control_tick();
          // Deferred write-behind flushers. Cheap poll: both return
          // immediately unless something was written ≥ their interval ago.
          acsi_tick();
@@ -44,7 +44,7 @@ index 8d04c9d..ba48fe1 100644
          rtc_initf();  // Initialize the RTC emulator
          poolfix_init();  // GEMDOS pool fix on or off (TOS 1.04/1.06)
 
-+        vs_control_start();
++        iso_control_start();
          chandler_addCB(gemdrive_loop);  // Add the GEMDRIVE loop
          chandler_addCB(acsi_loop);      // Add the ACSI loop
          chandler_addCB(floppy_loop);    // Add the floppy drives loop
@@ -64,7 +64,7 @@ index b6a1fda..3cefede 100644
      return;
    }
 
-+  if (gemDriveEnabled && sdMounted) vs_control_prepare(hdFolder);
++  if (gemDriveEnabled && sdMounted) iso_control_prepare(hdFolder);
 +
    uint16_t buffType = 0;  // 0: Diskbuffer, 1: Stack
 
@@ -73,8 +73,8 @@ index b6a1fda..3cefede 100644
    if (((lastProtocol->command_id >> 8) & 0xFF) != APP_GEMDRVEMUL) return;
 
    // Handle the command
-+  vs_control_drive_call(lastProtocol->command_id);
-+  if (lastProtocol->command_id == GEMDRVEMUL_RESET) vs_control_guest_reset();
++  iso_control_drive_call(lastProtocol->command_id);
++  if (lastProtocol->command_id == GEMDRVEMUL_RESET) iso_control_guest_reset();
    switch (lastProtocol->command_id) {
      case GEMDRVEMUL_DEBUG: {
        uint32_t d3 = TPROTO_GET_PAYLOAD_PARAM32(payloadPtr);  // Read d3
@@ -83,7 +83,7 @@ index b6a1fda..3cefede 100644
        char tmpFilepath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
        getLocalFullPathname(payloadPtr, tmpFilepath);
 +      /* An idle poll has no SD traffic and cannot see an expired request. */
-+      if (!fopenMode && vs_control_idle_path(tmpFilepath)) {
++      if (!fopenMode && iso_control_idle_path(tmpFilepath)) {
 +        WRITE_AND_SWAP_LONGWORD(memorySharedAddress, GEMDRIVE_FOPEN_HANDLE, GEMDOS_EFILNF);
 +        break;
 +      }
@@ -137,7 +137,7 @@ index c76c357..55064cf 100644
  uint8_t const *tud_descriptor_device_cb(void) {
 -  return (uint8_t const *)&desc_device;
 +  static tusb_desc_device_t serial;
-+  if (!vs_control_runtime()) return (uint8_t const *)&desc_device;
++  if (!iso_control_runtime()) return (uint8_t const *)&desc_device;
 +  serial = desc_device;
 +  serial.bDeviceClass = TUSB_CLASS_MISC;
 +  serial.bDeviceSubClass = MISC_SUBCLASS_COMMON;
@@ -155,7 +155,7 @@ index c76c357..55064cf 100644
 +    TUD_CONFIG_DESCRIPTOR(1, 2, 0, TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN, 0, 100),
 +    TUD_CDC_DESCRIPTOR(0, 5, 0x81, 8, 0x02, 0x82, 64),
 +  };
-+  if (vs_control_runtime()) return serial;
++  if (iso_control_runtime()) return serial;
    (void)index;  // for multiple configurations
 
  #if TUD_OPT_HIGH_SPEED
@@ -166,7 +166,7 @@ index c76c357..55064cf 100644
 -    NULL,                         // 3: Serials, should use chip ID
 +    "",                           // 3: unused
      "Sidecartridge Multidevice MSC",  // 4: MSC Interface
-+    "VS Studio Control",
++    "Isobront Control",
  };
 
  static uint16_t _desc_str[32];

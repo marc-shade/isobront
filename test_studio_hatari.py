@@ -1,4 +1,4 @@
-"""Exercise VS Studio through GEM, emulated DIN MIDI, mouse and joystick port 1.
+"""Exercise Isobront through GEM, emulated DIN MIDI, mouse and joystick port 1.
 
 Use --rom with a TOS 1.00 ROM and --xvfb when Xvfb is outside PATH.
 All disk writes go to a private copy. Print its location for inspecting the
@@ -23,14 +23,12 @@ from PIL import Image
 from Xlib import X, XK, display
 from Xlib.ext import xtest
 
-
 def until(predicate, message, seconds=12):
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() >= deadline:
             raise RuntimeError(message)
         time.sleep(0.05)
-
 
 def stop(process):
     if process.poll() is None:
@@ -41,11 +39,9 @@ def stop(process):
             process.kill()
             process.wait()
 
-
 def roland_data(offset, values, block=2, bank=6):
     body = bytes((block, bank, offset, *values))
     return bytes.fromhex("f0 41 10 00 0e 12") + body + bytes(((-sum(body)) & 127, 247))
-
 
 class Bench:
     def __init__(self, folder, connection, midi, emulator=None):
@@ -205,19 +201,19 @@ class Bench:
         os.write(self.midi, packet)
         time.sleep(.45)
 
-    def point_at_program(self, program="VSTUDIO.PRG"):
+    def point_at_program(self, program="ISOBRONT.PRG"):
         # The bench DESKTOP.INF opens A: in an eight-column icon window.
-        # GEM lists directories first, then files by name. Saved sessions
-        # and joystick settings can move the program into the second row.
+        # GEM lists directories first, then files by name.
         listing = subprocess.check_output(
             ["mdir", "-b", "-i", self.folder / "studio.st", "::*"], text=True
         ).splitlines()
         icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
         row, column = divmod(icons.index("::/" + program), 8)
-        # The last icon straddles the right edge of the window. Aim at
-        # its visible left side, inside the file area before the scrollbar.
-        horizontal = (min(592, 104 + 72 * column) - 320) // 8
-        vertical = (52 + 40 * row - 100) // 8
+        # Of the last icon only a strip is left of the scrollbar, on TOS 1.00
+        # too narrow for the steps of the arrow keys. Aim at its name.
+        x, y = (584, 76) if column == 7 else (104 + 72 * column, 52)
+        horizontal = (x - 320) // 8
+        vertical = (y + 40 * row - 100) // 8
         self.control("hatari-event keydown 0x38")
         for scan, distance in (("0x4d" if horizontal >= 0 else "0x4b", horizontal),
                                ("0x50" if vertical >= 0 else "0x48", vertical)):
@@ -228,7 +224,7 @@ class Bench:
     def launch(self):
         self.point_at_program()
         self.control("hatari-event doubleclick")
-        until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?VSTUDIO\.PRG"', self.trace()),
+        until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?ISOBRONT\.PRG"', self.trace()),
               "GEM did not launch the PRG")
         time.sleep(1.3)
         self.control("hatari-option --fast-forward off")
@@ -757,7 +753,7 @@ class Bench:
         self.control("hatari-event keyup 0x38")
         self.point_at_program()
         self.control("hatari-event doubleclick")
-        until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?VSTUDIO\.PRG"', self.trace()[traced:]),
+        until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?ISOBRONT\.PRG"', self.trace()[traced:]),
               "GEM did not start Studio again")
         # Nothing answers its reads, so they take their full time.
         self.control("hatari-option --fast-forward on")
@@ -1032,7 +1028,7 @@ class Bench:
                 self.point_at_program()
                 self.screenshot("gem-relaunch-pointer")
                 self.control("hatari-event doubleclick")
-                until(lambda: 'Pexec(0, "VSTUDIO.PRG"' in self.trace()[trace_offset:], "GEM did not reopen Studio")
+                until(lambda: 'Pexec(0, "ISOBRONT.PRG"' in self.trace()[trace_offset:], "GEM did not reopen Studio")
                 until(lambda: bytes.fromhex("f0 41 10 00 0e 11 02 11 01 00 00 01 6b f7")
                       in self.sent()[offset:], "Second launch did not finish the reads", 22)
                 check_strips("reopened-program-shows-new-recorder-levels", 32, 96, 0, 8)
@@ -1266,17 +1262,16 @@ class Bench:
         self.leave()
         self.control("hatari-shortcut quit")
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom", required=True, type=Path)
     parser.add_argument("--xvfb", default="Xvfb")
-    parser.add_argument("--disk", type=Path, default=Path(__file__).with_name("VSTUDIO.ST"),
+    parser.add_argument("--disk", type=Path, default=Path(__file__).with_name("ISOBRONT.ST"),
                         help="release image or physical floppy read-back to exercise")
     parser.add_argument("--identity", action="store_true", help="verify recorder identification on screen")
     parser.add_argument("--transport-timing", action="store_true", help="test the VSREMOTE.TOS MIDI timing display")
     parser.add_argument("--soak-minutes", type=int, help="run one uninterrupted session against the virtual recorder")
-    parser.add_argument("--sidecart-control", action="store_true", help="exercise the VSCTRL.ST serial bridge")
+    parser.add_argument("--sidecart-control", action="store_true", help="exercise the ISOCTRL.ST serial bridge")
     parser.add_argument("--burst", type=int, metavar="COUNT",
                         help="trace incoming bulk MIDI packets through the serial chip and the Takes display")
     parser.add_argument("--mixer-restart", action="store_true",
@@ -1288,7 +1283,7 @@ def main():
         parser.error("--soak-minutes must be positive")
     if args.burst is not None and args.burst < 1:
         parser.error("--burst must be at least 1")
-    folder = Path(tempfile.mkdtemp(prefix="vs-studio-test-"))
+    folder = Path(tempfile.mkdtemp(prefix="isobront-test-"))
     print("Test evidence", folder, flush=True)
     disk = folder / "studio.st"
     shutil.copyfile(args.disk, disk)
@@ -1368,7 +1363,6 @@ def main():
         assert bytes.fromhex("ae 36 03") in smf and bytes.fromhex("af 21 02") in smf
         print("PASS malformed meter pairs excluded and keyboard pressure retained on disk")
         print("PASS files read back from emulated floppy")
-
 
 if __name__ == "__main__":
     main()

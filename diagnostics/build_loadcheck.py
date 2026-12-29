@@ -17,7 +17,7 @@ def layout(prg):
     magic, text, data, bss, symbols, _, _, absolute = struct.unpack_from(">H6IH", prg)
     end = 28 + text + data
     if magic != 0x601a or not text or absolute or symbols or end + 4 > len(prg):
-        raise ValueError("Expected a relocatable VS Studio PRG with no symbol table")
+        raise ValueError("Expected a relocatable Isobront PRG with no symbol table")
     pos, = struct.unpack_from(">I", prg, end)
     offsets = []
     if pos:
@@ -58,14 +58,14 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--c-studio", action="store_true",
-                        help=r"read the reference PRG directly and check C:\VSSTUDIO\VSTUDIO.PRG")
+                        help=r"read the reference PRG directly and check C:\ISOBRONT\ISOBRONT.PRG")
     args = parser.parse_args()
     if args.c_studio:
         program = args.source.read_bytes()
-        target = r"C:\VSSTUDIO\VSTUDIO.PRG"
+        target = r"C:\ISOBRONT\ISOBRONT.PRG"
     else:
-        program = subprocess.check_output(["mtype", "-i", args.source, "::VSTUDIO.PRG"])
-        target = r"A:\VSTUDIO.PRG"
+        program = subprocess.check_output(["mtype", "-i", args.source, "::ISOBRONT.PRG"])
+        target = r"A:\ISOBRONT.PRG"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "reference.h").write_text(f"#define CHECK_PATH {json.dumps(target)}\n" + reference(program))

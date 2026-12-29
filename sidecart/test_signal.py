@@ -39,7 +39,7 @@ class SignalTests(unittest.TestCase):
         host, port = listener.getsockname()
         cmd = [sys.executable, "-B", relay.__file__, "--wifi", f"{host}:{port}",
                "--directory", link, "--debug-log", log]
-        with subprocess.Popen(cmd, env=dict(os.environ, VS_STUDIO_WIFI_PSK=key.hex()),
+        with subprocess.Popen(cmd, env=dict(os.environ, ISOBRONT_WIFI_PSK=key.hex()),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 sock, _ = listener.accept()

@@ -23,7 +23,6 @@ from virtual_vs_midi import LEVEL, Recorder
 
 ROOT = Path(__file__).resolve().parent
 
-
 def verify_route_template(run):
     data = subprocess.check_output(["mtype", "-i", run / "studio.st", "::ROUTE1.SYX"])
     wire = [
@@ -51,7 +50,6 @@ def verify_route_template(run):
     assert pos == len(data)
     print("PASS all 416 saved routing switches match the recorder writes and replies")
 
-
 def check_wire():
     replies = []
     recorder = Recorder(replies.append)
@@ -74,7 +72,6 @@ def check_wire():
     print(
         "PASS split packets, interleaved clock, running status, device and checksum filtering"
     )
-
 
 def exercise(folder, conn, workflow, waveform_wav=None, remote=False):
     bench = Bench(folder, conn, None)
@@ -156,7 +153,6 @@ def exercise(folder, conn, workflow, waveform_wav=None, remote=False):
             send("joy",1<<index)
         bench.key=remote_key
         bench.joystick=stick
-
 
     if workflow in ("joystick", "joystick-reload"):
         disk_trace = folder / "gemdos.log"
@@ -1192,7 +1188,6 @@ def exercise(folder, conn, workflow, waveform_wav=None, remote=False):
     bench.key("q")
     bench.control("hatari-shortcut quit")
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom", required=True, type=Path)
@@ -1200,7 +1195,7 @@ def main():
     parser.add_argument("--sidecart-control", action="store_true",
                         help="drive Studio clicks, keys and joystick over the serial bridge")
     parser.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
-    parser.add_argument("--disk", type=Path, default=ROOT / "VSTUDIO.ST")
+    parser.add_argument("--disk", type=Path, default=ROOT / "ISOBRONT.ST")
     workflows = parser.add_mutually_exclusive_group()
     workflows.add_argument(
         "--workflow", choices=("all", "audio", "sequence", "effects", "names", "joystick", "joystick-reload"), default="all"
@@ -1212,7 +1207,7 @@ def main():
     )
     args = parser.parse_args()
     check_wire()
-    folder = Path(tempfile.mkdtemp(prefix="vs-paired-test-"))
+    folder = Path(tempfile.mkdtemp(prefix="isobront-paired-test-"))
     print("Evidence", folder, flush=True)
     run = folder / "run"
     disk = args.disk.resolve()
@@ -1226,8 +1221,7 @@ def main():
                 "4d546864 00000006 0000 0001 0018 4d54726b 00000009 00 90 40 7f 60 ff 2f 01 00"
             )
         )
-        # Reuse a directory entry on this private fixture disk so adding the
-        # test song keeps the normal program icon in its launch position.
+        # Reuse a directory entry on this private fixture disk.
         subprocess.run(["mren", "-i", disk, "::START.TXT", "::SONG2.MID"], check=True)
         subprocess.run(["mcopy", "-o", "-i", disk, damaged, "::SONG2.MID"], check=True)
     # Three seconds of precisely known PCM peaks on the second and third channels.
@@ -1371,7 +1365,6 @@ def main():
     print(
         "PASS notes, automation and their timing survive capture with meters streaming"
     )
-
 
 if __name__ == "__main__":
     main()

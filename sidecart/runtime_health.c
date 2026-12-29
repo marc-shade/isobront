@@ -12,7 +12,7 @@
 #define HOLD_MAGIC 0x56534831u
 
 static uint32_t saved_a, saved_b;
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
 #define HOST_SHARED _Atomic
 #else
 #define HOST_SHARED
@@ -45,7 +45,7 @@ static void check_quiet(struct heartbeat *h, uint32_t now, uint32_t limit) {
 }
 static const char *previous = "none";
 
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
 /* Upstream's emulated SDK has empty enable/update hooks. Drive an independent
  * emulator timer from its Pico clock and use the real EmuMD reboot path. */
 #include <stdlib.h>
@@ -57,7 +57,7 @@ static const char *stall_file;
 static bool expired(repeating_timer_t *unused) {
     (void)unused;
     if (armed && (uint32_t)(to_ms_since_boot(get_absolute_time()) - last_feed) >= LIMIT_MS) {
-        fprintf(stderr, "VS watchdog expired, last feed %lu ms\n", (unsigned long)last_feed);
+        fprintf(stderr, "Isobront watchdog expired, last feed %lu ms\n", (unsigned long)last_feed);
         watchdog_reboot(0, 0, 0);
         return false;
     }
@@ -111,7 +111,7 @@ void runtime_health_boot(void) {
     if (boot_checked) return;
     boot_checked = true;
     uint32_t old = watchdog_hw->scratch[1];
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
     bool reset_by_timer = watchdog_caused_reboot();
 #else
     bool reset_by_timer = watchdog_enable_caused_reboot();
@@ -120,7 +120,7 @@ void runtime_health_boot(void) {
         (old == RUN_MAGIC && reset_by_timer)) {
         /* The RP2040 retained the enable bit across a timer reset on the bench.
          * Disarm our timer before Drives waits for its SD card or the Atari. */
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
         watchdog_hw->ctrl &= ~WATCHDOG_CTRL_ENABLE_BITS;
 #else
         watchdog_disable();
@@ -130,8 +130,8 @@ void runtime_health_boot(void) {
         saved_b = watchdog_hw->scratch[3];
         previous = old == FAULT_MAGIC ? "hardfault" : old == HOLD_MAGIC ? "held" : "watchdog";
         watchdog_hw->scratch[1] = HOLD_MAGIC;
-#ifdef VS_EMUMD_WATCHDOG
-        fprintf(stderr, "VS watchdog hold %s command=%lu feed=%lu\n", previous,
+#ifdef ISOBRONT_EMUMD_WATCHDOG
+        fprintf(stderr, "Isobront watchdog hold %s command=%lu feed=%lu\n", previous,
                 (unsigned long)saved_a, (unsigned long)saved_b);
 #endif
     }
@@ -146,8 +146,8 @@ void runtime_health_start(uint32_t now) {
     watchdog_hw->scratch[2] = 0;
     watchdog_hw->scratch[3] = now;
     watchdog_hw->scratch[1] = RUN_MAGIC;
-#ifdef VS_EMUMD_WATCHDOG
-    stall_file = getenv("VS_EMUMD_STALL_FILE");
+#ifdef ISOBRONT_EMUMD_WATCHDOG
+    stall_file = getenv("ISOBRONT_EMUMD_STALL_FILE");
     armed = add_repeating_timer_ms(-100, expired, NULL, &timer);
     if (armed) watchdog_hw->ctrl |= WATCHDOG_CTRL_ENABLE_BITS;
 #else
@@ -174,17 +174,17 @@ void runtime_health_tick(uint32_t now) {
     check_quiet(&host, now, 30000u);
     check_quiet(&guest, now, 45000u);
     if (!armed) return;
-#ifdef VS_EMUMD_WATCHDOG
+#ifdef ISOBRONT_EMUMD_WATCHDOG
     /* A private host-side test pauses the application thread. The emulated
      * timer keeps ticking while the application cannot feed it. */
     if (stall_file && access(stall_file, F_OK) == 0) {
-        fprintf(stderr, "VS watchdog stall command=%u feed=%lu\n", command, (unsigned long)last_feed);
+        fprintf(stderr, "Isobront watchdog stall command=%u feed=%lu\n", command, (unsigned long)last_feed);
         sleep_ms(LIMIT_MS + 2000u);
     }
 #endif
     last_feed = now;
     watchdog_hw->scratch[3] = now;
-#ifndef VS_EMUMD_WATCHDOG
+#ifndef ISOBRONT_EMUMD_WATCHDOG
     watchdog_update();
 #endif
 }

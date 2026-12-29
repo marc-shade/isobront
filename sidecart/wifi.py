@@ -13,7 +13,7 @@ import time
 
 DEFAULT_PORT = 41680
 CIPHER = "PSK-AES128-GCM-SHA256"
-IDENTITY = "vs-studio"
+IDENTITY = "isobront"
 
 
 def address(value):
@@ -34,9 +34,9 @@ def address(value):
 
 
 def client_context():
-    encoded = os.environ.get("VS_STUDIO_WIFI_PSK", "")
+    encoded = os.environ.get("ISOBRONT_WIFI_PSK", "")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", encoded):
-        raise ValueError("VS_STUDIO_WIFI_PSK must contain exactly 64 hex digits")
+        raise ValueError("ISOBRONT_WIFI_PSK must contain exactly 64 hex digits")
     if not getattr(ssl, "HAS_PSK", False):
         raise RuntimeError("--wifi requires Python 3.13+ with OpenSSL PSK support")
     key = bytes.fromhex(encoded)

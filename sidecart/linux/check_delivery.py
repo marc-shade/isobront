@@ -67,7 +67,7 @@ def exercise_delivery(usb, net, codec, args, recorder, record):
         net.sendall(cmd)
     elif os.write(usb, cmd) != len(cmd):
         raise OSError("short serial write")
-    result_file = work / "sd/hd/VSCTRL/REPLY.JSN"
+    result_file = work / "sd/hd/ISOCTRL/REPLY.JSN"
 
     def committed():
         if result_file.is_file():
@@ -168,19 +168,19 @@ def exercise(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", VS_EMUMD_PTY=os.ttyname(slave))
-        for name in ("VS_STUDIO_WIFI_PSK", "VS_STUDIO_WIFI_PSK_FILE"):
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", ISOBRONT_EMUMD_PTY=os.ttyname(slave))
+        for name in ("ISOBRONT_WIFI_PSK", "ISOBRONT_WIFI_PSK_FILE"):
             env.pop(name, None)
         key_path = sd / "VSNET.KEY"
         with os.fdopen(os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
             stack.callback(key_path.unlink)
-            original = os.environ.get("VS_STUDIO_WIFI_PSK")
+            original = os.environ.get("ISOBRONT_WIFI_PSK")
             if original is None:
-                stack.callback(os.environ.pop, "VS_STUDIO_WIFI_PSK", None)
+                stack.callback(os.environ.pop, "ISOBRONT_WIFI_PSK", None)
             else:
-                stack.callback(os.environ.__setitem__, "VS_STUDIO_WIFI_PSK", original)
-            os.environ["VS_STUDIO_WIFI_PSK"] = secrets.token_hex(32)
-            f.write(os.environ["VS_STUDIO_WIFI_PSK"])
+                stack.callback(os.environ.__setitem__, "ISOBRONT_WIFI_PSK", original)
+            os.environ["ISOBRONT_WIFI_PSK"] = secrets.token_hex(32)
+            f.write(os.environ["ISOBRONT_WIFI_PSK"])
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             endpoint = reserve.getsockname()
@@ -201,7 +201,7 @@ def exercise(args):
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(f"Hatari exited {process.returncode}")
-            if not (sd / "hd/VSCTRL/READY.VS1").is_file():
+            if not (sd / "hd/ISOCTRL/READY.IB1").is_file():
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 3

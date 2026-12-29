@@ -15,7 +15,7 @@
  # Tell CMake where to find the executable source file
 -add_executable(${PROJECT_NAME} ${RP_SOURCES})
 +add_executable(${PROJECT_NAME} ${RP_SOURCES} wifi_control.c wifi_tls.c)
-+target_compile_definitions(${PROJECT_NAME} PRIVATE VS_CONTROL_WIFI=1)
++target_compile_definitions(${PROJECT_NAME} PRIVATE ISO_CONTROL_WIFI=1)
 +target_link_libraries(${PROJECT_NAME} PRIVATE pico_mbedtls)
 +# The pinned mbedTLS packed, unaligned accessors alias GCM's uint64_t table
 +# on ARMv6-M. Compile that unit without type-based alias assumptions.
@@ -187,7 +187,7 @@
  
          // Call all the "drives" loops
          chandler_loop();
--        vs_control_tick();
+-        iso_control_tick();
          // Deferred write-behind flushers. Cheap poll: both return
          // immediately unless something was written ≥ their interval ago.
          acsi_tick();
@@ -195,7 +195,7 @@
            // SEND_COMMAND_TO_DISPLAY(DISPLAY_COMMAND_NOP);
            gemLaunched = true;
          }
-+        vs_control_tick();
++        iso_control_tick();
  
          break;
        }

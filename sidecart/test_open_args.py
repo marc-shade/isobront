@@ -6,7 +6,7 @@ from .trap_records import decode
 
 
 class OpenArguments(test_trap_frames.TrapFrameTest):
-    options = ("-DVS_IDLE_GUARD", "-DVS_OPEN_ARGS")
+    options = ("-DISO_IDLE_GUARD", "-DISO_OPEN_ARGS")
 
     def record(self, tag, sr_opcode, address, length=20, command=0x482):
         self.lib.diag_drive_call(command, 300)
@@ -42,7 +42,7 @@ class OpenArguments(test_trap_frames.TrapFrameTest):
 
 
 class Baseline(test_trap_frames.TrapFrameTest):
-    options = ("-DVS_IDLE_GUARD",)
+    options = ("-DISO_IDLE_GUARD",)
 
     def test_legacy_build_leaves_new_tags_uninterpreted(self):
         for tag, op in ((0x47415231, 0x0300003d), (0x47414531, 0x0300ffff)):

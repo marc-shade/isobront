@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 
 def prepare(folder):
     options=emulator.prepare(folder)
-    (folder / "C/VSCTRL/REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
+    (folder / "C/ISOCTRL/REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
     return options
 
 

@@ -148,7 +148,7 @@ def check_wifi_tls(work, mbedtls):
         "-Wl,--wrap=mbedtls_memory_buffer_alloc_init", "-o", exe)
     key = secrets.token_bytes(32)
 
-    def exchange(capacity, identity="vs-studio", client_key=key):
+    def exchange(capacity, identity="isobront", client_key=key):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
@@ -306,7 +306,7 @@ def main():
             source = cmake.read_text()
             if source.count("    pico_control.c\n") != 1:
                 raise ValueError("unexpected control source list")
-            cmake.write_text(source.replace("set(RP_SOURCES", "add_compile_definitions(VS_RUNTIME_WATCHDOG=1)\nset(RP_SOURCES", 1)
+            cmake.write_text(source.replace("set(RP_SOURCES", "add_compile_definitions(ISO_RUNTIME_WATCHDOG=1)\nset(RP_SOURCES", 1)
                              .replace("    pico_control.c\n", "    pico_control.c runtime_health.c\n"))
         if args.wifi:
             env["PICO_MALLOC_PANIC"] = "0"
@@ -333,13 +333,13 @@ def main():
                 if args.trap_check:
                     run("git", "apply", HERE/"drives-trap-check.patch", cwd=src)
                     with (rp/"CMakeLists.txt").open("a") as cmake:
-                        cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_TRAP_CHECK=1)\n")
+                        cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE ISO_TRAP_CHECK=1)\n")
                         if args.idle_guard:
-                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_IDLE_GUARD=1)\n")
+                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE ISO_IDLE_GUARD=1)\n")
                         if args.open_args:
-                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_OPEN_ARGS=1)\n")
+                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE ISO_OPEN_ARGS=1)\n")
                 with (rp/"CMakeLists.txt").open("a") as cmake:
-                    cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
+                    cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE ISO_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
                 shutil.copyfile(HERE/name, rp/name)
         guest=src/"target/atarist"
@@ -371,9 +371,9 @@ def main():
         name=app+".uf2"
         manifest=json.loads((src/"desc/app.json").read_text())
         manifest.update(uuid=app,name="Drives + GEM Remote",version=version,binary=name,
-                        md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with GEM desktop and VS Studio USB control.")
+                        md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with GEM desktop and Isobront USB control.")
         if args.wifi:
-            manifest.update(name="Drives + GEM Wi-Fi", description="GEM desktop and VS Studio control over USB or TLS-PSK on Wi-Fi.")
+            manifest.update(name="Drives + GEM Wi-Fi", description="GEM desktop and Isobront control over USB or TLS-PSK on Wi-Fi.")
         if args.watchdog:
             manifest["name"] += " Watchdog"
         if args.signal:

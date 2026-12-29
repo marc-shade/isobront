@@ -64,7 +64,7 @@ def port_arguments(parser):
     port.add_argument("--links", type=Path, nargs=2, metavar=("PREFERRED", "ALTERNATE"),
                       help="two relay directories for one cartridge, choose before sending any input")
     port.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
-                      help="TLS 1.2 PSK connection (default port 41680, key in VS_STUDIO_WIFI_PSK)")
+                      help="TLS 1.2 PSK connection (default port 41680, key in ISOBRONT_WIFI_PSK)")
 
 
 def command_port(opt):

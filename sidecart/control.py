@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operate the running VS Studio application through SidecarTridge."""
+"""Operate the running Isobront application through SidecarTridge."""
 import argparse
 import json
 import os
@@ -62,7 +62,7 @@ def transact(fd, op, args, timeout, token=None):
             continue
         result = msg.get("result")
         if result == "expired":
-            raise TimeoutError("SidecarTridge received the request. Timed out waiting for VS Studio.")
+            raise TimeoutError("SidecarTridge received the request. Timed out waiting for Isobront.")
         if result not in ("ok", "busy"):
             raise RuntimeError(f"cartridge reported {result!r}")
         if op == "B":
@@ -180,7 +180,7 @@ def main():
                     if result["result"] == "ok" and result["page"] == "Arrange":
                         result = send("C", 550, 39)
                     if result["result"] == "ok" and result["page"] != "Tracker":
-                        raise RuntimeError("The running VS Studio did not enter Tracker")
+                        raise RuntimeError("The running Isobront did not enter Tracker")
                 elif index == 6:
                     result = send("C", 375, 5)
                     if result["result"] == "ok" and result["page"] == "Session":

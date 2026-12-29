@@ -95,9 +95,9 @@ class Cartridge:
         fw.replace_service("__wrap_memset", fill)
         fw.replace_service("__wrap___aeabi_uidiv", divide)
         fw.replace_service("gem_store", write)
-        fw.replace_service("vs_write_request", write)
+        fw.replace_service("iso_write_request", write)
         fw.replace_service("gem_read", gem_read)
-        fw.replace_service("vs_read_reply", lambda: load(read(UC_ARM_REG_R0), read(UC_ARM_REG_R1)))
+        fw.replace_service("iso_read_reply", lambda: load(read(UC_ARM_REG_R0), read(UC_ARM_REG_R1)))
 
     def invoke(self, pair, delta, expected):
         line, ack = pair
@@ -105,7 +105,7 @@ class Cartridge:
         is_gem = "gem" in request
         token = request["gem" if is_gem else "id"]
         cmd = bytes.fromhex(request["cmd"]) if is_gem else line
-        function = "gem_line" if is_gem else "vs_bridge_line"
+        function = "gem_line" if is_gem else "iso_bridge_line"
         size = 640 if is_gem else 400
         cpu = self.fw.cpu
         canary = secrets.token_bytes(16)

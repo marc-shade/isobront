@@ -122,8 +122,8 @@ def exercise(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
-                   VS_EMUMD_PTY=os.ttyname(slave), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-        for name in ("VS_STUDIO_WIFI_PSK", "VS_STUDIO_WIFI_PSK_FILE"):
+                   ISOBRONT_EMUMD_PTY=os.ttyname(slave), SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        for name in ("ISOBRONT_WIFI_PSK", "ISOBRONT_WIFI_PSK_FILE"):
             env.pop(name, None)
         key = sd / "VSNET.KEY"
         with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
@@ -146,7 +146,7 @@ def exercise(args):
         def ready():
             if guest.poll() is not None:
                 raise RuntimeError(f"Hatari exited {guest.returncode} during boot")
-            if not (sd / "hd/VSCTRL/READY.VS1").exists():
+            if not (sd / "hd/ISOCTRL/READY.IB1").exists():
                 return False
             try:
                 return sample(master, {"diag": 1})["gem"]["polls"]["opens"] >= 2
