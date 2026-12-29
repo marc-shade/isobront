@@ -1,4 +1,6 @@
-use crate::{Desk, LinkError, PATIENCE, Question, Request, Response, SOCKET, SendError, runtime_dir};
+use crate::{
+    Desk, LOCK, LinkError, PATIENCE, Question, Request, Response, SOCKET, SendError, earlier, runtime_dir,
+};
 use std::{
     io::{self, BufRead, BufReader, Write},
     net::Shutdown,
@@ -66,7 +68,8 @@ impl Client {
         dir: Option<&Path>,
         on_change: Option<Box<dyn Fn() + Send>>,
     ) -> Result<Option<Self>, LinkError> {
-        let path = dir.map_or_else(runtime_dir, |d| Ok(d.into()))?.join(SOCKET);
+        let dir = dir.map_or_else(runtime_dir, |d| Ok(d.into()))?;
+        let path = dir.join(SOCKET);
         let open = || {
             let stream = UnixStream::connect(&path)?;
             stream.set_read_timeout(Some(PATIENCE))?;
@@ -77,7 +80,7 @@ impl Client {
         let mut watcher = match open() {
             Ok(stream) => stream,
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
-                return Ok(None);
+                return if earlier::holds(&dir, LOCK) { Err(LinkError::Earlier) } else { Ok(None) };
             }
             Err(e) => return Err(failed(e)),
         };

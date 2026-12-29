@@ -22,7 +22,7 @@ from random import SystemRandom
 
 from brief import Faults
 from closed import expand, last_line
-from rounds import folder, last_song, write
+from rounds import FIRST, folder, last_song, write
 
 LOUDEST = -1.0
 FULL = 2 ** 31
@@ -45,7 +45,7 @@ def plain(song):
             continue
         if words[0] == "tempo":
             # It can stand below a pattern too.
-            lines[:0] = ["vs-tracker-song 1", f"tempo {int(words[1])}"]
+            lines[:0] = [FIRST, f"tempo {int(words[1])}"]
         elif words[0] == "pattern":
             close()
             names[words[1]] = f"p{len(names) + 1}"
@@ -151,12 +151,20 @@ def library_name(contest, letter):
     return f"Contest {contest} {letter}"
 
 
+def data_folder():
+    """Where vs-tracker saves songs, by its own rule: `linux/crates/vs-link/src/earlier.rs`
+    has it, with the names from before the program had its name."""
+    said = [os.environ.get(name, "") for name in ("ISOBRONT_DATA_DIR", "VS_STUDIO_DATA_DIR", "XDG_DATA_HOME")]
+    *own, desktop = [Path(folder) if folder.startswith("/") else None for folder in said]
+    base = desktop or Path(expand("~/.local/share"))
+    now, earlier = base / "isobront", base / "vs-studio"
+    return own[0] or own[1] or (earlier if earlier.is_dir() and not now.exists() else now)
+
+
 def taken(contest, many):
     """The names of a contest with so many songs that other songs have in the
-    library of VS Studio. Its folder is found by the rule of vs-tracker."""
-    own, desktop = os.environ.get("VS_STUDIO_DATA_DIR", ""), os.environ.get("XDG_DATA_HOME", "")
-    data = own if own.startswith("/") else os.path.join(desktop if desktop.startswith("/") else expand("~/.local/share"), "vs-studio")
-    there = {path.stem for path in Path(data, "songs").glob("*.[mM][iI][dD]")}
+    library of VS Studio."""
+    there = {path.stem for path in (data_folder() / "songs").glob("*.[mM][iI][dD]")}
     return [name for name in (library_name(contest, letter) for letter in string.ascii_uppercase[:many]) if name in there]
 
 

@@ -89,7 +89,7 @@ impl Drop for Desk {
 fn song(cells: &[&str]) -> String {
     let row = |row: usize| format!("{row:02} {}\n", cells.get(row - 1).unwrap_or(&"."));
     let rows: String = (1..=16).map(row).collect();
-    format!("vs-tracker-song 1\ntempo 120\npattern beat lanes Kick\n{rows}order\n1-4 beat\n")
+    format!("isobront-song 1\ntempo 120\npattern beat lanes Kick\n{rows}order\n1-4 beat\n")
 }
 
 /// The shortest song that there is.
@@ -145,7 +145,7 @@ fn at_most_fifty_faults_are_printed() {
             format!("pattern p{name} lanes Kick\n{}", (1..=16).map(row).collect::<String>())
         };
         let patterns: String = (1..=5).map(pattern).collect();
-        format!("vs-tracker-song 1\ntempo 120\n{patterns}order\n1 p1\n2 p2\n3 p3\n4 p4\n5 p5\n")
+        format!("isobront-song 1\ntempo 120\n{patterns}order\n1 p1\n2 p2\n3 p3\n4 p4\n5 p5\n")
     };
     desk.write("fifty.txt", patterns(10));
     let (code, out, _) = desk.run(&["check", "fifty.txt"]);
@@ -218,7 +218,7 @@ fn text_takes_every_form_of_a_song() {
     desk.write("named.txt", &named);
     let (code, out, err) = desk.run(&["text", "named.txt"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.starts_with("vs-tracker-song 1\ntitle Night\ntempo 120\nkit Dark\n\n"), "{out}");
+    assert!(out.starts_with("isobront-song 1\ntitle Night\ntempo 120\nkit Dark\n\n"), "{out}");
     assert_eq!(midi(&out), midi(&named));
 
     // What the text cannot hold: moves of the mixer are told, a chord stops it.
@@ -709,7 +709,7 @@ fn report_prints_the_whole_song_and_its_sections() {
     // chord, so F3 has an F, a major seventh above the F# of Reese. Its gate has 5 ticks of the 6
     // in a row, four times. In bar 5 a C4 cuts a long F3.
     let song = [
-        "vs-tracker-song 1\ntempo 240\nkit Bright\n",
+        "isobront-song 1\ntempo 240\nkit Bright\n",
         &pattern("beat lanes Kick Sub", &[(1, "C4 F1~12"), (5, "C4 .")]),
         &pattern("clash lanes Reese Keys", &[(9, "F#2~12 ."), (10, ". F3")]),
         &pattern("cut lanes Keys", &[(1, "F3~30"), (3, "C4")]),
@@ -820,7 +820,7 @@ fn report_says_which_sounds_end_before_their_gate() {
     // The sound of Sub has 1 second, which is 96 ticks. 12 keys higher it has 48, and 24 keys
     // higher 24.
     let song = [
-        "vs-tracker-song 1\ntempo 240\nkit Bright\n",
+        "isobront-song 1\ntempo 240\nkit Bright\n",
         &pattern("high lanes Sub", &[(1, "F2~70"), (13, "F3~24")]),
         &pattern("other lanes Sub", &[(1, "F3~30"), (9, "F3~40")]),
         "order\n1 high\n2-3 other\n4 .\n",
@@ -893,7 +893,7 @@ fn crowded() -> String {
     let cells: Vec<_> = (0..13).map(cells).collect();
     let rows: Vec<_> = cells.iter().enumerate().map(|(i, cells)| (i + 1, cells.as_str())).collect();
     let many = pattern("many lanes Reese Keys Air", &rows);
-    format!("vs-tracker-song 1\ntempo 250\nkit Bright\n{many}order\n1 many\n")
+    format!("isobront-song 1\ntempo 250\nkit Bright\n{many}order\n1 many\n")
 }
 
 #[test]

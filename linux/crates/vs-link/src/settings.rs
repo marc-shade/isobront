@@ -186,9 +186,9 @@ fn or_none<'de, T: DeserializeOwned + Default, D: Deserializer<'de>>(deserialize
     Ok(T::deserialize(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
-/// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.
+/// In `ISOBRONT_CONFIG_DIR`, or where the desktop keeps settings.
 pub fn settings_file() -> Option<PathBuf> {
-    place("VS_STUDIO_CONFIG_DIR", "XDG_CONFIG_HOME", ".config").map(|p| p.join("settings.json"))
+    place("CONFIG_DIR", "XDG_CONFIG_HOME", ".config").map(|p| p.join("settings.json"))
 }
 
 impl Settings {

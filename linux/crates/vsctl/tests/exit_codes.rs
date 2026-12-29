@@ -671,6 +671,33 @@ impl Wire for Quiet {
     }
 }
 
+/// Only one program can have the recorder, and the window from before the name
+/// answers in another place.
+#[test]
+fn a_window_from_before_the_name_is_named() {
+    let base = std::env::temp_dir().join(format!("vsctl-{}-earlier", std::process::id()));
+    fs::create_dir_all(base.join("vs-studio")).unwrap();
+    let lock = fs::File::create(base.join("vs-studio/lock")).unwrap();
+    let run = || {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_vsctl"));
+        // No interface has this name, so none is opened.
+        program.args(["--port", "no such interface", "status"]).env("XDG_RUNTIME_DIR", &base);
+        program.env_remove("ISOBRONT_RUNTIME_DIR").env_remove("VS_STUDIO_RUNTIME_DIR");
+        let Output { status, stderr, .. } = program.output().unwrap();
+        (status.code().unwrap(), String::from_utf8(stderr).unwrap())
+    };
+    lock.lock().unwrap();
+    let (code, said) = run();
+    assert!(
+        code == 1 && said.contains("VS Studio is open. That is this program under its earlier name"),
+        "{said}"
+    );
+    drop(lock);
+    let (code, said) = run();
+    assert!(code == 1 && said.contains("The chosen MIDI interface is not plugged in."), "{said}");
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn the_mikro_is_switched_and_its_page_is_shown() {
     let bench = Bench::new("mikro");

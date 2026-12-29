@@ -232,6 +232,23 @@ fn a_second_program_shares_the_recorder_through_the_socket() {
     drop(bench.online());
 }
 
+/// One that was open when this program got its name goes on until it is
+/// closed. Two programs at one recorder would talk over each other.
+#[test]
+fn a_window_from_before_the_name_keeps_the_recorder() {
+    let bench = Bench::new(&[]);
+    let runtime = bench.runtime();
+    let earlier = runtime.with_file_name("vs-studio");
+    fs::create_dir(&earlier).unwrap();
+    let lock = fs::File::create(earlier.join("lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(matches!(bench.start(), Err(LinkError::Earlier)));
+    assert!(matches!(Client::connect(Some(&runtime), None), Err(LinkError::Earlier)));
+    drop(lock);
+    assert!(Client::connect(Some(&runtime), None).unwrap().is_none());
+    drop(bench.online());
+}
+
 #[test]
 fn clients_that_left_make_room_for_new_ones() {
     let bench = Bench::new(&[]);

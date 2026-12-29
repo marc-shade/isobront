@@ -50,7 +50,7 @@ pub fn write(song: &Song, title: Option<&str>, kit: Option<&str>) -> Result<Stri
         return Err(why);
     }
     let bars = patterns_of(song)?;
-    let mut text = String::from("vs-tracker-song 1\n");
+    let mut text = format!("{} 1\n", MARKS[0]);
     let tempo = song.bpm().to_string();
     for (head, rest) in HEADS.into_iter().zip([title, Some(&*tempo), kit]) {
         if let Some(rest) = rest {
@@ -192,7 +192,7 @@ impl<'t> Reader<'t> {
         let (word, rest) = text.split_once(BLANKS).unwrap_or((text, ""));
         let rest = rest.trim_matches(BLANKS);
         if self.begun.is_none() {
-            if (word, rest) != ("vs-tracker-song", "1") {
+            if rest != "1" || !MARKS.contains(&word) {
                 self.fault(NO_SONG);
                 return false;
             }
@@ -588,7 +588,11 @@ fn no_slice(part: &Part) -> Option<Fault> {
     Some(Fault { line: first.line, why })
 }
 
-const NO_SONG: &str = "a song begins with the line \"vs-tracker-song 1\".";
+/// The word that a song begins with, and the one from before this program had
+/// its name. Behind it stands the version of the form.
+const MARKS: [&str; 2] = ["isobront-song", "vs-tracker-song"];
+
+const NO_SONG: &str = "a song begins with the line \"isobront-song 1\".";
 
 /// A dot, or the dots or dashes that an empty cell of another tracker has.
 fn is_empty(cell: &str) -> bool {

@@ -53,7 +53,8 @@ UTF-8, with spaces or tabs between the words. Empty lines, and lines that
 begin with `#`, mean nothing. A comment needs a line of its own. The parts of a
 song, in this order:
 
-1. The first line is `vs-tracker-song 1`.
+1. The first line is `isobront-song 1`. Older songs begin with
+   `vs-tracker-song 1` and work too.
 2. Then come these lines and the patterns, in any order:
    - `title NAME`: the name in the library. At most 60 bytes, no `/`, no dot
      in front. It can be left out.
@@ -208,7 +209,7 @@ pattern that plays in no bar, or a key in Break that is no slice.
 ## An example
 
 ```
-vs-tracker-song 1
+isobront-song 1
 title Guide example
 tempo 100
 kit Factory kit

@@ -5,6 +5,7 @@
 //! `Link`, so several programs can share one recorder.
 
 mod client;
+mod earlier;
 mod error;
 mod files;
 mod instruments;
@@ -60,13 +61,16 @@ pub trait Desk: Send + Sync {
     fn send(&self, command: Command) -> Result<u64, SendError>;
 }
 
+/// The name of this program's folder wherever the desktop keeps a kind of files.
+const FOLDER: &str = "isobront";
+
 /// Directory of the lock and the socket.
 pub fn runtime_dir() -> Result<PathBuf, LinkError> {
-    if let Some(dir) = std::env::var_os("VS_STUDIO_RUNTIME_DIR") {
+    if let Some(dir) = earlier::variables("RUNTIME_DIR").next() {
         return Ok(dir.into());
     }
     let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or(LinkError::NoRuntimeDir)?;
-    Ok(PathBuf::from(base).join("vs-studio"))
+    Ok(PathBuf::from(base).join(FOLDER))
 }
 
 /// The state is sent this often, even when nothing changed.

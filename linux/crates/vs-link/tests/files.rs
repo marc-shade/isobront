@@ -595,13 +595,92 @@ fn the_kits_folder_is_in_the_home_unless_the_variable_names_another() {
     ] {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", NAME]).env("VS_TEST_KITS_CHILD", expected);
-        child.env_remove("VS_STUDIO_KITS_DIR").env_remove("HOME");
+        child.env_remove("ISOBRONT_KITS_DIR").env_remove("VS_STUDIO_KITS_DIR").env_remove("HOME");
         if let Some(own) = own {
-            child.env("VS_STUDIO_KITS_DIR", own);
+            child.env("ISOBRONT_KITS_DIR", own);
         }
         if let Some(home) = home {
             child.env("HOME", home);
         }
         assert!(child.status().unwrap().success(), "{own:?} {home:?}");
     }
+}
+
+/// Each place of files, once with this name and once with the one before it.
+/// They come from the environment, so each case runs in a process of its own.
+#[test]
+fn what_the_earlier_name_left_is_still_found() {
+    const NAME: &str = "what_the_earlier_name_left_is_still_found";
+    if let Ok(expected) = std::env::var("VS_TEST_PLACES_CHILD") {
+        let places = [
+            vs_link::recordings_folder().unwrap(),
+            vs_link::settings_file().unwrap(),
+            vs_link::JoyFile::open().unwrap().path().into(),
+            vs_link::kits_folder().unwrap(),
+            vs_link::runtime_dir().unwrap(),
+        ];
+        assert_eq!(places.map(|place| place.display().to_string()).join("\n"), expected);
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("vs-places-{}", std::process::id()));
+    let home = folder.to_str().unwrap();
+    let found = |variables: &[(&str, &str)], expected: [&str; 5]| {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", NAME]).env("VS_TEST_PLACES_CHILD", expected.join("\n").replace('~', home));
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if ["ISOBRONT_", "VS_STUDIO_", "XDG_"].iter().any(|ours| name.starts_with(ours)) {
+                child.env_remove(&*name);
+            }
+        }
+        child.env("HOME", home).env("XDG_RUNTIME_DIR", format!("{home}/run")).envs(variables.iter().copied());
+        assert!(child.status().unwrap().success(), "{variables:?}");
+    };
+    let kits = "~/Music/Tracker-Kits";
+    let today = [
+        "~/.local/share/isobront/recordings",
+        "~/.config/isobront/settings.json",
+        "~/.config/isobront/joymap.cfg",
+        kits,
+        "~/run/isobront",
+    ];
+    found(&[], today);
+    // Each folder by itself: a window of today makes its own in the runtime
+    // folder, where nothing is kept.
+    let make = |folder: &str| fs::create_dir_all(format!("{home}/{folder}")).unwrap();
+    make("run/vs-studio");
+    make(".local/share/vs-studio");
+    let mut half = today;
+    half[0] = "~/.local/share/vs-studio/recordings";
+    found(&[], half);
+    make(".config/vs-studio");
+    (half[1], half[2]) = ("~/.config/vs-studio/settings.json", "~/.config/vs-studio/joymap.cfg");
+    found(&[], half);
+    make(".config/isobront");
+    make(".local/share/isobront");
+    found(&[], today);
+
+    let earlier = [
+        ("VS_STUDIO_DATA_DIR", "/earlier/data"),
+        ("VS_STUDIO_CONFIG_DIR", "/earlier/config"),
+        ("VS_STUDIO_KITS_DIR", "/earlier/kits"),
+        ("VS_STUDIO_RUNTIME_DIR", "/earlier/run"),
+    ];
+    let named = [
+        "/earlier/data/recordings",
+        "/earlier/config/settings.json",
+        "/earlier/config/joymap.cfg",
+        "/earlier/kits",
+        "/earlier/run",
+    ];
+    found(&earlier, named);
+    let own = [
+        ("ISOBRONT_DATA_DIR", "/own/data"),
+        ("ISOBRONT_CONFIG_DIR", "/own/config"),
+        ("ISOBRONT_KITS_DIR", "/own/kits"),
+        ("ISOBRONT_RUNTIME_DIR", "/own/run"),
+    ];
+    let named = named.map(|place| place.replace("earlier", "own"));
+    found(&[&own[..], &earlier[..]].concat(), named.each_ref().map(String::as_str));
+    fs::remove_dir_all(&folder).unwrap();
 }

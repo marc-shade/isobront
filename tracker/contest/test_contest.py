@@ -224,7 +224,7 @@ def comes(what):
 def song(bars=2, tempo=240, key="C4", title="A song", more=""):
     """A song of one drum. A bar at 240 BPM lasts a second."""
     rows = "\n".join(f"{row:02} {key if row == 1 else '.'}" for row in range(1, 17))
-    return (f"vs-tracker-song 1\ntitle {title}\ntempo {tempo}\n{more}\npattern beat lanes Kick\n{rows}\n\n"
+    return (f"isobront-song 1\ntitle {title}\ntempo {tempo}\n{more}\npattern beat lanes Kick\n{rows}\n\n"
             f"order\n1-{bars} beat\n")
 
 
@@ -245,7 +245,7 @@ class Folder(unittest.TestCase):
 
 class OneCall(Folder):
     def test_the_prompt_and_the_answer_are_whole_in_each_kind(self):
-        prompt = "vs-tracker-song 1\n\u00e9 \u2028 \"quoted\" \\n\t{}\n" * 6000
+        prompt = "isobront-song 1\n\u00e9 \u2028 \"quoted\" \\n\t{}\n" * 6000
         self.assertGreater(len(prompt.encode()), 200_000)
         for kind in KINDS:
             answer = closed.call(stand_in(kind, "echo"), prompt)
@@ -672,6 +672,15 @@ class TheRounds(Contest):
         self.assertEqual(caught.exception.lines, [f"{os.environ['VS_TRACKER']} measures no loudness. The contest needs a newer vs-tracker."])
         self.assertFalse((self.folder / "work").exists())
 
+        class Earlier(QuickTracker):
+            def told(self, place, *words):
+                return super().told(place, *words).replace("isobront-song 1", "vs-tracker-song 1")
+        with self.assertRaises(Faults) as caught:
+            self.play(self.answers(("round", song())), tracker=Earlier)
+        self.assertEqual(caught.exception.lines, [f"{os.environ['VS_TRACKER']} knows no song that begins with \"isobront-song 1\". "
+                                                  "The contest needs a newer vs-tracker."])
+        self.assertFalse((self.folder / "work").exists())
+
     def test_the_contestants_know_what_counts(self):
         self.play(self.answers(("round", song())), rounds=1)
         prompt = (self.work() / "1.1-prompt.txt").read_text()
@@ -723,7 +732,10 @@ class TheRounds(Contest):
         text = song(more="# one\u2028two\x0cthree\x85four")
         self.assertEqual(rounds.song_of(f"Sure.\n{text}"), text)
         self.assertEqual(rounds.song_of("I cannot do that."), "I cannot do that.\n")
-        self.assertEqual(rounds.song_of("vs-tracker-song 1\ntitle x\nno row"), "vs-tracker-song 1\ntitle x\nno row\n")
+        self.assertEqual(rounds.song_of("isobront-song 1\ntitle x\nno row"), "isobront-song 1\ntitle x\nno row\n")
+        # A contest that began before the program had its name has a guide with the line of then.
+        text = song().replace("isobront-song 1", "vs-tracker-song 1")
+        self.assertEqual(rounds.song_of(f"Here it is:\n```\n{text}```\n"), text)
 
     def test_a_faulty_song_comes_back_with_its_faults(self):
         wrong = song(key="H4")
@@ -886,7 +898,7 @@ class TheRounds(Contest):
 
 
 SIGNED = """\
-vs-tracker-song 1
+isobront-song 1
 title Night drive by Stand-in
 # Written by Stand-in.\u2028pattern x
 kit My secret kit
@@ -904,7 +916,7 @@ order
 # The end.
 """
 PLAIN = """\
-vs-tracker-song 1
+isobront-song 1
 tempo 90
 
 pattern p1 lanes Kick Snare
@@ -931,7 +943,7 @@ class TheListening(Contest):
         self.assertEqual(tunes[0], tunes[1])
         # All lanes stand there without their names.
         eight = "\n".join(["pattern all", *(f"{row:02} C4 . . . . . . ." for row in range(1, 17)), "order", "1 all"])
-        self.assertIn("\npattern p1\n01  C4  .  .  .  .  .  .  .\n", listen.plain(f"vs-tracker-song 1\ntempo 90\n{eight}"))
+        self.assertIn("\npattern p1\n01  C4  .  .  .  .  .  .  .\n", listen.plain(f"isobront-song 1\ntempo 90\n{eight}"))
 
     def test_all_songs_have_the_loudness_of_the_softest(self):
         class Measuring(rounds.Tracker):
@@ -1055,11 +1067,17 @@ class TheListening(Contest):
     def test_the_names_that_are_taken_are_found_where_vs_tracker_saves(self):
         (self.dir / "mine.txt").write_text(song())
         own, desktop = str(self.dir / "own"), str(self.dir / "desktop")
-        for name, places in [("one", {"VS_STUDIO_DATA_DIR": own, "XDG_DATA_HOME": desktop}), ("two", {"VS_STUDIO_DATA_DIR": "own", "XDG_DATA_HOME": desktop}),
-                             ("three", {"XDG_DATA_HOME": "desktop"}), ("four", {})]:
+        earlier, both = self.dir / "earlier", self.dir / "both"
+        for folder in [earlier / "vs-studio", both / "vs-studio", both / "isobront"]:
+            folder.mkdir(parents=True)
+        for name, places in [("one", {"ISOBRONT_DATA_DIR": own, "VS_STUDIO_DATA_DIR": "/nowhere", "XDG_DATA_HOME": desktop}),
+                             ("two", {"ISOBRONT_DATA_DIR": "own", "XDG_DATA_HOME": desktop}),
+                             ("three", {"XDG_DATA_HOME": "desktop"}), ("four", {}),
+                             ("five", {"VS_STUDIO_DATA_DIR": str(self.dir / "old")}),
+                             ("six", {"XDG_DATA_HOME": str(earlier)}), ("seven", {"XDG_DATA_HOME": str(both)})]:
             with mock.patch.dict(os.environ):
-                del os.environ["VS_STUDIO_DATA_DIR"]
-                os.environ.pop("XDG_DATA_HOME", None)
+                for variable in ("ISOBRONT_DATA_DIR", "VS_STUDIO_DATA_DIR", "XDG_DATA_HOME"):
+                    os.environ.pop(variable, None)
                 os.environ.update(places)
                 self.assertEqual(listen.taken(name, 2), [])
                 QuickTracker(os.environ["VS_TRACKER"], "").told(self.dir, "save", "mine.txt", "--name", f"Contest {name} B")
@@ -1067,6 +1085,7 @@ class TheListening(Contest):
                 song_file = next(self.dir.rglob(f"Contest {name} B.mid"))
                 song_file.rename(song_file.with_suffix(".MID"))
                 self.assertEqual(listen.taken(name, 26), [f"Contest {name} B"])
+        self.assertEqual([len(list((folder / "songs").glob("*.MID"))) for folder in (earlier / "vs-studio", both / "isobront")], [1, 1])
 
 
 class TheJudges(Contest):
@@ -1226,7 +1245,7 @@ class ThePage(Contest):
             self.assertNotIn(tag, whole)
         self.assertIn("A <i>Maker 1</i>, place 1: a <b>bold</b> start <i>Maker 2</i>, place 2: a slow start <i>Maker 3</i>, place 3: late C", text)
         self.assertEqual(re.findall('<audio [^>]*src="([^"]*)"', whole), ["songs/B.wav", "songs/A.wav", "songs/C.wav"])
-        self.assertRegex(text, r"B <i>Maker 2</i> The report of song (\d+)\. In VS Studio.* What its sounds measure The report of song \1\. Its numbers\. Its notes vs-tracker-song 1 ")
+        self.assertRegex(text, r"B <i>Maker 2</i> The report of song (\d+)\. In VS Studio.* What its sounds measure The report of song \1\. Its numbers\. Its notes isobront-song 1 ")
         self.assertNotIn(f"rank {self.folder.name} ", text)
 
     def test_after_the_ranking_it_tells_what_each_song_took(self):

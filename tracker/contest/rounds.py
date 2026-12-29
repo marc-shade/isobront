@@ -20,7 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from brief import Faults
 from closed import call, last_line, minutes, stop_all, stopping
 
-FIRST = "vs-tracker-song 1"
+# A song's first line, and the one from before the program had its name.
+FIRST, EARLIER = "isobront-song 1", "vs-tracker-song 1"
 # The built-in songs have about 90,000 and 120,000 letters. A judge reads all songs in one prompt.
 LONGEST = 150_000
 # Finished songs that vs-tracker knows by these names, with the sounds of FACTORY.
@@ -39,7 +40,7 @@ how your last song came out. Everything that you need stands below: work without
 tools and without helpers.
 
 Answer with the whole song and nothing else, from its first line
-"vs-tracker-song 1" to the last line below "order", in at most 150,000 letters.
+"isobront-song 1" to the last line below "order", in at most 150,000 letters.
 The kit is chosen: a line "kit" in your text changes nothing. Your last song
 without a fault is the one that counts.
 """
@@ -131,7 +132,10 @@ def comparison(place, tracker):
 def prepare(place, tracker):
     """Keeps what every contestant gets, the same for all rounds."""
     folder(place)
-    for name, text in [("guide.txt", tracker.told(place, "guide")), ("kit.txt", tracker.told(place, "kit")),
+    guide = tracker.told(place, "guide")
+    if FIRST not in guide:
+        raise Faults([f'{tracker.program} knows no song that begins with "{FIRST}". The contest needs a newer vs-tracker.'])
+    for name, text in [("guide.txt", guide), ("kit.txt", tracker.told(place, "kit")),
                        ("finished.txt", comparison(place, tracker))]:
         write(place / name, text)
 
@@ -150,9 +154,9 @@ def song_of(answer):
     """The song in an answer: from its first line to a line that ends a code
     block, or to the last line that begins with a number."""
     lines = answer.replace("\r\n", "\n").removesuffix("\n").split("\n")
-    at = next((at for at, line in enumerate(lines) if line.strip() == FIRST), None)
+    at = next((at for at, line in enumerate(lines) if line.strip() in (FIRST, EARLIER)), None)
     if at is not None:
-        lines = [FIRST, *lines[at + 1:]]
+        lines = [lines[at].strip(), *lines[at + 1:]]
         end = next((at for at, line in enumerate(lines) if line.lstrip().startswith("```")), len(lines))
         lines = lines[:end]
         last = max((at for at, line in enumerate(lines) if re.match(r"\s*\d", line)), default=len(lines) - 1)

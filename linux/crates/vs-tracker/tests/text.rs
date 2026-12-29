@@ -21,7 +21,7 @@ fn pattern(head: &str, lanes: usize, cells: &[(usize, usize, &str)]) -> String {
 /// first pattern stands in line 3 and its row N in line 3 + N; with one
 /// pattern, "order" is line 20 and the first line of the order line 21.
 fn song(patterns: &[String], order: &str) -> String {
-    format!("vs-tracker-song 1\ntempo 120\n{}\norder\n{order}\n", patterns.join("\n"))
+    format!("isobront-song 1\ntempo 120\n{}\norder\n{order}\n", patterns.join("\n"))
 }
 
 /// Start, length, key and velocity of the notes of a lane.
@@ -115,7 +115,7 @@ fn comments_empty_lines_tabs_and_line_ends_change_nothing() {
         .replace(' ', " \t ")
         .replace("\n05", "\n\n   # the second beat\n05");
     let other = format!(
-        "\n# A song.\n\n  vs-tracker-song\t1\n\n{first}\n\ttitle   Night bus  \n\
+        "\n# A song.\n\n  isobront-song\t1\n\n{first}\n\ttitle   Night bus  \n\
          kit\tMy Set / 01-Dark\t\ntempo 84\n\n{}\n\norder\n# all of it\n 1-2\tbeat\n\n3  beat  +\tpad\n\n# end",
         patterns[1]
     );
@@ -248,12 +248,7 @@ fn every_fault_of_a_line_has_its_sentence() {
         ("tempo 120", "tempo 251", 2, r#""251" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120", "tempo", 2, r#""" is no tempo. Write a whole number from 30 to 250."#),
         ("tempo 120\n", "", 1, r#"the song has no line "tempo N"."#),
-        (
-            "vs-tracker-song 1\ntempo 120\n",
-            "\n# a\nvs-tracker-song 1\n",
-            3,
-            r#"the song has no line "tempo N"."#,
-        ),
+        ("isobront-song 1\ntempo 120\n", "\n# a\nisobront-song 1\n", 3, r#"the song has no line "tempo N"."#),
         ("tempo 120", "tempo 120\ntitle a/b", 3, r#""a/b" cannot be the name of a file."#),
         ("tempo 120", "tempo 120\nkit", 3, r#"the line "kit" needs a name from the Kit list or a folder."#),
         // The line "pattern".
@@ -434,10 +429,25 @@ fn a_fault_is_told_beside_those_of_other_lines_in_the_order_of_the_lines() {
     );
 }
 
+/// Songs from before the program had its name begin with another word. The
+/// same text comes back with the word of today.
+#[test]
+fn a_song_from_before_the_name_opens() {
+    let today = good();
+    let earlier = today.replacen("isobront-song 1", "vs-tracker-song 1", 1);
+    assert_ne!(today, earlier);
+    let read = text::read(earlier.as_bytes()).unwrap();
+    assert_eq!(read.song, text::read(today.as_bytes()).unwrap().song);
+    let written = text::write(&read.song, None, None).unwrap();
+    assert_eq!(written.lines().next(), Some("isobront-song 1"));
+    let newer = earlier.replacen("song 1", "song 2", 1);
+    assert_eq!(faults(&newer), [(1, r#"a song begins with the line "isobront-song 1"."#.to_owned())]);
+}
+
 #[test]
 fn an_answer_that_is_not_only_a_song_has_one_fault() {
     let good = good();
-    let begins = r#"a song begins with the line "vs-tracker-song 1"."#.to_owned();
+    let begins = r#"a song begins with the line "isobront-song 1"."#.to_owned();
     for (text, line) in [
         (format!("Here is the song:\n{good}"), 1),
         (format!("\n```\n{good}```\n"), 2),
@@ -540,7 +550,7 @@ fn a_mistake_in_every_row_is_told_once_and_other_faults_are_still_found() {
     assert_eq!(told, [(8, lanes(1, "")), (10, "this line is not UTF-8 text.".to_owned())]);
     // However many rows there are, a sentence has an end.
     let many = (1..=500).map(|row| format!("{row:02} .\n")).collect::<String>();
-    let many = format!("vs-tracker-song 1\ntempo 120\npattern a lanes Kick Snare\n{many}order\n1 a\n");
+    let many = format!("isobront-song 1\ntempo 120\npattern a lanes Kick Snare\n{many}order\n1 a\n");
     assert!(faults(&many).iter().all(|(_, why)| why.len() < 300), "{:?}", faults(&many));
     assert!(faults(&many)[1].1.ends_with(" 20, 21, and 479 more have 1 too."), "{:?}", faults(&many));
 }
@@ -793,8 +803,8 @@ fn a_song_is_written_in_one_form() {
         "\norder\n1-2  bar1\n3    .\n4    bar4\n",
     ];
     let patterns = patterns.concat();
-    assert_eq!(text::write(&song, None, None), Ok(format!("vs-tracker-song 1\ntempo 84\n\n{patterns}")));
-    let head = "vs-tracker-song 1\ntitle Night bus\ntempo 84\nkit /home/a b/Dark";
+    assert_eq!(text::write(&song, None, None), Ok(format!("isobront-song 1\ntempo 84\n\n{patterns}")));
+    let head = "isobront-song 1\ntitle Night bus\ntempo 84\nkit /home/a b/Dark";
     let text = text::write(&song, Some("Night bus"), Some("/home/a b/Dark"));
     assert_eq!(text, Ok(format!("{head}\n\n{patterns}")));
 
@@ -814,10 +824,7 @@ fn a_song_is_written_in_one_form() {
     let cells = "02  C4/1~10  C4/1~10  C4/1~10  S01    C4/1~10  C4/1~10  C4/1~10  C4/1~10";
     let all = text::write(&all, None, None).unwrap();
     let rows = rows(&[cells], dots);
-    assert_eq!(
-        all,
-        format!("vs-tracker-song 1\ntempo 120\n\npattern bar1\n{names}\n{rows}\norder\n1  bar1\n")
-    );
+    assert_eq!(all, format!("isobront-song 1\ntempo 120\n\npattern bar1\n{names}\n{rows}\norder\n1  bar1\n"));
 }
 
 #[test]

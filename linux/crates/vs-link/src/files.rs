@@ -1,6 +1,9 @@
 //! Files in the user's data folder, in the Atari's formats.
 
+use crate::earlier;
 use std::{
+    env,
+    ffi::OsString,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -41,9 +44,9 @@ struct Folder {
 }
 
 impl Folder {
-    /// In `VS_STUDIO_DATA_DIR`, or where the desktop keeps data.
+    /// In `ISOBRONT_DATA_DIR`, or where the desktop keeps data.
     fn open(name: &str, ending: &'static str) -> Result<Self, String> {
-        let data = place("VS_STUDIO_DATA_DIR", "XDG_DATA_HOME", ".local/share")
+        let data = place("DATA_DIR", "XDG_DATA_HOME", ".local/share")
             .ok_or("HOME is not set, so there is no place for files.")?;
         Ok(Self { path: data.join(name), ending })
     }
@@ -106,25 +109,29 @@ impl Folder {
     }
 }
 
-/// `name` below the folder in one of the two variables or in HOME.
-pub(crate) fn place(own: &str, desktop: &str, home: &str) -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    var(own)
-        .or_else(|| var(desktop).map(|p| p.join("vs-studio")))
-        .or_else(|| var("HOME").map(|p| p.join(home).join("vs-studio")))
+/// A folder that does not begin at the root is none.
+fn absolute(folder: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
+    folder.into_iter().map(PathBuf::from).find(|p| p.is_absolute())
 }
 
-/// The folder whose kit folders the Tracker lists: `VS_STUDIO_KITS_DIR`, or
-/// `Music/Tracker-Kits` in HOME. As in [`place`], a folder that does not begin
-/// at the root is none.
+/// The folder that this program's own variable names, or the program's folder
+/// where the desktop's variable or `home` in HOME is.
+pub(crate) fn place(own: &str, desktop: &str, home: &str) -> Option<PathBuf> {
+    let var = |name| absolute(env::var_os(name));
+    let base = || var(desktop).or_else(|| var("HOME").map(|p| p.join(home)));
+    absolute(earlier::variables(own)).or_else(|| base().map(|p| earlier::folder(&p)))
+}
+
+/// The folder whose kit folders the Tracker lists: `ISOBRONT_KITS_DIR`, or
+/// `Music/Tracker-Kits` in HOME.
 pub fn kits_folder() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    var("VS_STUDIO_KITS_DIR").or_else(|| var("HOME").map(|home| home.join("Music").join("Tracker-Kits")))
+    let home = || absolute(env::var_os("HOME")).map(|home| home.join("Music").join("Tracker-Kits"));
+    absolute(earlier::variables("KITS_DIR")).or_else(home)
 }
 
 /// Where recordings of this computer's inputs go.
 pub fn recordings_folder() -> Result<PathBuf, String> {
-    let data = place("VS_STUDIO_DATA_DIR", "XDG_DATA_HOME", ".local/share");
+    let data = place("DATA_DIR", "XDG_DATA_HOME", ".local/share");
     data.map(|data| data.join("recordings"))
         .ok_or_else(|| "HOME is not set, so there is no place for files.".into())
 }
@@ -308,9 +315,9 @@ impl MixFiles {
 pub struct JoyFile(PathBuf);
 
 impl JoyFile {
-    /// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.
+    /// In `ISOBRONT_CONFIG_DIR`, or where the desktop keeps settings.
     pub fn open() -> Result<Self, String> {
-        let folder = place("VS_STUDIO_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")
+        let folder = place("CONFIG_DIR", "XDG_CONFIG_HOME", ".config")
             .ok_or("HOME is not set, so there is no place for settings.")?;
         Ok(Self(folder.join("joymap.cfg")))
     }

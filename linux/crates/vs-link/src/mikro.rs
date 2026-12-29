@@ -12,7 +12,7 @@ pub use host::MikroHost;
 
 use crate::{
     LinkError, MIKRO_LOCK, runtime_dir,
-    worker::{Event, STALE, claim},
+    worker::{Event, STALE, claim_alone},
 };
 use hidapi::{HidApi, HidDevice};
 use picture::{HEIGHT, PARTS, Picture, WIDTH};
@@ -872,7 +872,7 @@ fn with_lock(lock: Arc<File>, open: Opener) -> Found {
 
 /// The lock in this folder, if this program does not have it already.
 fn mikro_lock(dir: &Path, held: Option<Arc<File>>) -> Result<Arc<File>, LinkError> {
-    held.map_or_else(|| claim(dir, MIKRO_LOCK).map(Arc::new), Ok)
+    held.map_or_else(|| claim_alone(dir, MIKRO_LOCK).map(Arc::new), Ok)
 }
 
 /// The real one, if it is among these devices. Its lock is in `dir`.
@@ -1350,6 +1350,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::claim;
     use std::sync::{
         MutexGuard,
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
@@ -3822,6 +3823,20 @@ mod tests {
         let nowhere = usb(&devices, Err(LinkError::NoRuntimeDir), None);
         assert!(matches!(nowhere, Some(Err(LinkError::NoRuntimeDir))));
         fs::remove_dir_all(devices).unwrap();
+    }
+
+    /// A window that was open when this program got its name has the Mikro
+    /// until it is closed.
+    #[test]
+    fn a_window_from_before_the_name_keeps_the_mikro() {
+        let place = Place::new("earlier");
+        let (dir, earlier) = (place.0.join("isobront"), place.0.join("vs-studio"));
+        fs::create_dir_all(&earlier).unwrap();
+        let lock = File::create(earlier.join(MIKRO_LOCK)).unwrap();
+        lock.lock().unwrap();
+        assert!(matches!(mikro_lock(&dir, None), Err(LinkError::Earlier)));
+        drop(lock);
+        assert!(mikro_lock(&dir, None).is_ok());
     }
 
     /// The lock belongs to the wire, and is free only when that is closed.

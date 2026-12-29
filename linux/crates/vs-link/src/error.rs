@@ -5,6 +5,8 @@ use vs_engine::Refusal;
 pub enum LinkError {
     /// Another program holds the recorder through this runtime directory.
     InUse,
+    /// The same, by one from before this program had its name.
+    Earlier,
     NoRuntimeDir,
     /// The runtime directory belongs to someone else or is open to others.
     Unsafe(PathBuf),
@@ -18,6 +20,9 @@ impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InUse => f.write_str("VS Studio is already connected to the recorder."),
+            Self::Earlier => f.write_str(
+                "VS Studio is open. That is this program under its earlier name: save its song and close it first.",
+            ),
             Self::NoRuntimeDir => {
                 f.write_str("XDG_RUNTIME_DIR is not set, so there is no place for the control socket.")
             }

@@ -1,5 +1,5 @@
 use crate::{
-    Desk, LOCK, LinkError, NOT_KEPT, SOCKET, SendError, Target,
+    Desk, LOCK, LinkError, NOT_KEPT, SOCKET, SendError, Target, earlier,
     mikro::{MikroAt, MikroHost, Open, Runner, Said, Sounds},
     port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
@@ -232,7 +232,7 @@ impl Link {
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
         let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
-        let lock = claim(&dir, LOCK)?;
+        let lock = claim_alone(&dir, LOCK)?;
         let socket = dir.join(SOCKET);
         let listener = listen(&socket)?;
         let (events, inbox) = mpsc::channel();
@@ -372,6 +372,12 @@ pub(crate) fn claim(dir: &Path, name: &str) -> Result<File, LinkError> {
         Err(TryLockError::WouldBlock) => Err(LinkError::InUse),
         Err(TryLockError::Error(e)) => Err(LinkError::Io(path, e)),
     }
+}
+
+/// The same for what only one window can have, also one that is still open
+/// under the earlier name.
+pub(crate) fn claim_alone(dir: &Path, name: &str) -> Result<File, LinkError> {
+    if earlier::holds(dir, name) { Err(LinkError::Earlier) } else { claim(dir, name) }
 }
 
 /// We hold the lock, so a socket file that exists was left by a crash.
