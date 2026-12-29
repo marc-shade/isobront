@@ -58,22 +58,32 @@ joy_install:
 | it came up after that. A packet can carry a movement too, which led to the
 | place where the button came up. For a button that goes down it does not count,
 | because it does not for the button routine of TOS either.
+| Most packets are movements. A MIDI byte that is not fetched within 320
+| microseconds is lost, and this runs in the same interrupt. So a packet with
+| the buttons of the one before leaves at once.
 studio_buttons:
-        movem.l %d0-%d1/%a1,-(%sp)
+        move.l %d0,-(%sp)
+        move.b (%a0),%d0
+        cmp.b mouse_buttons(%pc),%d0
+        bne.s 1f
+        move.l (%sp)+,%d0
+        move.l previous_mouse(%pc),-(%sp)
+        rts
+1:      movem.l %d1/%a1,-(%sp)
         lea mouse_buttons(%pc),%a1
-        move.b (%a0),%d1
-        move.b (%a1),%d0
-        move.b %d1,(%a1)
-        eor.b %d1,%d0
-        btst #1,%d0
-        beq.s 1f
+        move.b (%a1),%d1
+        move.b %d0,(%a1)
+        eor.b %d0,%d1
         btst #1,%d1
+        beq.s 1f
+        btst #1,%d0
         beq.s 2f
         bsr.s pointer            | down
         lea mouse_events+4(%pc),%a1
         move.l %d0,(%a1)+
         clr.l (%a1)
-1:      movem.l (%sp)+,%d0-%d1/%a1
+1:      movem.l (%sp)+,%d1/%a1
+        move.l (%sp)+,%d0
         move.l previous_mouse(%pc),-(%sp)
         rts
 2:      move.l %a0,-(%sp)        | up
@@ -88,7 +98,8 @@ studio_buttons:
         tst.l (%a1)
         bne.s 4f
 3:      move.l %d0,(%a1)
-4:      movem.l (%sp)+,%d0-%d1/%a1
+4:      movem.l (%sp)+,%d1/%a1
+        move.l (%sp)+,%d0
         rts
 pointer:                         | bit 31, and Line-A GCURX, GCURY
         move.l line_a(%pc),%a1
