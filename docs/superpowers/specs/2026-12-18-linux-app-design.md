@@ -26,7 +26,7 @@ Anti-goals: any change to Atari behaviour or binary; a Linux window that copies 
 - Recorder settings the user makes on its panel: MMC Slave, MIDI Thru Out, SysEx Rx/Tx On, Mixer Control Type C.C.
 - MIDI runs at 31,250 baud: about 1 ms for a three-byte message. The Atari spaces mixer and effects DT1 writes 30 ms apart and background reads 120 ms apart; remote-operation commands and on-demand reads are not spaced. The Linux queue applies 30 ms between all DT1 writes and waits for a reply, or the Atari's timeout, between reads. It queues a write the Atari would refuse. Timing is therefore a Linux rule and is not part of conformance.
 - The branch starts from `feature/sidecart-control` (eca2970), which contains `main` plus the newest Atari functions. It has to be merged before or with this one.
-- Work happens in /data/projects/isobront-linux on `feat/linux-app`. Codex's checkouts are not edited. Agents do not push to main; Marc pushes.
+- Work happens in /data/projects/vs-studio-linux on `feat/linux-app`. Codex's checkouts are not edited. Agents do not push to main; Marc pushes.
 - No vendored third-party source. Crates come through Cargo with a committed Cargo.lock.
 
 ## Approaches

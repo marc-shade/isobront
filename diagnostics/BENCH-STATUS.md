@@ -6,7 +6,7 @@
 
 **VERIFIED** Hatari reproduced all 108 saved bytes for reports 36, 40 and 44 by changing bit 14 of one RAM-resident GEM instruction per run. The three unmodified comparisons continued polling. For report 46, Claude's simulated interrupt return after a warm start changed $3CDE to $7CDE. I compared both its recorded bytes and its log with the physical report, without rerunning Claude's simulation.
 
-**VERIFIED** Idle 1 completed 12 Hatari rounds over 14,469 seconds with 691,422 MIDI clocks. Word 1 completed 40 rounds with 14,601 clocks, 12 separate quiet launches and seven status-read cases. Both playback runs returned to GEM. In the private ai-lab directory `~/.local/state/isobront/stability-VsGHTMsA`, the recorded run in `audit-word.command` checked 27 successful commands and created a manifest. Use `sha256sum -c --quiet WORD-SHA256` for repeat checks (exit 0, 156 files).
+**VERIFIED** Idle 1 completed 12 Hatari rounds over 14,469 seconds with 691,422 MIDI clocks. Word 1 completed 40 rounds with 14,601 clocks, 12 separate quiet launches and seven status-read cases. Both playback runs returned to GEM. In the private ai-lab directory `~/.local/state/vs-studio/stability-VsGHTMsA`, the recorded run in `audit-word.command` checked 27 successful commands and created a manifest. Use `sha256sum -c --quiet WORD-SHA256` for repeat checks (exit 0, 156 files).
 
 **UNVERIFIED** These reproductions cannot distinguish a bad read, a bad write or a persistent change in memory. Keep Signal 6 for rollback. Compare Idle 1 first on the same card and wiring before adding further changes. Check continued accessory polls, directory redraw, both transport replies, and clean Studio exit. Stop on a fresh exception or startup and preserve the trace.
 
@@ -16,7 +16,7 @@
 
 **VERIFIED** On the physical 1040ST, USB opened C and Wi-Fi later closed it. After a Wi-Fi silence the updated Linux relay (`1986a97`) discarded the connection and reconnected on its first retry at 11:11:03 UTC. A new request returned the expected GEM position. A subsequent two-minute comparison returned all nine USB and nine Wi-Fi status replies while the same TCP connection's retransmission counter rose from 181 to 463 bytes. No image was flashed during that check.
 
-**VERIFIED** The separate diagnostic build (`e4dbacf`) passed the USB-only, Wi-Fi-only and mixed Hatari runs. The mixed run exercised five C directory cycles and Studio with a virtual VS-1680. On ai-lab, run `bash run-archive-guards.sh` inside `~/.local/state/isobront/gem-resume-UOsRCZLd`. It exited 0, including a Z3 `unsat` check of the negated distribution claims. The private `REPORT.md` there lists the samples, physical session checks, emulated inputs and a separate startup trace. The archived frames contain network information. Keep them local.
+**VERIFIED** The separate diagnostic build (`e4dbacf`) passed the USB-only, Wi-Fi-only and mixed Hatari runs. The mixed run exercised five C directory cycles and Studio with a virtual VS-1680. On ai-lab, run `bash run-archive-guards.sh` inside `~/.local/state/vs-studio/gem-resume-UOsRCZLd`. It exited 0, including a Z3 `unsat` check of the negated distribution claims. The private `REPORT.md` there lists the samples, physical session checks, emulated inputs and a separate startup trace. The archived frames contain network information. Keep them local.
 
 **Next reception check** Keep USB available. Compare the same status checks after changing access point placement alone. Use the radio diagnostic only on a separately approved test installation. Reception at the moment of the earlier outage and the physical cause of the saved exception remain unknown.
 
@@ -64,7 +64,7 @@ For each subsequent bench entry, record the build, boot drive, cartridge and USB
 
 ## Evidence locations
 
-Raw runs live on ai-lab under `~/.local/state/isobront/`. The comparison floppy SHA-256 is `2b39858f307239be8af69c1dd3600e47670b7710e28d4ba4e00368862747ab1e`.
+Raw runs live on ai-lab under `~/.local/state/vs-studio/`. The comparison floppy SHA-256 is `2b39858f307239be8af69c1dd3600e47670b7710e28d4ba4e00368862747ab1e`.
 
 * The physical release launch photo is `bare-gem-2o8PdK3G/tracks-from-floppy.jpg`. The endurance audit is `overnight-DeepPUQV/final-audit-LakP8m8W/RESULTS.md`.
 * The physical Wi-Fi run is `remote-fix-7gWDtphk/install-151-FMWarqWt/RESULT.md`. Beneath that installation, `physical-EJJ4KC3X/mouse-physical-zDRVeMFe/RESULT.md` records the cartridge launch.
