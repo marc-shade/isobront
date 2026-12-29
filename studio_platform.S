@@ -21,7 +21,7 @@ studio_present:
         move.l (%a1)+,(%a0)+
         dbra %d0,1b
         rts
-        .globl joy_install,joy_remove,joy_take,joy_state,mouse_take,mouse_buttons
+        .globl joy_install,joy_remove,joy_take,joy_state,mouse_take,mouse_taken,mouse_buttons
 joy_install:
         movem.l %d2/%a2,-(%sp)
         .short 0xa000            | Line-A: the address of its variables
@@ -48,25 +48,48 @@ joy_install:
         rts
 | TOS 1.00 can lose a button release that arrives while the AES shows the
 | pointer again after a repaint. Its button then stays down until the next
-| click. Every mouse packet carries both buttons in its first byte. A repaint
-| can last longer than a click, so the last press of the left button waits for
-| mouse_take, with the pointer (Line-A GCURX, GCURY) as it was at that moment.
+| mouse packet. Every packet carries both buttons in its first byte. A repaint
+| can last longer than a click, so three places wait for mouse_take: where a
+| left button that was already down came up, where it went down last, and where
+| it came up after that. A packet can carry a movement too, which led to the
+| place where the button came up. For a button that goes down it does not count,
+| because it does not for the button routine of TOS either.
 studio_buttons:
-        movem.l %d0/%a1,-(%sp)
+        movem.l %d0-%d1/%a1,-(%sp)
         lea mouse_buttons(%pc),%a1
+        move.b (%a0),%d1
         move.b (%a1),%d0
-        not.b %d0
-        and.b (%a0),%d0
-        move.b (%a0),(%a1)
+        move.b %d1,(%a1)
+        eor.b %d1,%d0
         btst #1,%d0
         beq.s 1f
+        btst #1,%d1
+        beq.s 2f
+        bsr.s pointer            | down
+        lea mouse_events+4(%pc),%a1
+        move.l %d0,(%a1)+
+        clr.l (%a1)
+1:      movem.l (%sp)+,%d0-%d1/%a1
+        move.l previous_mouse(%pc),-(%sp)
+        rts
+2:      move.l %a0,-(%sp)        | up
+        move.l previous_mouse(%pc),%a1
+        jsr (%a1)
+        addq.l #4,%sp
+        bsr.s pointer
+        lea mouse_events+8(%pc),%a1
+        tst.l -4(%a1)
+        bne.s 3f
+        subq.l #8,%a1
+        tst.l (%a1)
+        bne.s 4f
+3:      move.l %d0,(%a1)
+4:      movem.l (%sp)+,%d0-%d1/%a1
+        rts
+pointer:                         | bit 31, and Line-A GCURX, GCURY
         move.l line_a(%pc),%a1
         move.l -602(%a1),%d0
         bset #31,%d0
-        lea mouse_press(%pc),%a1
-        move.l %d0,(%a1)
-1:      movem.l (%sp)+,%d0/%a1
-        move.l previous_mouse(%pc),-(%sp)
         rts
 studio_joy:
         movem.l %d0/%a1,-(%sp)
@@ -80,22 +103,26 @@ studio_joy:
         move.l previous_joy(%pc),-(%sp)
         rts
 | For a disk error TOS shows an alert of its own, in the middle of a file call.
-| A click on that alert is not meant for the page below it.
+| A click on that alert is not meant for the page below it. Where a button that
+| was already down came up stays: a fader that was held was let go there.
 studio_critic:
         move.l 4(%sp),-(%sp)     | error number, drive
         move.l previous_critic(%pc),%a0
         jsr (%a0)
         addq.l #4,%sp
-        lea mouse_press(%pc),%a0
+        lea mouse_events+4(%pc),%a0
         clr.l (%a0)
         rts
-| Where the left button went down since the last call: bit 31, x, y. Or 0.
+| Moves the three places to mouse_taken. Each one is bit 31, x, y, or 0.
 mouse_take:
-        lea mouse_press(%pc),%a0
+        lea mouse_events(%pc),%a0
+        lea mouse_taken(%pc),%a1
         move.w %sr,-(%sp)
         ori.w #0x0700,%sr
-        move.l (%a0),%d0
-        clr.l (%a0)
+        moveq #2,%d0
+1:      move.l (%a0),(%a1)+
+        clr.l (%a0)+
+        dbra %d0,1b
         move.w (%sp)+,%sr
         rts
 joy_take:
@@ -132,7 +159,8 @@ previous_joy: .space 4
 previous_mouse: .space 4
 previous_critic: .space 4
 line_a: .space 4
-mouse_press: .space 4
+mouse_events: .space 12
+mouse_taken: .space 12
 joy_state: .space 2
 mouse_buttons: .space 2
         .text

@@ -17,6 +17,7 @@ extern int console_drag(int,int,int),desk,channel,protocol_revision,mtc_valid,mt
 extern void snapshot_begin(int),protocol_init(void),request_data(int,int,int,int);
 extern int set_data(int,int,int,const Byte *,int);
 extern long joy_take(void),mouse_take(void);
+extern long mouse_taken[3]; /* where a held left button came up, went down last, came up after that */
 extern volatile Byte joy_state,mouse_buttons; /* mouse: 2 left, 1 right */
 extern long joy_install(void),joy_remove(void),graf_mkstate(short*);
 extern int strip_revision;
@@ -752,6 +753,16 @@ int studio_control_action(int op,const int args[4],int pressed,StudioControlStat
     return ok;
 }
 #endif
+static void key_pressed(int raw) {
+#ifdef VS_CONTROL_DRIVE
+    studio_control_release();
+#endif
+    key_event(raw);
+}
+/* A fader or pan that is held goes to a place that the mouse packets gave. */
+static void drag_to(long place) {
+    if(page==0 && console_drag((place>>16)&0x7fff,mouse_y(place&0xffff),1)) redraw=1;
+}
 long main(void *unused) {
     (void)unused;
     if(!screen_open()) {
@@ -774,7 +785,7 @@ long main(void *unused) {
     mixtrace_start();
 #endif
     int pressed=0,fire_held=0,seen=-1,last_bar=-1,was_playing=-1;
-    long press=0;
+    long lift=0;
     Tick refresh=0;
     draw(); /* Finish the first full paint before requesting recorder data. */
     identity_begin(0);
@@ -801,28 +812,24 @@ long main(void *unused) {
         graf_mkstate(mouse);
         /* The mouse packets say that the button went down, and where. What the AES
            says of the button is not used: it can miss a click or report it late. */
-        long latest=xb_supexec(mouse_take);
-        int down=mouse_buttons&2;
-        if(latest) press=latest;
-        if(!pressed && press) {
-#ifdef VS_CONTROL_DRIVE
-            studio_control_release();
-#endif
-            pressed=1;
-            click((press>>16)&0x7fff,mouse_y(press&0xffff));
-            press=0;
-        } else if(pressed && (press || !down)) {
+        xb_supexec(mouse_take);
+        long press=mouse_taken[1];
+        if(!lift) lift=mouse_taken[0];
+        if(pressed && lift) {
             pressed=0;
-            if(page==0 && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
-            console_drag(0,0,0);
-            if(!down) press=0; /* the second half of a double click */
-        } else if(pressed && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
-        if(flags&1) {
+            drag_to(lift);console_drag(0,0,0);
+            if(mouse_taken[2]) press=0; /* the second half of a double click */
+            else if(press && (flags&1)) {key_pressed(ev[4]);flags&=~1;} /* before the next click */
+        }
+        if(press && !quit) {
 #ifdef VS_CONTROL_DRIVE
             studio_control_release();
 #endif
-            key_event(ev[4]);
-        }
+            pressed=1;lift=mouse_taken[2];
+            click((press>>16)&0x7fff,mouse_y(press&0xffff));
+            if(lift) {drag_to(lift);console_drag(0,0,0);}
+        } else if(pressed && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
+        if(flags&1) key_pressed(ev[4]);
         if(quit) break;
         probe_mark("TM");
         Tick now=xb_supexec(studio_tick);

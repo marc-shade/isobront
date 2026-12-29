@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -47,8 +48,9 @@ def roland_data(offset, values, block=2, bank=6):
 
 
 class Bench:
-    def __init__(self, folder, connection, midi):
+    def __init__(self, folder, connection, midi, emulator=None):
         self.folder = folder
+        self.emulator = emulator
         self.display = connection
         self.root = connection.screen().root
         self.window = next(w for w in self.root.query_tree().children
@@ -162,12 +164,12 @@ class Bench:
         pb = self.folder / "aes-parameters.bin"
         self.mouse_output = struct.unpack_from(">I", pb.read_bytes(), 12)[0] + 2
 
-    def memory(self, address, name):
+    def memory(self, address, name, size=4):
         path = self.folder / (name + ".bin")
         previous = path.stat().st_mtime_ns if path.exists() else None
-        self.control(f"hatari-debug savebin {name}.bin 0x{address:x} #4")
+        self.control(f"hatari-debug savebin {name}.bin 0x{address:x} #{size}")
         until(lambda: path.exists() and path.stat().st_mtime_ns != previous
-              and path.stat().st_size == 4, "No memory dump: " + name)
+              and path.stat().st_size == size, "No memory dump: " + name)
         return path.read_bytes()
 
     def gem_pointer(self):
@@ -424,6 +426,293 @@ class Bench:
         self.click(230, 40)
         until(lambda: saved(offset), "MIDI save timed out after the disk came back", 25)
         time.sleep(2)
+
+    def find_mouse_state(self):
+        # Line-A GCURX, GCURY, M_HID_CT and MOUSE_BT change with every mouse
+        # packet, also while Studio paints. Their address depends on the TOS:
+        # it is the first place in memory that follows the arrow.
+        places = None
+        for place in ((300, 90), (23, 132), (410, 57)):
+            self.point(*place)
+            arrow = struct.pack(">HH", *self.gem_pointer())
+            memory = self.memory(0, "low-memory", 0x8000)
+            here = {at for at in range(0, len(memory) - 8, 2) if memory[at:at+4] == arrow}
+            places = here if places is None else places & here
+        return min(places)
+
+    def exercise_drag_ends(self):
+        # Every new value of a fader or a pan starts a repaint, so the button
+        # often comes up during one. The place where it came up decides, not
+        # the place where the pointer is when Studio looks again. No value
+        # lies beyond it: the recorder would follow, and jump back.
+        tracks, arrange, editor, session = 135, 220, 305, 390
+        fader, pan = bytes.fromhex("b0 07"), bytes.fromhex("b0 0a")
+        mouse_state = self.find_mouse_state()
+
+        def painted(tab, message):
+            until(lambda: self.screenshot("drag").getpixel((tab - 39, 2)) == (0, 170, 136), message)
+            self.track_gem_pointer()
+            self.track_gem_pointer()
+
+        def arrived(ready, message):
+            # The next step waits for this one. Two that come in one packet have no order.
+            def look():
+                x, y, _, buttons = struct.unpack(">HHhH", self.memory(mouse_state, "mouse-state", 8))
+                return ready(x, y, buttons & 1)
+
+            until(look, message)
+
+        def button(down):
+            xtest.fake_input(self.display, X.ButtonPress if down else X.ButtonRelease, 1)
+            self.display.sync()
+
+        def press(down):
+            button(down)
+            arrived(lambda x, y, left: left == down, "TOS does not get the mouse button")
+
+        def together(*steps):
+            # The emulator finds these steps at once. A movement and the button
+            # after it get one mouse packet, a movement after the button gets the next.
+            self.emulator.send_signal(signal.SIGSTOP)
+            for step in steps:
+                step()
+            self.emulator.send_signal(signal.SIGCONT)
+
+        def grab(x, y):
+            # The host pointer can stand beside the GEM arrow. What this gives
+            # takes places on the screen of the ST.
+            self.last_target = None
+            self.point(x, y)
+            pointer = self.window.query_pointer()
+            at_x, at_y = self.gem_pointer()
+            dx, dy = pointer.win_x - at_x, pointer.win_y // 2 - at_y
+
+            def to(x, y, wait=True):
+                point = self.root.translate_coords(self.window, x + dx, (y + dy) * 2)
+                xtest.fake_input(self.display, X.MotionNotify, root=self.root, x=point.x, y=point.y)
+                self.display.sync()
+                if wait:
+                    arrived(lambda at_x, at_y, left: abs(at_x - x) <= 1 and abs(at_y - y) <= 1,
+                            "TOS does not get the movement of the mouse")
+
+            return to
+
+        def values(offset, control):
+            sent = self.sent()[offset:]
+            return [sent[i + 2] for i in range(len(sent) - 2) if sent[i:i+2] == control]
+
+        def near(value, wanted):
+            return abs(value - wanted) <= 4  # two pixels
+
+        def ends(sent, wanted):
+            return near(sent[-1], wanted) and max(sent) <= wanted + 4
+
+        # A whole drag inside the repaint of the page, without and with a key
+        # after it: for the next page, or F5 for tracks 1 to 8. The emulator runs
+        # slower for that long, or the waits would last longer than the repaint.
+        on_fader, on_pan = ((23, 132), (23, 102), (23, 72)), ((10, 160), (40, 160), (70, 160))
+        for name, desk, key, tab, control, places, first, last in (
+                ("a fader let go in a repaint keeps the value of that place",
+                 50, None, tracks, fader, on_fader, 2, 62),
+                ("a key for another page in the same repaint does not change that",
+                 50, "0x03", arrange, fader, on_fader, 2, 62),
+                ("a key for other tracks in the same repaint does not change a pan",
+                 160, "0x3f", tracks, bytes.fromhex("b8 0a"), on_pan, 11, 66)):
+            start, end, away = places
+            for attempt in range(5):
+                self.click(desk, 181)
+                painted(tracks, "Tracks page did not open")
+                to = grab(*start)
+                self.control("hatari-event keypress 0x05")
+                painted(session, "Session page before the drag")
+                offset = len(self.sent())
+                self.control("hatari-option --slowdown 4")
+                self.control("hatari-event keypress 0x02")
+                time.sleep(.2)  # the emulator takes the key, and Studio leaves its loop
+                back = self.next_loop()
+                press(True)
+                to(*end)
+                press(False)
+                to(*away)
+                if key:
+                    self.control("hatari-event keypress " + key)
+                inside = not back()
+                self.control("hatari-option --slowdown 1")
+                until(back, "Studio does not end the repaint")
+                painted(tab, "no page after the drag")
+                if inside:
+                    break
+            else:
+                raise AssertionError("no drag fell into a repaint")
+            sent = values(offset, control)
+            self.expect(name, len(sent) >= 2 and near(sent[0], first) and ends(sent, last))
+
+        # A click high on a fader, and then the button goes down low on it and
+        # stays down, both in one repaint. The fader follows the held button.
+        for attempt in range(5):
+            self.key("0x02")
+            painted(tracks, "Tracks page did not open")
+            to = grab(23, 72)
+            self.control("hatari-event keypress 0x05")
+            painted(session, "Session page before the click")
+            offset = len(self.sent())
+            self.control("hatari-option --slowdown 4")
+            self.control("hatari-event keypress 0x02")
+            time.sleep(.2)
+            back = self.next_loop()
+            press(True)
+            press(False)
+            to(23, 132)
+            press(True)
+            inside = not back()
+            self.control("hatari-option --slowdown 1")
+            until(back, "Studio does not end the repaint")
+            until(lambda: values(offset, fader), "no value at the start of the drag")
+            to(23, 102)
+            press(False)
+            self.track_gem_pointer()
+            self.track_gem_pointer()
+            time.sleep(.2)
+            if inside:
+                break
+        else:
+            raise AssertionError("no click fell into a repaint")
+        sent = values(offset, fader)
+        self.expect("a fader held after another click in the same repaint follows the mouse",
+                    near(sent[0], 2) and ends(sent, 62))
+
+        # A click on a tab is held until the repaint that it begins. In that
+        # repaint come a key for the next page and a click where the first page
+        # has a pan and the next one a bar, which opens in the editor.
+        for attempt in range(5):
+            self.key("0x05")
+            painted(session, "Session page before the click")
+            to = grab(tracks, 5)
+            offset = len(self.sent())
+            self.control("hatari-option --slowdown 4")
+            press(True)
+            back = self.next_loop()
+            press(False)
+            self.control("hatari-event keypress 0x03")
+            to(90, 160)
+            press(True)
+            inside = not back()
+            self.control("hatari-option --slowdown 1")
+            until(back, "Studio does not end the repaint")
+            press(False)
+            painted(editor, "a click after a key in the same repaint does nothing")
+            if inside:
+                break
+        else:
+            raise AssertionError("no click fell into a repaint")
+        self.expect("a key between two clicks acts before the second one",
+                    not values(offset, bytes.fromhex("b1 0a")))
+        self.key("0x02")
+        painted(tracks, "Tracks page did not open")
+
+        # Another page opens while a fader is held.
+        to = grab(23, 132)
+        offset = len(self.sent())
+        press(True)
+        until(lambda: values(offset, fader), "no value at the start of the drag")
+        self.control("hatari-event keypress 0x03")
+        painted(arrange, "Arrange page did not open")
+        to(23, 102)
+        press(False)
+        self.track_gem_pointer()
+        self.track_gem_pointer()
+        self.expect("a fader held while another page opens keeps its value",
+                    all(near(value, 2) for value in values(offset, fader)))
+        self.key("0x02")
+        painted(tracks, "Tracks page did not open")
+
+        # Drags at the usual speed. The arrow goes on at once after the button
+        # came up. The keyboard processor can also put a movement and a button
+        # into one packet. Down, that is a drag from the place before the
+        # movement. Up, the arrow stands where the movement leads.
+        for name, control, places, away, first, last in (
+                ("fader", fader, ((23, 132), (23, 117), (23, 102)), (23, 72), 2, 62),
+                ("pan", pan, ((10, 160), (25, 160), (40, 160)), (70, 160), 11, 66)):
+            start, middle, end = places
+            for how, times in (("in the middle of a movement", 5), ("in the packet of a movement", 3)):
+                drags = []
+                for _ in range(times):
+                    to = grab(*start)
+                    offset = len(self.sent())
+                    if how.startswith("in the packet"):
+                        together(lambda: to(*middle, wait=False), lambda: button(True))
+                        arrived(lambda x, y, left: left, "TOS does not get the mouse button")
+                        until(lambda: values(offset, control), "no value at the start of the drag")
+                        together(lambda: to(*end, wait=False), lambda: button(False))
+                        arrived(lambda x, y, left: not left, "TOS does not get the mouse button")
+                    else:
+                        press(True)
+                        until(lambda: values(offset, control), "no value at the start of the drag")
+                        to(*end)
+                        together(lambda: button(False), lambda: to(*away, wait=False))
+                    to(*away)
+                    self.track_gem_pointer()
+                    self.track_gem_pointer()
+                    time.sleep(.2)
+                    drags.append(values(offset, control))
+                self.expect(f"a {name} let go {how} stops there",
+                            all(near(sent[0], first) and ends(sent, last) for sent in drags))
+
+        # A disk message comes up while a fader is held: a captured mix is
+        # saved when the recorder has answered twice. The operator lets go of
+        # the fader first. The button is down again, beside the message, when
+        # Return (Retry) closes it, and comes up when it is back. Then Cancel.
+        reads = {bytes.fromhex("f0 41 10 00 0e 11 02 06 20 00 00 10 48 f7"): roland_data(32, range(16)),
+                 bytes.fromhex("f0 41 10 00 0e 11 02 06 60 00 00 10 08 f7"): roland_data(96, range(46, 62))}
+        self.click(session, 5)
+        painted(session, "Session page did not open")
+        self.control("hatari-option --protect-floppy on")
+        asked = len(self.sent())
+        self.click(234, 149)
+        for request, answer in reads.items():
+            until(lambda: request in self.sent()[asked:], "a captured mix does not read the recorder")
+            if answer[7] == 6 and answer[8] == 32:
+                self.receive(answer)
+        self.key("0x02")
+        painted(tracks, "Tracks page did not open again")
+        to = grab(23, 132)
+
+        def middle():
+            return self.screenshot("drag").crop((180, 150, 440, 230)).tobytes()
+
+        page = middle()
+        offset = len(self.sent())
+        press(True)
+        to(23, 102)
+        until(lambda: values(offset, fader) and near(values(offset, fader)[-1], 62), "the fader does not follow")
+        self.receive(answer)
+        until(lambda: middle() != page, "no alert of TOS for the captured mix", 25)
+        time.sleep(.5)
+        press(False)
+        to(84, 108)
+        press(True)
+        commands = self.folder / "message.ini"
+        commands.write_text("savebin message.bin 0x404 #4\n")
+        self.control("hatari-debug b pc = ($404).l :once :trace :file " + str(commands))
+        self.control("hatari-event keypress 0x1c")
+        until((self.folder / "message.bin").exists, "Return does not close the alert of TOS")
+        until(lambda: middle() != page, "the alert of TOS does not come back", 25)
+        press(False)
+        for step in (2, 3, 4):
+            to(23 + 61 * step, 102 + 6 * step)  # to Cancel at (267, 126)
+        press(True)
+        press(False)
+        until(lambda: middle() == page, "the alert of TOS stays", 25)
+        self.track_gem_pointer()
+        self.track_gem_pointer()
+        time.sleep(1)
+        x, y = self.gem_pointer()
+        sent = values(offset, fader)
+        there = [near(value, 62) for value in sent]
+        self.expect("a fader held while a disk message comes up stops where it was let go",
+                    all(there[there.index(True):]) and max(sent) <= 66
+                    and 241 <= x <= 279 and 119 <= y <= 129)
+        self.control("hatari-option --protect-floppy off")
 
     def exercise_takes(self):
         read_all = bytes.fromhex("f0 41 10 00 0e 11 02 00 00 00 00 20 5e f7")
@@ -875,6 +1164,7 @@ class Bench:
                     bytes.fromhex("90 3c 60") in returned and bytes.fromhex("80 3c 00") in returned
                     and bytes.fromhex("f0 7f") not in returned)
         self.exercise_repaint_clicks()
+        self.exercise_drag_ends()
         self.exercise_takes()
         self.leave()
         self.control("hatari-shortcut quit")
@@ -935,7 +1225,7 @@ def main():
         time.sleep(2)
         conn = display.Display(display_name)
         stack.callback(conn.close)
-        bench = Bench(folder, conn, midi)
+        bench = Bench(folder, conn, midi, emulator)
         if args.transport_timing:
             from test_transport_timing import exercise
             exercise(bench, args.rom)
