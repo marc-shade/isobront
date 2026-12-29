@@ -371,6 +371,11 @@ def exercise(folder, conn, workflow, waveform_wav=None, remote=False):
         )
 
         def audio_ready():
+            # Ready can still be on the screen of the time before the last
+            # click. Two rounds of the program later the click is taken. When
+            # an answer gets lost, Studio asks again after 4 seconds.
+            for _ in range(2):
+                until(bench.next_loop(), "Studio does not go on")
             check(
                 "audio controls available",
                 lambda: screenshot("audio-ready").getpixel((618, 84)) == (0, 170, 136),
