@@ -90,7 +90,7 @@ class Bench:
                 start_y + (y - start_y) * step // steps,
             )
 
-    def click(self, x, y):
+    def point(self, x, y):
         # A prior correction can leave the host pointer offset from the GEM
         # arrow. For consecutive presses on the same control, keep it there.
         if getattr(self, "last_target", None) != (x, y):
@@ -123,6 +123,9 @@ class Bench:
                 self.walk_mouse(dest_x, dest_y)
         else:
             raise AssertionError(f"GEM pointer at {(gx, gy)} before click on {(x, y)}")
+
+    def click(self, x, y):
+        self.point(x, y)
         self.button(True)
         self.button(False)
         self.last_target = (x, y)
@@ -142,24 +145,33 @@ class Bench:
     def trace(self):
         return (self.folder / "trace.log").read_text()
 
-    def track_gem_pointer(self):
-        # Read the address of AES intout at graf_mkstate's trap. Both that call
-        # and evnt_multi return the guest pointer coordinates in words 1 and 2.
+    def next_loop(self):
+        # Studio calls graf_mkstate once in every pass of its loop, and not
+        # while it paints. The answer tells whether it did so since this call.
         commands = self.folder / "get-aes.ini"
         commands.write_text("savebin aes-parameters.bin d1 #24\n")
         pb = self.folder / "aes-parameters.bin"
         previous = pb.stat().st_mtime_ns if pb.exists() else None
         self.control("hatari-debug b AesOpcode = #79 :once :trace :file " + str(commands))
-        until(lambda: pb.exists() and pb.stat().st_mtime_ns != previous and pb.stat().st_size == 24, "Missing GEM mouse parameter block")
+        return lambda: pb.exists() and pb.stat().st_mtime_ns != previous and pb.stat().st_size == 24
+
+    def track_gem_pointer(self):
+        # Read the address of AES intout at graf_mkstate's trap. Both that call
+        # and evnt_multi return the guest pointer coordinates in words 1 and 2.
+        until(self.next_loop(), "Missing GEM mouse parameter block")
+        pb = self.folder / "aes-parameters.bin"
         self.mouse_output = struct.unpack_from(">I", pb.read_bytes(), 12)[0] + 2
 
-    def gem_pointer(self):
-        path = self.folder / "mouse-position.bin"
+    def memory(self, address, name):
+        path = self.folder / (name + ".bin")
         previous = path.stat().st_mtime_ns if path.exists() else None
-        self.control(f"hatari-debug savebin mouse-position.bin 0x{self.mouse_output:x} #4")
+        self.control(f"hatari-debug savebin {name}.bin 0x{address:x} #4")
         until(lambda: path.exists() and path.stat().st_mtime_ns != previous
-              and path.stat().st_size == 4, "No GEM mouse position")
-        return struct.unpack(">HH", path.read_bytes())
+              and path.stat().st_size == 4, "No memory dump: " + name)
+        return path.read_bytes()
+
+    def gem_pointer(self):
+        return struct.unpack(">HH", self.memory(self.mouse_output, "mouse-position"))
 
     def screenshot(self, name):
         path = self.folder / (name + ".png")
@@ -223,6 +235,195 @@ class Bench:
         for point in ((4, 4), (634, 195), (0, 0)):
             self.move(*point)
         self.track_gem_pointer()
+
+    def leave(self):
+        # Studio has its own routine in the vector for disk errors. If it
+        # stayed there, the next error would jump into memory that is free.
+        def handler():
+            return int.from_bytes(self.memory(0x404, "critic"), "big")
+
+        rom, running = 0xe00000, handler()
+        self.key("q")
+        until(lambda: "Pterm(0)" in self.trace(), "Studio did not end")
+        time.sleep(1)
+        self.expect("leaving Studio gives the disk errors back to TOS", running < rom <= handler())
+
+    def exercise_repaint_clicks(self):
+        # Painting a page takes about 0.7 s, longer than a click. A click in
+        # that time counts once, at the place where the button went down. The
+        # second half of a double click, and a click on an alert of TOS, are
+        # not meant for the page that the operator sees next.
+        arrange, editor, session = 220, 305, 390
+
+        def painted(tab, message):
+            until(lambda: self.screenshot("click").getpixel((tab - 39, 2)) == (0, 170, 136), message)
+            self.track_gem_pointer()
+            self.track_gem_pointer()
+
+        def press(down):
+            xtest.fake_input(self.display, X.ButtonPress if down else X.ButtonRelease, 1)
+            self.display.sync()
+            time.sleep(.04)
+
+        def slide(x, y):
+            point = self.root.translate_coords(self.window, x, y * 2)
+            xtest.fake_input(self.display, X.MotionNotify, root=self.root, x=point.x, y=point.y)
+            self.display.sync()
+            time.sleep(.02)
+
+        def notes():
+            # Four notes of the Editor: where the button goes down, where it
+            # comes up, and the two that share a line or a column with both.
+            frame = self.screenshot("click")
+            return [frame.getpixel((52 + 36 * column, 2 * (64 + 9 * row)))
+                    for column, row in ((4, 3), (6, 5), (6, 3), (4, 5))]
+
+        def alert(name, start, answer):
+            # A disk error during start() brings up an alert of TOS.
+            def middle():
+                return self.screenshot("alert").crop((180, 150, 440, 230)).tobytes()
+
+            page, offset = middle(), len(self.sent())
+            start()
+            until(lambda: middle() != page, "no alert of TOS: " + name, 25)
+            time.sleep(.5)
+            answer()
+            until(lambda: middle() == page, "the alert of TOS stays: " + name, 25)
+            self.track_gem_pointer()
+            self.track_gem_pointer()
+            time.sleep(1)
+            return self.sent()[offset:]
+
+        def cancel(dx, dy):
+            # Cancel lies over locator 4 of the page, with TOS 1.00 and 1.04.
+            pointer = self.window.query_pointer()
+            self.walk_mouse(pointer.win_x + dx, pointer.win_y // 2 + dy)
+            press(True)
+            press(False)
+
+        def saved(offset):
+            return 'Frename("SONG1.TMP", "SONG1.MID")' in self.trace()[offset:]
+
+        self.click(session, 5)
+        painted(session, "Session page did not open")
+        self.control("hatari-option --protect-floppy on")
+        sent = alert("Save on a protected disk", lambda: self.click(230, 40), lambda: cancel(37, 86))
+        x, y = self.gem_pointer()
+        self.expect("a click on an alert of TOS sends nothing to the recorder",
+                    sent == b"" and 241 <= x <= 279 and 119 <= y <= 129)
+
+        # After Return in an alert, TOS 1.00 holds every click back until it
+        # knows whether a second one follows.
+        def retry():
+            self.control("hatari-option --protect-floppy off")
+            self.control("hatari-event keypress 0x1c")
+
+        offset = len(self.trace())
+        alert("Save on a protected disk, then Return", lambda: self.click(230, 40), retry)
+        self.expect("Return in an alert of TOS tries again and saves", saved(offset))
+
+        self.click(editor, 5)
+        painted(editor, "Editor page did not open")
+        # The first click falls into the start of a repaint, and the pointer
+        # slips before the button comes up. The second one falls into the last
+        # 0.2 s, less than that wait of TOS 1.00.
+        for name, delay in (("early", .12), ("late", .55)):
+            for attempt in range(8):
+                self.point(209, 92)
+                before = notes()
+                self.control("hatari-event keypress 0x05")
+                painted(session, "Session page before the click")
+                self.control("hatari-event keypress 0x04")
+                time.sleep(max(0, delay - .12))  # each control() takes 0.06 s
+                back = self.next_loop()
+                pointer = self.window.query_pointer()
+                began = time.monotonic()
+                press(True)
+                if name == "early":
+                    slide(pointer.win_x + 72, pointer.win_y // 2 + 18)
+                press(False)
+                inside = not back()
+                until(back, "Studio does not end the repaint")
+                left = time.monotonic() - began
+                painted(editor, "Editor page after the click")
+                after = notes()
+                if inside and (name == "early" or left < .2):
+                    break
+                # Outside means too soon for the early click, too late for the late one.
+                delay += left - .15 if inside else .05 if name == "early" else -.05
+            else:
+                raise AssertionError(f"no {name} click fell into its part of a repaint")
+            self.expect(f"a click in the {name} part of a repaint counts once, where the button went down",
+                        after[0] != before[0] and after[1:] == before[1:])
+
+        # A double click on a bar opens the Editor. Its second half falls into
+        # the repaint, and there is a note of the Editor under the pointer.
+        for name in ("single", "double"):
+            for attempt in range(5):
+                self.key("0x03")
+                painted(arrange, "Arrange page did not open")
+                self.point(209, 92)
+                press(True)
+                press(False)
+                inside = True
+                if name == "double":
+                    back = self.next_loop()
+                    press(True)
+                    press(False)
+                    inside = not back()
+                    until(back, "Studio does not end the repaint")
+                painted(editor, f"a {name} click on a bar did not open the Editor")
+                after = notes()
+                if name == "single":
+                    before = after
+                if inside:
+                    break
+                before = after
+            else:
+                raise AssertionError("no second click fell into the repaint")
+        self.expect("the second half of a double click on a bar changes no note", after == before)
+
+        # A second press that is still down when the repaint of the first click
+        # ends is a click of its own, at its own place.
+        for attempt in range(5):
+            self.last_target = None
+            self.point(209, 92)
+            before = notes()
+            press(True)
+            press(False)
+            back = self.next_loop()
+            pointer = self.window.query_pointer()
+            slide(pointer.win_x + 72, pointer.win_y // 2 + 18)
+            press(True)
+            inside = not back()
+            until(back, "Studio does not end the repaint")
+            time.sleep(.2)
+            press(False)
+            painted(editor, "Editor page after the second click")
+            after = notes()
+            if inside:
+                break
+        else:
+            raise AssertionError("no second press fell into the repaint")
+        self.expect("a second click that is held until after the repaint counts once, at its place",
+                    after[0] != before[0] and after[1] != before[1] and after[2:] == before[2:])
+
+        # The same again with a file call that a key began, so that no button
+        # is down for Studio when the alert closes.
+        self.click(session, 5)
+        painted(session, "Session page did not open again")
+        self.control("hatari-option --disk-a none")
+        self.click(307, 40)  # Load, which asks first because of the edits
+        sent = alert("Load without a disk", lambda: self.control("hatari-event keypress y"), lambda: cancel(-40, 86))
+        x, y = self.gem_pointer()
+        self.expect("a click on an alert that a key brought up sends nothing to the recorder",
+                    sent == b"" and 241 <= x <= 279 and 119 <= y <= 129)
+        self.control("hatari-option --disk-a " + str(self.folder / "studio.st"))
+        time.sleep(1)
+        offset = len(self.trace())
+        self.click(230, 40)
+        until(lambda: saved(offset), "MIDI save timed out after the disk came back", 25)
+        time.sleep(2)
 
     def exercise_takes(self):
         read_all = bytes.fromhex("f0 41 10 00 0e 11 02 00 00 00 00 20 5e f7")
@@ -666,8 +867,9 @@ class Bench:
         self.expect("VS Start and clock drive editor note and release",
                     bytes.fromhex("90 3c 60") in returned and bytes.fromhex("80 3c 00") in returned
                     and bytes.fromhex("f0 7f") not in returned)
+        self.exercise_repaint_clicks()
         self.exercise_takes()
-        self.key("q")
+        self.leave()
         self.control("hatari-shortcut quit")
 
 

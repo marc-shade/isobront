@@ -16,7 +16,7 @@ extern void invalidate_console(void),draw_console(void),console_click(int,int),c
 extern int console_drag(int,int,int),desk,channel,protocol_revision,mtc_valid,mtc_h,mtc_m,mtc_s,mtc_f;
 extern void snapshot_begin(int),protocol_init(void),request_data(int,int,int,int);
 extern int set_data(int,int,int,const Byte *,int);
-extern long joy_take(void);
+extern long joy_take(void),mouse_take(void);
 extern volatile Byte joy_state,mouse_buttons; /* mouse: 2 left, 1 right */
 extern long joy_install(void),joy_remove(void),graf_mkstate(short*);
 extern int strip_revision;
@@ -774,6 +774,7 @@ long main(void *unused) {
     mixtrace_start();
 #endif
     int pressed=0,fire_held=0,seen=-1,last_bar=-1,was_playing=-1;
+    long press=0;
     Tick refresh=0;
     draw(); /* Finish the first full paint before requesting recorder data. */
     identity_begin(0);
@@ -792,23 +793,29 @@ long main(void *unused) {
             stick_edges((fire_press?16:0)|(edge&15));
         }
         short ev[6],mouse[4];
-        /* Poll GEM for keys and button edges. A timed AES wait on TOS 1.00
+        /* Poll GEM for keys. A timed AES wait on TOS 1.00
            can keep its clock handler busy past the next MIDI receive byte. */
         probe_mark("EV");
         long flags=evnt_button_key(0x23,1,1,pressed?0:1,0,ev);
         probe_mark("UI");
         graf_mkstate(mouse);
+        /* The mouse packets say that the button went down, and where. What the AES
+           says of the button is not used: it can miss a click or report it late. */
+        long latest=xb_supexec(mouse_take);
         int down=mouse_buttons&2;
-        if(!pressed && down) {
+        if(latest) press=latest;
+        if(!pressed && press) {
 #ifdef VS_CONTROL_DRIVE
             studio_control_release();
 #endif
             pressed=1;
-            click((flags&2)?ev[0]:mouse[0],mouse_y((flags&2)?ev[1]:mouse[1]));
-        } else if(pressed && !down) {
+            click((press>>16)&0x7fff,mouse_y(press&0xffff));
+            press=0;
+        } else if(pressed && (press || !down)) {
             pressed=0;
             if(page==0 && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
             console_drag(0,0,0);
+            if(!down) press=0; /* the second half of a double click */
         } else if(pressed && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
         if(flags&1) {
 #ifdef VS_CONTROL_DRIVE

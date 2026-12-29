@@ -21,8 +21,13 @@ studio_present:
         move.l (%a1)+,(%a0)+
         dbra %d0,1b
         rts
-        .globl joy_install,joy_remove,joy_take,joy_state,mouse_buttons
+        .globl joy_install,joy_remove,joy_take,joy_state,mouse_take,mouse_buttons
 joy_install:
+        movem.l %d2/%a2,-(%sp)
+        .short 0xa000            | Line-A: the address of its variables
+        movem.l (%sp)+,%d2/%a2
+        lea line_a(%pc),%a1
+        move.l %a0,(%a1)
         bsr xb_kbdvbase
         move.l %d0,%a0
         lea previous_joy(%pc),%a1
@@ -35,16 +40,32 @@ joy_install:
         move.l 16(%a0),(%a1)
         lea studio_buttons(%pc),%a1
         move.l %a1,16(%a0)
+        lea previous_critic(%pc),%a1
+        move.l 0x404.w,(%a1)     | etv_critic, called for a disk error
+        lea studio_critic(%pc),%a1
+        move.l %a1,0x404.w
         move.w (%sp)+,%sr
         rts
 | TOS 1.00 can lose a button release that arrives while the AES shows the
 | pointer again after a repaint. Its button then stays down until the next
-| click. Every mouse packet carries both buttons in its first byte.
+| click. Every mouse packet carries both buttons in its first byte. A repaint
+| can last longer than a click, so the last press of the left button waits for
+| mouse_take, with the pointer (Line-A GCURX, GCURY) as it was at that moment.
 studio_buttons:
-        move.l %a1,-(%sp)
+        movem.l %d0/%a1,-(%sp)
         lea mouse_buttons(%pc),%a1
+        move.b (%a1),%d0
+        not.b %d0
+        and.b (%a0),%d0
         move.b (%a0),(%a1)
-        move.l (%sp)+,%a1
+        btst #1,%d0
+        beq.s 1f
+        move.l line_a(%pc),%a1
+        move.l -602(%a1),%d0
+        bset #31,%d0
+        lea mouse_press(%pc),%a1
+        move.l %d0,(%a1)
+1:      movem.l (%sp)+,%d0/%a1
         move.l previous_mouse(%pc),-(%sp)
         rts
 studio_joy:
@@ -57,6 +78,25 @@ studio_joy:
         move.b 2(%a0),(%a1)
         movem.l (%sp)+,%d0/%a1
         move.l previous_joy(%pc),-(%sp)
+        rts
+| For a disk error TOS shows an alert of its own, in the middle of a file call.
+| A click on that alert is not meant for the page below it.
+studio_critic:
+        move.l 4(%sp),-(%sp)     | error number, drive
+        move.l previous_critic(%pc),%a0
+        jsr (%a0)
+        addq.l #4,%sp
+        lea mouse_press(%pc),%a0
+        clr.l (%a0)
+        rts
+| Where the left button went down since the last call: bit 31, x, y. Or 0.
+mouse_take:
+        lea mouse_press(%pc),%a0
+        move.w %sr,-(%sp)
+        ori.w #0x0700,%sr
+        move.l (%a0),%d0
+        clr.l (%a0)
+        move.w (%sp)+,%sr
         rts
 joy_take:
         move.w %sr,-(%sp)
@@ -80,12 +120,19 @@ joy_remove:
         cmpa.l 16(%a0),%a1
         bne 2f
         move.l previous_mouse(%pc),16(%a0)
-2:      move.w (%sp)+,%sr
+2:      lea studio_critic(%pc),%a1
+        cmpa.l 0x404.w,%a1
+        bne 3f
+        move.l previous_critic(%pc),0x404.w
+3:      move.w (%sp)+,%sr
         rts
         .bss
         .even
 previous_joy: .space 4
 previous_mouse: .space 4
+previous_critic: .space 4
+line_a: .space 4
+mouse_press: .space 4
 joy_state: .space 2
 mouse_buttons: .space 2
         .text
