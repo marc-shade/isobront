@@ -1,10 +1,10 @@
-# VS Studio for Linux, plan 4: session, locators, mix snapshot, gamepad
+# Isobront for Linux, plan 4: session, locators, mix snapshot, gamepad
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** What the Atari's Session, Songs, MIDI setup and Joystick pages do and the Linux port lacks: storing locators, the recorder's MIDI setup with the sync generator, song title and song count, the mix snapshot `VSMIX.SYX`, and a gamepad.
 
-**Architecture:** Each of these is a further command with its own values in the engine's state, asked through the same queue as everything else. The window gets a SESSION page; `vsctl` gets a command for each. The gamepad is read from the kernel's joystick device by a thread of the window and turned into the same wishes as keys.
+**Architecture:** Each of these is a further command with its own values in the engine's state, asked through the same queue as everything else. The window gets a SESSION page; `isobrontctl` gets a command for each. The gamepad is read from the kernel's joystick device by a thread of the window and turned into the same wishes as keys.
 
 **Tech Stack:** as plans 1 to 3. No new dependency: `/dev/input/js*` is read with the standard library.
 
@@ -33,15 +33,15 @@ Those of plans 1 to 3, and:
 
 ### Task 1: locator store
 
-**Files:** modify `vs-engine/src/{command,engine}.rs`, `vsctl/src/main.rs`; tests `vs-engine/tests/engine.rs`, `vsctl/tests/exit_codes.rs`.
+**Files:** modify `isobront-engine/src/{command,engine}.rs`, `isobrontctl/src/main.rs`; tests `isobront-engine/tests/engine.rs`, `isobrontctl/tests/exit_codes.rs`.
 
-**Interfaces:** the engine has it since plan 1: `Command::Transport { action: Mmc::Store(0..=7), confirmed: true }`, refused without `confirmed` and for locator 8 (`tests/engine.rs`), bytes as the Atari's (conformance `store`). New: `vsctl store N --yes`, N from 1 to 8, exit 3.
+**Interfaces:** the engine has it since plan 1: `Command::Transport { action: Mmc::Store(0..=7), confirmed: true }`, refused without `confirmed` and for locator 8 (`tests/engine.rs`), bytes as the Atari's (conformance `store`). New: `isobrontctl store N --yes`, N from 1 to 8, exit 3.
 
-- [x] `vsctl store`: on the model a stored place comes back with `recall`, and the locator beside it is untouched. Gates, commit.
+- [x] `isobrontctl store`: on the model a stored place comes back with `recall`, and the locator beside it is untouched. Gates, commit.
 
 ### Task 2: MIDI setup, sync generator, song title and count
 
-**Files:** `vs-proto/src/setup.rs` (addresses, texts, `title_bytes`, `song_count`), `vs-engine/src/engine/session.rs`; `engine.rs`, `state.rs`, `command.rs`; tests `vs-engine/tests/session.rs`, model in `tests/common/mod.rs`.
+**Files:** `isobront-proto/src/setup.rs` (addresses, texts, `title_bytes`, `song_count`), `isobront-engine/src/engine/session.rs`; `engine.rs`, `state.rs`, `command.rs`; tests `isobront-engine/tests/session.rs`, model in `tests/common/mod.rs`.
 
 **Interfaces (as built):**
 - `State::setup: [Value; 7]` read with `state.setup(Setup::Sync)`; registers `00 00 13..16`, `00 00 1D`, `00 06 4A`, `00 00 20`; a value over the field's maximum is unknown.
@@ -56,7 +56,7 @@ Those of plans 1 to 3, and:
 
 ### Task 3: mix snapshot
 
-**Files:** `vs-proto/src/setup.rs` (`Mix`), `vs-link/src/files.rs` (`MixFiles`), `vs-engine` (`Command::RecallMix`), `conformance/harness.c` (`snapshot` op); tests `vs-link/tests/files.rs`, `vs-engine/tests/session.rs`, `conformance.rs`.
+**Files:** `isobront-proto/src/setup.rs` (`Mix`), `isobront-link/src/files.rs` (`MixFiles`), `isobront-engine` (`Command::RecallMix`), `conformance/harness.c` (`snapshot` op); tests `isobront-link/tests/files.rs`, `isobront-engine/tests/session.rs`, `conformance.rs`.
 
 **Interfaces (as built):**
 - `Mix { levels: [u8; 16], pans: [u8; 16] }` with `encode(device) -> Vec<u8>` (54 bytes, the Atari's `VSMIX.SYX`) and `decode(bytes, device) -> Result<Mix, MixError>`.
@@ -66,19 +66,19 @@ Those of plans 1 to 3, and:
 - [x] Tests: file bytes equal the Atari's for 4 mixes (conformance op `snapshot` with `file VSMIX.SYX`); each kind of bad file refused with its reason.
 - [x] Tests: recall sends the Atari's two messages, confirms by read-back, reports a difference; refused without `confirmed`, while recording, with bad values; an answer from before the mix never shows as a level. Gates, commit.
 
-### Task 4: SESSION page and `vsctl`
+### Task 4: SESSION page and `isobrontctl`
 
-**Files:** create `vs-studio/src/session.rs`; modify `console.rs`, `vsctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
+**Files:** create `isobront/src/session.rs`; modify `console.rs`, `isobrontctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
 
 - [x] Page, key `7`: recorder (model, device ID, Identify), the setup's seven values with Read, sync MTC / MIDI clock, song title with Rename and count, the guide for a new song on the recorder (count before and now), locators 1 to 8 recall and store, Capture mix and Recall mix, Read mixer. Every write asks first.
-- [x] `vsctl recorder` (setup, title, count), `vsctl recorder rename TITLE --yes`, `vsctl sync mtc|clock --yes`, `vsctl mix list`, `vsctl mix save NAME`, `vsctl mix restore NAME --yes`.
+- [x] `isobrontctl recorder` (setup, title, count), `isobrontctl recorder rename TITLE --yes`, `isobrontctl sync mtc|clock --yes`, `isobrontctl mix list`, `isobrontctl mix save NAME`, `isobrontctl mix restore NAME --yes`.
 - [x] Pictures at 1000, 1600 and 2560 points. Gates, commit.
 
 ### Task 5: gamepad
 
-**Files:** create `vs-studio/src/gamepad.rs`; modify `console.rs`, `session.rs`, `vs-link/src/files.rs` (`JoyMap`); tests `window.rs`, unit tests with a pipe as device.
+**Files:** create `isobront/src/gamepad.rs`; modify `console.rs`, `session.rs`, `isobront-link/src/files.rs` (`JoyMap`); tests `window.rs`, unit tests with a pipe as device.
 
-**As built:** `Action`, `Input`, `JoyMap` and its `load` rule are in `vs-proto/src/joymap.rs`, so that `vs-engine/tests/conformance.rs` compares them with the Atari's `studio_joystick.c` (31 recorded cases, harness ops `joy` and `joy_bak`); `vs-link` has `JoyFile`. `Pad::poll()` is called once a frame and reads without waiting; two threads wake a sleeping window, one for what an open device sends and one for a device that appears. The first axes of the stick and the hat come from the kernel's `capabilities/abs`.
+**As built:** `Action`, `Input`, `JoyMap` and its `load` rule are in `isobront-proto/src/joymap.rs`, so that `isobront-engine/tests/conformance.rs` compares them with the Atari's `studio_joystick.c` (31 recorded cases, harness ops `joy` and `joy_bak`); `isobront-link` has `JoyFile`. `Pad::poll()` is called once a frame and reads without waiting; two threads wake a sleeping window, one for what an open device sends and one for a device that appears. The first axes of the stick and the hat come from the kernel's `capabilities/abs`.
 
 **Interfaces:** `Action` with the Atari's 24 numbers; `JoyMap([Action; 5])`, `JoyMap::PRESETS` (Studio, Mixer, Transport, Locators), `decode`/`encode` in the Atari's format; `Pad::open(path)` reads 8-byte joystick events: hat or left stick over half its range gives Up, Down, Left, Right, button 0 gives Fire.
 
@@ -87,5 +87,5 @@ Those of plans 1 to 3, and:
 
 ### Task 6: check and hand over
 
-- [x] Real recorder, reads only: setup, title, count, identity through the window and `vsctl` (HARDWARE.md, 2026-12-19; the page itself was not looked at).
+- [x] Real recorder, reads only: setup, title, count, identity through the window and `isobrontctl` (HARDWARE.md, 2026-12-19; the page itself was not looked at).
 - [x] README, HARDWARE.md, independent review, install.

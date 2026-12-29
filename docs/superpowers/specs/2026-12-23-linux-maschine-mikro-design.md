@@ -1,10 +1,10 @@
-# VS Studio for Linux: Maschine Mikro design
+# Isobront for Linux: Maschine Mikro design
 
 Status: approved by Marc on 2026-12-23.
 
 ## Intent
 
-Marc has a Native Instruments Maschine Mikro (first generation) on the USB of the computer that runs VS Studio, and wants it "fully integrated with VS Studio". With it he can run the VS-1680, play and program the Tracker's sounds, and read the recorder's state from the Mikro's own display, without the mouse and without looking at the window.
+Marc has a Native Instruments Maschine Mikro (first generation) on the USB of the computer that runs Isobront, and wants it "fully integrated with Isobront". With it he can run the VS-1680, play and program the Tracker's sounds, and read the recorder's state from the Mikro's own display, without the mouse and without looking at the window.
 
 Decided by Marc, 2026-12-23, in menus:
 
@@ -17,7 +17,7 @@ Decided by Marc, 2026-12-23, in menus:
 1. Everything in the control table works on the real Mikro with the real recorder.
 2. The lamps and the display show what the window shows: what the recorder said or was sent, never what was only pressed.
 3. It works while the window is hidden or another program has the keyboard, as the MIDImix does.
-4. Plugging it in and out at any time needs no click, and it keeps no lamp lit after VS Studio ends.
+4. Plugging it in and out at any time needs no click, and it keeps no lamp lit after Isobront ends.
 5. A drum pad is heard within 20 ms of the strike, plus the delay of the chosen output.
 
 Non-goals: Maschine Mikro MK2 and MK3, the larger Maschines, Native Instruments' own software or sounds, a learnable map, the Mikro as a MIDI port for other programs, the Atari version. NOTE REPEAT, SAMPLING, BROWSE, GROUP, NAV, VIEW and DUPLICATE have no function and stay dark; each can get one later.
@@ -100,28 +100,28 @@ It is redrawn at most 20 times a second, and only the quarters that changed are 
 
 | Approach | Trade-off | Outcome |
 |---|---|---|
-| Device in `vs-link`, meaning in `vs-engine`, as the MIDImix | Works with the window hidden, one place decides about refusals, tested without a device. The offline window needs a small second connection to the device | Chosen |
+| Device in `isobront-link`, meaning in `isobront-engine`, as the MIDImix | Works with the window hidden, one place decides about refusals, tested without a device. The offline window needs a small second connection to the device | Chosen |
 | In the window, as the gamepad | Fewer parts, but it stops when the window is not in front, and the question would live in two places | Rejected |
 | A separate program that turns the Mikro into MIDI | Useful for other programs too, but MIDI cannot carry the display, the names or the question | Rejected |
 
 ## Structure
 
 ```
-vs-link/src/mikro.rs      finds, opens and closes the device; one thread reads presses and
-                          writes lamps and display; bytes <-> typed events
-vs-link/src/mikro/        the dot font and the drawing of a page into 1024 bytes
-vs-engine/src/engine/mikro.rs
-                          mode, what a press does, the lamps' levels and the page's lines,
-                          all from State. No I/O, no clock of its own
-vs-engine State           selected strip, the open question, the Mikro as it stands
-vs-studio                 uses the shared selection and question; SESSION group; drum voices
-vsctl                     `mikro`: the mode, the knob, the page as text; `mikro on|off`
+isobront-link/src/mikro.rs  finds, opens and closes the device; one thread reads presses and
+                            writes lamps and display; bytes <-> typed events
+isobront-link/src/mikro/    the dot font and the drawing of a page into 1024 bytes
+isobront-engine/src/engine/mikro.rs
+                            mode, what a press does, the lamps' levels and the page's lines,
+                            all from State. No I/O, no clock of its own
+isobront-engine State       selected strip, the open question, the Mikro as it stands
+isobront                    uses the shared selection and question; SESSION group; drum voices
+isobrontctl                 `mikro`: the mode, the knob, the page as text; `mikro on|off`
 ```
 
 - **Finding it.** By USB number 17CC:1110 in `/sys/class/hidraw`, once a second as for the MIDI ports, never by device number. Fedora gives the person at the desk access by itself; if not, the SESSION page says what is missing. It is used when it is there, and can be switched off on the SESSION page. Setting and last mode are kept in `settings.json`.
 - **One user at a time.** An offline window and a connected one can run side by side. A lock file decides: the first one has the Mikro, the other says so on its SESSION page and takes over when it is free.
 - **The thread.** The Mikro sends 750 pad reports a second, touched or not. The thread turns them into strikes and releases and passes on only those, so the engine is not woken for nothing.
-- **Selected strip.** It moves from the window into the state, so the window, the Mikro and `vsctl` have one. The window behaves as before.
+- **Selected strip.** It moves from the window into the state, so the window, the Mikro and `isobrontctl` have one. The window behaves as before.
 - **Drums (part 2).** A strike goes from the device's thread straight to the thread that makes the sound, not through the engine and not through a drawing of the window. Today a preview takes no strikes, ends when the song ends, refuses an empty song and stops when a note changes. It learns four things: to take strikes while it plays, to wait open with silence, to play an empty bar, and to take over a changed song without stopping. So what goes into the song is heard the next time around, also when it is edited in the window. A strike goes in at the place that was heard when it was struck, as one step of undo each time REC is switched on. The offline window has this part too. A cued pass takes no strikes and no changes.
 - **Steps (part 3)** are made with the Tracker's own edit function, so its rule about cells it cannot show also holds here: such a step blinks and is not changed.
 
@@ -145,7 +145,7 @@ The lamp numbers are known. The button bits, the direction of the knob, the orde
 
 Each part is usable by itself, gets its own plan, its tests, and a check on the real Mikro and recorder.
 
-1. **Recorder control and display:** the table down to MAIN, the question, the shared selection, SESSION and `vsctl`.
+1. **Recorder control and display:** the table down to MAIN, the question, the shared selection, SESSION and `isobrontctl`.
 2. **Drum pads:** PAD MODE and capture.
 3. **Steps:** PATTERN.
 4. **Locators and effects:** SCENE.

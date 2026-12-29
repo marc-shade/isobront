@@ -1,10 +1,10 @@
-# VS Studio for Linux, plan 3: audio page and sequencer
+# Isobront for Linux, plan 3: audio page and sequencer
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Everything the Atari's AUDIO, ARRANGE and EDIT pages do, with separate ports for synthesizers, in the window and in `vsctl`.
+**Goal:** Everything the Atari's AUDIO, ARRANGE and EDIT pages do, with separate ports for synthesizers, in the window and in `isobrontctl`.
 
-**Architecture:** Audio requests become a further kind of question in the engine's queue, at most one at a time, with their own time limits. The song and its editing are plain data in `vs-engine::song`; a sequencer inside the engine follows the transport and puts out notes beside the recorder's messages. `vs-link` sends those to the port chosen for each channel.
+**Architecture:** Audio requests become a further kind of question in the engine's queue, at most one at a time, with their own time limits. The song and its editing are plain data in `isobront-engine::song`; a sequencer inside the engine follows the transport and puts out notes beside the recorder's messages. `isobront-link` sends those to the port chosen for each channel.
 
 **Tech Stack:** as plans 1 and 2.
 
@@ -34,7 +34,7 @@ Those of plans 1 and 2, and:
 
 ### Task 1: audio requests in protocol and engine
 
-**Files:** Create `vs-proto/src/audio.rs`, `vs-engine/src/engine/audio.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests in `messages.rs`, `engine.rs`, `conformance.rs`; `conformance/harness.c`, `scripts.json`.
+**Files:** Create `isobront-proto/src/audio.rs`, `isobront-engine/src/engine/audio.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests in `messages.rs`, `engine.rs`, `conformance.rs`; `conformance/harness.c`, `scripts.json`.
 
 **Interfaces:** Produces
 - `VTrack::new(track, take)`, text `t3v2`.
@@ -49,18 +49,18 @@ Those of plans 1 and 2, and:
 - [x] Conformance: the Atari's eight tools, name, rename, event count, waveform, Now.
 - [x] Gates, commit.
 
-### Task 2: audio page, `vsctl audio`
+### Task 2: audio page, `isobrontctl audio`
 
-**Files:** Create `vs-studio/src/audio.rs`; modify `console.rs`, `vsctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
+**Files:** Create `isobront/src/audio.rs`; modify `console.rs`, `isobrontctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
 
 - [x] The page has source and destination V-Track, name with rename, event count, a waveform over the whole width (peaks in dB, from the recorder), Start, End and To as handles on it, as numbers and from the recorder's position, and the eight tools with a question that says in words what will happen.
 - [x] Waveform zoom and scroll with wheel and drag; only what is in view is read.
-- [x] `vsctl audio show t1v1` (name and count), `audio wave t1v1 START END`, `audio copy t1v1 0 2000 t2v1 0 --yes`, `audio undo --yes`, `audio rename t1v1 "Guitar" --yes`.
+- [x] `isobrontctl audio show t1v1` (name and count), `audio wave t1v1 START END`, `audio copy t1v1 0 2000 t2v1 0 --yes`, `audio undo --yes`, `audio rename t1v1 "Guitar" --yes`.
 - [x] Window tests drive every tool; pictures at 1000 and 1600 points. Gates, commit.
 
 ### Task 3: song data and files
 
-**Files:** Create `vs-engine/src/song.rs`, `vs-link/src/songs.rs`; tests `vs-engine/tests/song.rs`.
+**Files:** Create `isobront-engine/src/song.rs`, `isobront-link/src/songs.rs`; tests `isobront-engine/tests/song.rs`.
 
 **Interfaces:** Produces
 - As built: `Event { tick, status, a, b }`, `Song` with `to_midi() -> Vec<u8>`, `from_midi(&[u8]) -> Result<Opened, SongError>` (`Opened { song, own, changes }`), `too_big_for_atari()`, `notes(channel, from, to) -> Vec<Note>`, `copy_bar(bar) -> Clip`, `is_bar_empty(bar)`, `TICKS_PER_BAR` 96. Changes go through `SongCommand`. Files of other programs with another division are read with their events moved to the nearest tick, and `changes` says how many.
@@ -72,7 +72,7 @@ Those of plans 1 and 2, and:
 
 ### Task 4: the sequencer
 
-**Files:** Create `vs-engine/src/engine/sequencer.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests `vs-engine/tests/sequencer.rs`, `conformance.rs`.
+**Files:** Create `isobront-engine/src/engine/sequencer.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests `isobront-engine/tests/sequencer.rs`, `conformance.rs`.
 
 **Interfaces:** As built: `Engine::played(&mut self) -> Vec<Played>` (`Played { channel, message, synth_only, from_keyboard }`), `Engine::next_due(&self) -> Option<Duration>`, `Engine::keyboard(&mut self, bytes, now)`, `Engine::silence()`, `Command::Song(SongCommand)` with `New, Open, Saved, Tempo, Bars, Loop, Moves, Capture, Clock, Locate, Play, Stop, Notes, Paste, ClearBar, Undo, Redo`; `State::session`; `Command::{Keyboard, Synth}` and `State::ports`.
 
@@ -86,15 +86,15 @@ Different from the Atari on purpose: mixer moves of a song go through the engine
 
 ### Task 5: synth ports
 
-**Files:** Create `vs-link/src/{settings,synths}.rs`; modify `worker.rs`, `port.rs`; tests `vs-link/tests/`.
+**Files:** Create `isobront-link/src/{settings,synths}.rs`; modify `worker.rs`, `port.rs`; tests `isobront-link/tests/`.
 
-- [x] Settings in `$XDG_CONFIG_HOME/vs-studio/settings.json`: keyboard port and an output port per channel, by name.
+- [x] Settings in `$XDG_CONFIG_HOME/isobront/settings.json`: keyboard port and an output port per channel, by name.
 - [x] The worker wakes when the next note is due; measured jitter on this computer goes to the README.
 - [x] Review Focus 1 and 5, with pipes as ports. Gates, commit.
 
 ### Task 6: ARRANGE page
 
-**Files:** Create `vs-studio/src/{arrange,notes}.rs`; tests `window.rs`.
+**Files:** Create `isobront/src/{arrange,notes}.rs`; tests `window.rs`.
 
 - [x] 16 channels by bars with note counts; double-click or Enter opens the bar in the note editor below: a piano roll of the bar with velocity and length; copy and paste bar; play position; tempo, bars, loop, clock, capture; new, open, save with a question when changes would be lost; port choice per channel.
 - [x] Keyboard reaches everything. Pictures at 1000, 1600, 2560 points. Gates, commit.

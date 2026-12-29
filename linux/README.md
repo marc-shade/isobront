@@ -1,6 +1,6 @@
-# VS Studio for Linux
+# Isobront for Linux
 
-Use `vs-studio --offline` to write music without opening the MIDI link. Choose **Jungle 172**, check **Stereo out → HDMI** for the display name and click **Play** or **Play mix**. **Space** toggles local playback. The [Tracker guide](../tracker/README.md) covers HDMI discovery, the Atari files, S/PDIF and analog outputs, the `vs-tracker` sampler and recording a mono mix, a stereo mix or eight separate lanes on the VS-1680.
+Use `isobront --offline` to write music without opening the MIDI link. Choose **Jungle 172**, check **Stereo out → HDMI** for the display name and click **Play** or **Play mix**. **Space** toggles local playback. The [Tracker guide](../tracker/README.md) covers HDMI discovery, the Atari files, S/PDIF and analog outputs, the `isobront-tracker` sampler and recording a mono mix, a stereo mix or eight separate lanes on the VS-1680.
 
 Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
 with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
@@ -27,8 +27,23 @@ Needs Rust (the version in `rust-toolchain.toml`) and, on Fedora,
     ./install.sh              # for your user; --uninstall removes it
 
 Connect a MIDI interface in both directions. On the recorder's MIDI page set
-SysEx Rx and SysEx Tx to On, and Control Change Rx to On. VS Studio asks every
+SysEx Rx and SysEx Tx to On, and Control Change Rx to On. Isobront asks every
 interface for a VS-1680 and takes the one that answers, whatever its Device ID.
+
+### Coming from VS Studio
+
+Isobront was called VS Studio until December 2026. `install.sh` does not run
+while a VS Studio window is open. It removes `vs-studio`, `vsctl`, `vs-tracker`
+and their launcher, and renames the folders `vs-studio` in `~/.local/share` and
+`~/.config` to `isobront`. A link with the earlier name stays there, for scripts
+that use it. When both folders are there, it moves nothing and says so.
+
+Without the installer Isobront uses the earlier folder for as long as it is the
+only one. `VS_STUDIO_DATA_DIR` and the other variables that began with
+`VS_STUDIO_` still work where the one with `ISOBRONT_` is not set. Songs as text
+that begin with `vs-tracker-song 1` can be read. The commands have new names:
+`vs-studio` is `isobront`, `vsctl` is `isobrontctl`, and `vs-tracker` is
+`isobront-tracker`.
 
 ## Window
 
@@ -46,23 +61,23 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | AUDIO, key `5` | name, number of pieces and waveform of any V-Track, and the recorder's own edits: copy, move, insert, cut, erase, swap, undo and redo, each after a question. Drag over the waveform to mark a part, turn the wheel to zoom, hold Shift to scroll |
 | ARRANGE, key `6` | the sequencer's song: 16 channels by bars, each cell with its number of notes. Arrow keys, Home and End move; Enter opens the bar's notes; `C` copies the bar and `V` pastes it into an empty one; Delete clears it; `L` moves the song there; Ctrl+Z and Ctrl+Y undo and redo; Ctrl+S saves; Shift+Space plays the song without the recorder |
 | SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
-| Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first two buttons are Fire (A and B on a pad that has those). The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either. On the TRACKER page it follows the bar there: see that row |
+| Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first two buttons are Fire (A and B on a pad that has those). The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/isobront/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either. On the TRACKER page it follows the bar there: see that row |
 | Akai MIDImix | a USB mixer whose faders move the recorder's. Choose its port once on the SESSION page. The eight columns are tracks 1 to 8, or 9 to 16 after BANK RIGHT: fader level, knobs from the top FX1 send level, FX2 send level and pan, MUTE and REC ARM as the window's M and ARM. These two do nothing to a track's status while the recorder records. The lamps show what the recorder has. A fader or knob moves nothing until it passes the recorder's value, which is read again first if it was not heard in the last quarter of a second; until then a pink outline on the mixer page shows where it stands and which way to go. A pink line marks the eight tracks it works now. SEND ALL tells the window where all controls stand. It does not record. MASTER and SOLO do nothing |
-| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `vsctl mikro off` leaves it alone. PLAY plays, and stops what goes; with PAD MODE, and after it while the Tracker's song plays, it is for that song (see "The Tracker's sound on this computer"). RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once; a yes in the window gets the same check. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
+| Maschine Mikro | Native Instruments' pad controller, the first generation (USB 17cc:1110), as remote control with a display. It is used as soon as it is plugged in, also while the window is hidden; the SESSION page or `isobrontctl mikro off` leaves it alone. PLAY plays, and stops what goes; with PAD MODE, and after it while the Tracker's song plays, it is for that song (see "The Tracker's sound on this computer"). RESTART returns to zero. The arrows beside it wind while they are held. SELECT, MUTE and SOLO say what the 16 pads do to the 16 tracks; the arrows beside NAV choose the track before or after. F1, F2 and F3 let the knob turn level, pan or a send to FX1; F3 again takes FX2. Turned quickly, or not with SHIFT, a step counts up to four. REC held together with pads arms and disarms their tracks. REC alone asks on the display, which names the armed tracks: ENTER starts the recording, anything else does not. ENTER counts when the display has named the tracks for a moment, and the recorder is then asked once more which tracks are armed; with other tracks than those nothing is recorded, and the display names the new ones. The window shows the same question, and either can answer, once; a yes in the window gets the same check. REC while it records punches out. While the recorder records, only PLAY, REC, the choice of a track and the knob work; MUTE, SOLO and F1 to F3 keep what they had. A lit button is on, a glowing one does something now, a dark one does nothing |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
 Restoring a routing checks each row of switches on the recorder before it sends
 the next one, and saves the routing from before as "Before restore 1", 2 and so on. The
-files are in `~/.local/share/vs-studio/routing`, in the format of the Atari's
+files are in `~/.local/share/isobront/routing`, in the format of the Atari's
 `ROUTE1.SYX`.
 
-A mix is the level and pan of the 16 tracks. `vsctl mix save NAME` reads both
-rows and keeps them in `~/.local/share/vs-studio/mixes`, in the format of the
-Atari's `VSMIX.SYX`; `vsctl mix restore NAME --yes` sends them, reads both rows
+A mix is the level and pan of the 16 tracks. `isobrontctl mix save NAME` reads both
+rows and keeps them in `~/.local/share/isobront/mixes`, in the format of the
+Atari's `VSMIX.SYX`; `isobrontctl mix restore NAME --yes` sends them, reads both rows
 back, and saves the mix from before as "Before recall 1", 2 and so on. A mix
 saved from a recorder with another Device ID is not used. Before a recall, in
-the window and in `vsctl`, both rows are read from the recorder again, and the
+the window and in `isobrontctl`, both rows are read from the recorder again, and the
 mix from before is kept only as the recorder reported it: when one of the 32
 values did not come, nothing is recalled. In the window the recall is given up
 when the recorder or its song changes, or the page is left, before that read
@@ -88,14 +103,14 @@ recorder's numbers too. While it records, only its position is read.
 The real VS-1680 gives its position only while it stands or winds. While it
 plays it answers the question with "busy", and that answer is how the program
 knows that it plays. The time then runs on in the computer, from the last
-position the recorder gave: it is shown dim, `vsctl` prints "about" before it,
+position the recorder gave: it is shown dim, `isobrontctl` prints "about" before it,
 and in JSON `position_counted` is true. The recorder's own position is back
 when it stands. With the recorder's sync generator on MTC the time is the
 recorder's own all the while.
 
 ## Song and synthesizers
 
-The song plays with the recorder: Play, Stop, Record and Zero in VS Studio
+The song plays with the recorder: Play, Stop, Record and Zero in Isobront
 start, stop and place both. "Clock: computer" keeps the time here, and Play
 pressed on the recorder itself starts only the recorder. "Clock: recorder"
 follows the MIDI clock the recorder sends, and the song waits for it. With
@@ -105,7 +120,7 @@ sounds is ended and the sustain pedal is lifted.
 
 Each channel plays on the recorder's port or on a port of its own, chosen at
 the left of its row; the keyboard can have its own port too. The choice is kept
-in `~/.config/vs-studio/settings.json`. A port given as a path has to be a MIDI
+in `~/.config/isobront/settings.json`. A port given as a path has to be a MIDI
 device or a named pipe. Messages that load a sound on a synthesizer (program
 change, bank select) never go to the recorder, where they would load a scene or
 an effect.
@@ -154,7 +169,7 @@ plays, winds or records comes first: PLAY stops the recorder, and the song here
 goes on. In the offline window it is the same without a recorder.
 
 The output that you choose under STEREO OUT on the TRACKER page is kept in
-`~/.config/vs-studio/settings.json` and used again after a restart, with the
+`~/.config/isobront/settings.json` and used again after a restart, with the
 recorder and offline: S/PDIF, RCA line or HDMI, the PCM name of the first two,
 the display, and the sample rate. If PAD MODE was on, the output opens by itself
 at the start, and the pads sound at once. Without PAD MODE nothing opens before
@@ -182,15 +197,15 @@ A click on an output, a name, a display or a sample rate is a choice, also when
 it was selected already. With two windows the last click counts. A name that you
 typed is a choice when you leave its field with Enter, with Escape or with a
 click beside it, but not when you go to another page meanwhile. An output that
-VS Studio found by itself, such as the only S/PDIF output or the only display,
+Isobront found by itself, such as the only S/PDIF output or the only display,
 is used and not kept.
 
 When the kept output is not there, the window names it and takes no other one.
-VS Studio notices that at the start, at a click on Scan, and when the output
+Isobront notices that at the start, at a click on Scan, and when the output
 does not open, fails or stalls. While PAD MODE is on or the TRACKER page is
 open, it then looks for it again every few seconds, and uses it when it is back.
 A kept S/PDIF output opens only for the pads. A cue or a recording never begins
-by itself. An older VS Studio works with the same file, but the output, the
+by itself. An older version works with the same file, but the output, the
 Tracker's kit and the instruments of the tracks are no longer in it after that
 one wrote it, and LOOP SONG is on again. If a window is still open then, its next
 click under STEREO OUT writes down again the output that was chosen there. The
@@ -198,16 +213,16 @@ kit and the instruments have to be chosen again.
 
 ## Songs as files
 
-Songs are MIDI files in `~/.local/share/vs-studio/songs`, 24 ticks a quarter
+Songs are MIDI files in `~/.local/share/isobront/songs`, 24 ticks a quarter
 note, as the Atari version writes and reads them. Saving keeps the file from
 before as `NAME.bak`, and says so when a song has more than the 128 bars or
 4096 events the Atari version can open. Saving under the name of another song
-asks first in the window and needs `--yes` in `vsctl song save`; the file of
+asks first in the window and needs `--yes` in `isobrontctl song save`; the file of
 the song that is open is saved again without a question. Files of other
 programs open with their notes moved to the nearest tick; the window says how
 many moved, and when a file holds more tracks than its header counts.
 
-It is one library. ARRANGE, `vsctl song` and the TRACKER page open and save the
+It is one library. ARRANGE, `isobrontctl song` and the TRACKER page open and save the
 same files. On the TRACKER page the list **Song** names the saved songs, then
 **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**, and the field **Name**
 with the button **Save** stores the open song. The list and **Save** wait while
@@ -224,7 +239,7 @@ A saved song notes its kit:
 - A window that has not used the Tracker yet has loaded no kit. A Save in
   ARRANGE there keeps the song's note, and under a new name the song takes the
   note with it. A song without a note leaves none on a file that it replaces.
-  `vsctl song save` does the same.
+  `isobrontctl song save` does the same.
 - The window loads the kit when a song with a note becomes the open song,
   whichever page or command opened it. In a window that has not used the Tracker
   yet, the kit is there when the Tracker is first used.
@@ -247,36 +262,36 @@ leaves its note as it is, and says so, until you choose a kit.
 
 ## Command line
 
-`vsctl` uses the window's connection when it is open, and its own otherwise. It
+`isobrontctl` uses the window's connection when it is open, and its own otherwise. It
 ends with code 0 only when the recorder confirmed the change, with 3 for a record
 command, locator recall or effect patch, which the recorder cannot confirm, and otherwise with 1.
 
-    vsctl status                 vsctl set t3 level 100
-    vsctl --json status          vsctl set i1 pan 64
-    vsctl watch                  vsctl arm t3
-    vsctl transport play         vsctl transport record --yes
-    vsctl recall 2               vsctl store 2 --yes
-    vsctl meters on              vsctl read
-    vsctl status t3              vsctl set t3 low-gain 70
-    vsctl set i2 fx1-switch post vsctl set t3 insert1-send -6
-    vsctl set t5 bus3 on         vsctl set t3 take 2
-    vsctl routes save live       vsctl routes restore live --yes
-    vsctl mix save rough         vsctl mix restore rough --yes
-    vsctl recorder               vsctl recorder rename "Scratch 2" --yes
-    vsctl sync mtc --yes         vsctl sync clock --yes
-    vsctl fx 1                   vsctl fx 1 set "Reverb: Effect Level" 40
-    vsctl effects                vsctl fx 1 algorithm 14 --yes
-    vsctl fx 1 return 90         vsctl fx 1 patch 12 --yes
-    vsctl audio show t1v1        vsctl audio wave t1v1 0 1:30
-    vsctl audio undo --yes       vsctl audio copy t1v1 0 12.5 t2v1 1:00 --yes
-    vsctl song                   vsctl song open "First take" --yes
-    vsctl song tempo 137         vsctl song add 2 3.1 C4 12 90
-    vsctl song notes 2 3         vsctl song remove 2 3.1 C4
-    vsctl song play              vsctl song port 2 "D-20 MIDI 1"
-    vsctl song save              vsctl song keyboard recorder
-    vsctl song keyboard-channel 9      vsctl song keyboard-channel as-played
-    vsctl surface "MIDI Mix MIDI 1"    vsctl surface none
-    vsctl mikro                  vsctl mikro off
+    isobrontctl status                 isobrontctl set t3 level 100
+    isobrontctl --json status          isobrontctl set i1 pan 64
+    isobrontctl watch                  isobrontctl arm t3
+    isobrontctl transport play         isobrontctl transport record --yes
+    isobrontctl recall 2               isobrontctl store 2 --yes
+    isobrontctl meters on              isobrontctl read
+    isobrontctl status t3              isobrontctl set t3 low-gain 70
+    isobrontctl set i2 fx1-switch post isobrontctl set t3 insert1-send -6
+    isobrontctl set t5 bus3 on         isobrontctl set t3 take 2
+    isobrontctl routes save live       isobrontctl routes restore live --yes
+    isobrontctl mix save rough         isobrontctl mix restore rough --yes
+    isobrontctl recorder               isobrontctl recorder rename "Scratch 2" --yes
+    isobrontctl sync mtc --yes         isobrontctl sync clock --yes
+    isobrontctl fx 1                   isobrontctl fx 1 set "Reverb: Effect Level" 40
+    isobrontctl effects                isobrontctl fx 1 algorithm 14 --yes
+    isobrontctl fx 1 return 90         isobrontctl fx 1 patch 12 --yes
+    isobrontctl audio show t1v1        isobrontctl audio wave t1v1 0 1:30
+    isobrontctl audio undo --yes       isobrontctl audio copy t1v1 0 12.5 t2v1 1:00 --yes
+    isobrontctl song                   isobrontctl song open "First take" --yes
+    isobrontctl song tempo 137         isobrontctl song add 2 3.1 C4 12 90
+    isobrontctl song notes 2 3         isobrontctl song remove 2 3.1 C4
+    isobrontctl song play              isobrontctl song port 2 "D-20 MIDI 1"
+    isobrontctl song save              isobrontctl song keyboard recorder
+    isobrontctl song keyboard-channel 9      isobrontctl song keyboard-channel as-played
+    isobrontctl surface "MIDI Mix MIDI 1"    isobrontctl surface none
+    isobrontctl mikro                  isobrontctl mikro off
 
 The `song` commands need the window to be open: it keeps the song. Places are
 bar, beat and tick, `3`, `3.2` or `3.2.12`; a note's length is in ticks, 24 to
@@ -287,7 +302,7 @@ whether the Maschine Mikro is used, and prints the page that its display is to
 show. The display itself has it a moment later.
 
 Programs under the same user account can send one JSON object per line to
-`$XDG_RUNTIME_DIR/vs-studio/control.sock`. Use `{"ask":"state"}` for a snapshot
+`$XDG_RUNTIME_DIR/isobront/control.sock`. Use `{"ask":"state"}` for a snapshot
 or `{"ask":"watch"}` to follow changes. The request `{"ask":"show_tracker"}`
 brings up Tracker in the MIDI owner's window. The reply is `{"tracker":true}`
 when a window accepts the request. This leaves transport alone.
@@ -297,8 +312,8 @@ returns its number. States whose `commands` is at least that number include it.
 During a Tracker pass you can still adjust track levels, pan and FX send levels.
 The window that owns MIDI handles the synchronized recording confirmation.
 
-`vsctl status` waits up to 15 seconds for the recorder to answer and ends with
-code 1 when it does not. `vsctl status --now` prints at once what is known, and
+`isobrontctl status` waits up to 15 seconds for the recorder to answer and ends with
+code 1 when it does not. `isobrontctl status --now` prints at once what is known, and
 which state the connection is in (`link` in the JSON: `lost`, `connecting`,
 `online` or `silent`): of use while the window is open, which has asked the
 recorder already. The `atari` mod's `/atari vs linux` reads the window so.
@@ -309,23 +324,23 @@ added or that a song is too long for the Atari, goes to the error output.
 
 ## Record into this computer
 
-`vsctl capture` records channels of an audio input into one 24-bit WAV file
+`isobrontctl capture` records channels of an audio input into one 24-bit WAV file
 each. It needs neither the window nor the recorder, and sends nothing to it.
 
-    vsctl capture inputs
-    vsctl capture take --input hw:CARD=PCH,DEV=2 --rate 44100 --song Jungle
-    vsctl capture take --input hw:CARD=USB,DEV=0 --channels 1,2,5 --names Kick,Snare,Bass
-    vsctl capture list Jungle
+    isobrontctl capture inputs
+    isobrontctl capture take --input hw:CARD=PCH,DEV=2 --rate 44100 --song Jungle
+    isobrontctl capture take --input hw:CARD=USB,DEV=0 --channels 1,2,5 --names Kick,Snare,Bass
+    isobrontctl capture list Jungle
 
 Ctrl+C ends a take, and `--seconds` does so by itself. The rate is that of the
 song on the recorder; a digital input has to follow the recorder's clock. The
-files are in `~/.local/share/vs-studio/recordings/SONG/take-001`, `take-002`
+files are in `~/.local/share/isobront/recordings/SONG/take-001`, `take-002`
 and so on, with a note `take.json` beside them. A take never replaces another,
 and none is deleted here.
 
 Lost sound is always told. When this computer or its disk was too slow, silence
 of the same length takes the place of what is missing, and the take says where
-and how long. `vsctl` then ends with code 1. It also does when a take was cut
+and how long. `isobrontctl` then ends with code 1. It also does when a take was cut
 off, when it is nothing but digital silence, and when the input runs at another
 rate than the one asked for, which a take of less than 4 seconds may not show.
 The files are kept in every case. `capture list` shows these faults again later.
@@ -342,24 +357,24 @@ source to its digital input.
 
 ## Without a recorder
 
-Run `vs-studio --offline` for the local Tracker with no MIDI connection.
+Run `isobront --offline` for the local Tracker with no MIDI connection.
 Stop playback and click **Connect VS-1680** to keep editing in the same window
-with live control. **Tracker with VS-1680** or `vs-studio --tracker` opens the
+with live control. **Tracker with VS-1680** or `isobront --tracker` opens the
 connected Tracker, using the existing MIDI window when one is active.
 For the complete mixer against the virtual recorder, use two pipes.
 
     ../conformance/recorder_pipe.py --rx /tmp/vs-rx --tx /tmp/vs-tx &
-    vs-studio --pipes /tmp/vs-tx /tmp/vs-rx
+    isobront --pipes /tmp/vs-tx /tmp/vs-rx
 
 ## Code
 
 | Crate | Holds |
 |---|---|
-| `vs-proto` | messages and registers; no I/O |
-| `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
-| `vs-link` | MIDI port, the Mikro's USB device, control socket, the thread that runs the engine |
-| `vsctl`, `vs-studio` | command line and window |
-| `vs-tracker` | tracker steps, songs as text (`text`), a kit and a song in numbers (`sounds`, `report`), sample playback, ALSA output, WAV export and recording (`capture`) |
+| `isobront-proto` | messages and registers; no I/O |
+| `isobront-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
+| `isobront-link` | MIDI port, the Mikro's USB device, control socket, the thread that runs the engine |
+| `isobrontctl`, `isobront` | command line and window |
+| `isobront-tracker` | tracker steps, songs as text (`text`), a kit and a song in numbers (`sounds`, `report`), sample playback, ALSA output, WAV export and recording (`capture`) |
 
 `../conformance/build.py` runs the Atari sources and writes down what they send;
 `cargo test` compares this port with that. Run both after changing either port.
@@ -376,10 +391,10 @@ do that. A change that is refused is wrong: do not change a rule to pass.
 Tracker hardware recording and clock lock are pending on the Linux Mac Pro.
 
 Recording into this computer was tried on ALSA's file input and in real time
-on the kernel's loopback card (`crates/vsctl/tests/loopback.rs`). It was not
+on the kernel's loopback card (`crates/isobrontctl/tests/loopback.rs`). It was not
 tried with an audio interface, a digital signal, a Mac Pro or a power cut.
 
-Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
+Nothing of the Atari version is known to be missing here. `isobrontctl` cannot copy, paste
 or clear a bar of the song, and it cannot choose the Tracker's kit or what its
 tracks play on: `song open` only brings the kit noted for the song. The notes for
 an instrument were measured against the sound of the computer inside the computer
@@ -425,7 +440,7 @@ Known limits:
   the song, as on the Atari. A song saved in that tick has the note with no
   length too: a key that is held has its release at the place that plays.
 - Two notes of one key on one channel that start on the same tick (from
-  `vsctl song add` or a file) read as one note of no length and one that ends
+  `isobrontctl song add` or a file) read as one note of no length and one that ends
   at the first release. Taking both out leaves the later release in the bar,
   because a note is taken out up to the next strike of its key, as on the
   Atari, and the bar no longer counts as empty.
@@ -442,7 +457,7 @@ Known limits:
 - The MIDImix has no motors. After another song, another bank, or a change
   made in the window or at the recorder, a control has to pass the new value
   before it moves it again.
-- When VS Studio is killed instead of closed, the lamps of the MIDImix stay as
+- When Isobront is killed instead of closed, the lamps of the MIDImix stay as
   they were until it starts again.
 - A MIDImix whose numbers were changed with Akai's editor does other things
   than its labels say, or nothing.
@@ -489,8 +504,8 @@ Known limits:
   for it, is not asked again until it is plugged in again.
 - A Mikro can stop answering requests while its pads still report: a request
   with too little room for the answer does that to it (measured, see
-  `HARDWARE.md`). VS Studio leaves room for its longest report, so its own
-  requests do not. If another program did it, VS Studio says "The Maschine
+  `HARDWARE.md`). Isobront leaves room for its longest report, so its own
+  requests do not. If another program did it, Isobront says "The Maschine
   Mikro stopped working" with a protocol error, again and again. It cannot
   reset the port. Pull the Mikro's plug and put it in again.
 - ENTER is the exception: one that is found down is no yes, in a report and
@@ -528,7 +543,7 @@ Known limits:
   looked for again every second. The SESSION page names one that ends within
   three seconds after it was opened.
 - A Mikro is used by the window that has the recorder's connection, or by the
-  offline window. `vsctl` without a window leaves it alone.
+  offline window. `isobrontctl` without a window leaves it alone.
 - With PAD MODE off, PLAY goes by what the program last heard of its own
   output. When the song here ends by itself at the moment of a press, that
   press starts nothing, and the next one is for the recorder. When PLAY is
@@ -538,7 +553,7 @@ Known limits:
   under the same name. A display has to come back with the same name and on the
   same connection. This was tried with files and a model of the desktop in the
   place of outputs, not with a plug that was pulled. What the desktop does with
-  an output that is open while its display is unplugged is not known: VS Studio
+  an output that is open while its display is unplugged is not known: Isobront
   names that display only when the output then fails or stalls.
 - One direction of the gamepad counts at a time. Up or down that comes while
   left or right is held, or the other way round, counts for nothing until it
@@ -550,7 +565,7 @@ Known limits:
   when that input is Stop. The Atari has a page of its own for the map.
 - A recall of a mix in the window takes as long as the read of the mixer
   before it. A second yes during that read takes the place of the first
-  recall without a word. `vsctl mix restore` reads and sends within some
+  recall without a word. `isobrontctl mix restore` reads and sends within some
   milliseconds: a recorder exchanged in between gets the mix. "Sent from
   elsewhere" is also said of a change that an earlier run of the window sent.
 - A take that changes nothing is no step to undo, but it empties what could be
@@ -566,14 +581,14 @@ Known limits:
 - Of two song files whose names differ only in the case of the ending
   (`Take.MID`, `Take.Mid`), the list shows one and the one with capitals opens.
 - The recorder closes every answer about audio with the same message that
-  confirms an edit. VS Studio counts the closings it is owed and holds an edit
+  confirms an edit. Isobront counts the closings it is owed and holds an edit
   back while one is out. A closing of an answer kind it has not seen closed
   before is waited for 500 ms; one that comes later than that, in the moment
   after an edit left, would be taken for the edit's confirmation.
 - An answer to an edit that comes sooner than a MIDI cable can carry the edit
   (0.32 ms a byte) is not believed. A software recorder on a faster link has
   to wait that long, as the model in `conformance/recorder_pipe.py` does.
-- `vsctl audio wave` leaves out the last part of a span that ends within one
+- `isobrontctl audio wave` leaves out the last part of a span that ends within one
   step of the highest place the recorder has, about 27 hours in.
 - An edit goes out only after the recorder showed its song once and the same
   position twice. That it asks for the song again first is not covered by a

@@ -2,24 +2,24 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Every task also needs the sections "The text form", "The faults" and "Commands and exit codes".
 
-**Goal:** An AI agent or a person writes a whole Tracker song as one text file, and commands of `vs-tracker` say what is wrong in which line, make the song file, and put the song into the library with its kit.
+**Goal:** An AI agent or a person writes a whole Tracker song as one text file, and commands of `isobront-tracker` say what is wrong in which line, make the song file, and put the song into the library with its kit.
 
-**Architecture:** The new module `text` of the crate `vs-tracker` reads and writes the text form. It makes notes with the page's `Step::strikes` and reads songs with the page's `Pattern::read`, and a test lets the page write the same songs, so the text and the page cannot disagree. The commands are a module of the program, `tools`. `vs-tracker` gets the crate `vs-link` for the library, the folder of the kits and the rule for names.
+**Architecture:** The new module `text` of the crate `isobront-tracker` reads and writes the text form. It makes notes with the page's `Step::strikes` and reads songs with the page's `Pattern::read`, and a test lets the page write the same songs, so the text and the page cannot disagree. The commands are a module of the program, `tools`. `isobront-tracker` gets the crate `isobront-link` for the library, the folder of the kits and the rule for names.
 
-**Tech Stack:** Rust 1.99 (pinned), clap 4, serde_json, the crates `vs-engine`, `vs-link`, `vs-tracker`, `vs-studio`. No new external crate.
+**Tech Stack:** Rust 1.99 (pinned), clap 4, serde_json, the crates `isobront-engine`, `isobront-link`, `isobront-tracker`, `isobront`. No new external crate.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-tracker-songs-agents-contest-design.md`, Part 2: the commands `guide`, `text`, `check`, `build`, `save`, and `export` and `play` with the text form. The commands `kit` and `report` are the plan "Tracker Kit and Report", which is built second because it uses the text form, the way a song is opened and the exit codes of this one.
 
 ## Global Constraints
 
 - No new external crate, no `unsafe`. The build is offline (`cargo ... --offline`).
-- Never change `linux/Cargo.toml`, `linux/crates/vs-engine/tests/model.rs`, `linux/crates/vs-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
+- Never change `linux/Cargo.toml`, `linux/crates/isobront-engine/tests/model.rs`, `linux/crates/isobront-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
 - No expected value of a committed test changes.
-- `vs-tracker` depends on `vs-link` from Task 2 on: one line in `linux/crates/vs-tracker/Cargo.toml` (`vs-link.workspace = true`; the workspace names that path already) and one line in `linux/Cargo.lock` (`"vs-link",` in the entry of `vs-tracker`). `vs-link` depends on `vs-proto`, `vs-engine`, `midir`, `hidapi`, `serde` and `serde_json`, all in the lock file, and not on `vs-tracker`: there is no circle and nothing to fetch. The program `vs-tracker` links the libraries for HID and MIDI from then on, and opens no device with them. Both lines are committed, because `install.sh` builds with `--locked`.
-- `vs-engine` is not changed. A song is made through its public `Deserialize`, which checks the bars, the tempo, and that every event is valid, inside the song and in order.
-- A test opens no real device and plays no sound. A test that starts the program gives it its own folders (`HOME`, `VS_STUDIO_DATA_DIR`, `VS_STUDIO_KITS_DIR`, `XDG_RUNTIME_DIR`) and its own `ALSA_CONFIG_PATH`, in which only the PCM `null` exists, as `tests/live.rs` does.
+- `isobront-tracker` depends on `isobront-link` from Task 2 on: one line in `linux/crates/isobront-tracker/Cargo.toml` (`isobront-link.workspace = true`; the workspace names that path already) and one line in `linux/Cargo.lock` (`"isobront-link",` in the entry of `isobront-tracker`). `isobront-link` depends on `isobront-proto`, `isobront-engine`, `midir`, `hidapi`, `serde` and `serde_json`, all in the lock file, and not on `isobront-tracker`: there is no circle and nothing to fetch. The program `isobront-tracker` links the libraries for HID and MIDI from then on, and opens no device with them. Both lines are committed, because `install.sh` builds with `--locked`.
+- `isobront-engine` is not changed. A song is made through its public `Deserialize`, which checks the bars, the tempo, and that every event is valid, inside the song and in order.
+- A test opens no real device and plays no sound. A test that starts the program gives it its own folders (`HOME`, `ISOBRONT_DATA_DIR`, `ISOBRONT_KITS_DIR`, `XDG_RUNTIME_DIR`) and its own `ALSA_CONFIG_PATH`, in which only the PCM `null` exists, as `tests/live.rs` does.
 - A new test is seen failing first. Every new line is broken on purpose on a copy of the repository, and a test must notice.
-- Done means the seven gates pass on the final tree: `cargo fmt --check`; clippy with 0 warnings; `cargo test --offline --no-fail-fast -p vs-proto -p vs-engine -p vs-link -p vs-tracker -p vsctl`; the same with `-p vs-studio --lib --test window --test tracker` and with `-p vs-studio --bin vs-studio`; `python3 conformance/build.py --check`; `proofgate check` with exit 0.
+- Done means the seven gates pass on the final tree: `cargo fmt --check`; clippy with 0 warnings; `cargo test --offline --no-fail-fast -p isobront-proto -p isobront-engine -p isobront-link -p isobront-tracker -p isobrontctl`; the same with `-p isobront --lib --test window --test tracker` and with `-p isobront --bin isobront`; `python3 conformance/build.py --check`; `proofgate check` with exit 0.
 - The repository is public. Test songs and kits have neutral names ("Night", "Bright", "Soft"). Nothing from a real kits folder.
 - Documents and messages have no em dash. Commits are signed as `Phoenix Agent (music)`, files are staged by name, nobody pushes.
 - On this node every build and test runs on processor socket 1, at low priority, with at most 4 heavy processes over all agents.
@@ -38,7 +38,7 @@ Conditions the spec implies and that are likely to meet a user, most likely firs
 ## The text form
 
 ```
-vs-tracker-song 1
+isobront-song 1
 title Night bus
 tempo 84
 kit My Set / 01-Dark
@@ -68,9 +68,9 @@ The file is UTF-8 text. A line ends with a line feed, with or without a carriage
 
 | Part | Rule |
 |---|---|
-| First line | `vs-tracker-song 1`, before everything but empty lines and comments. The number is the version of the form. |
+| First line | `isobront-song 1`, before everything but empty lines and comments. The number is the version of the form. |
 | `title TEXT` | At most once. The name under which `save` stores the song. The rest of the line without spaces at its ends, by the store's own rule for names: not empty, at most 60 bytes, no `/`, no control character, no dot in front. |
-| `tempo N` | Exactly once. A whole number from 30 to 250 (`vs_engine::TEMPI`). |
+| `tempo N` | Exactly once. A whole number from 30 to 250 (`isobront_engine::TEMPI`). |
 | `kit TEXT` | At most once. A name as the Kit list shows it (`Factory kit` is the built-in one), or a folder that begins at the root. Without this line: the built-in kit. |
 | `pattern NAME` | One bar with all eight lanes. NAME: 1 to 24 letters, digits, `-` and `_` (ASCII), once in a song. |
 | `pattern NAME lanes LANE ...` | One bar with these lanes only, in this order. The names are `Kick Snare Hats Break Sub Reese Keys Air`, each at most once. |
@@ -84,7 +84,7 @@ A cell is `.` for nothing, or a key with options behind it and no space inside:
 
 | Piece | Meaning | Range | Left out |
 |---|---|---|---|
-| key | `C4`, `F#3`, `Bb3`: what `vs_engine::key_named` takes. C4 is key 60 | C-1 to G9 | not possible |
+| key | `C4`, `F#3`, `Bb3`: what `isobront_engine::key_named` takes. C4 is key 60 | C-1 to G9 | not possible |
 | slice | In the lane Break in place of a key: `S01` to `S16` forward (keys 60 to 75), `R01` to `R16` backwards (76 to 91), as the page names them. `S1` is taken too. Any other key is written by its name | | not possible |
 | `/N` | velocity | 1 to 127 | 104 |
 | `~N` | gate in ticks, 6 to a row, 24 to a beat | 1 to 95 | 5 |
@@ -106,7 +106,7 @@ A fault is a line number and a sentence. All are sentences of the form below; th
 
 | Where | Sentence |
 |---|---|
-| the first line that means something | `a song begins with the line "vs-tracker-song 1".` Nothing below is read. |
+| the first line that means something | `a song begins with the line "isobront-song 1".` Nothing below is read. |
 | any line | `this line is not UTF-8 text.` Nothing below is read. |
 | before `order` | `"WORD" begins no line of a song. The lines begin with title, tempo, kit, pattern and order.` |
 | before `order` | `this row belongs to no pattern: a pattern has 16 rows, 01 to 16, below its line "pattern NAME".` For a line that begins with a digit. |
@@ -151,19 +151,19 @@ SONG is `jungle`, `triphop`, a MIDI file (it begins with `MThd`) or a song text 
 
 | Command | On the output | Files |
 |---|---|---|
-| `vs-tracker guide` | the guide | |
-| `vs-tracker text SONG` | the song in the text form. The title and the kit of a text are kept; a MIDI file has neither, so there is no such line | |
-| `vs-tracker check FILE` | `Valid. 32 bars at 84 BPM, 912 of 4096 events.` and the notes, or the faults | |
-| `vs-tracker build FILE OUT.MID [--yes]` | `OUT.MID: 32 bars at 84 BPM, 912 of 4096 events.` | OUT.MID |
-| `vs-tracker save FILE [--name NAME] [--yes]` | `Saved PATH with the kit KIT.` | the song and its kit note in the library |
-| `vs-tracker export SONG FOLDER`, `play SONG` | as today | as today |
+| `isobront-tracker guide` | the guide | |
+| `isobront-tracker text SONG` | the song in the text form. The title and the kit of a text are kept; a MIDI file has neither, so there is no such line | |
+| `isobront-tracker check FILE` | `Valid. 32 bars at 84 BPM, 912 of 4096 events.` and the notes, or the faults | |
+| `isobront-tracker build FILE OUT.MID [--yes]` | `OUT.MID: 32 bars at 84 BPM, 912 of 4096 events.` | OUT.MID |
+| `isobront-tracker save FILE [--name NAME] [--yes]` | `Saved PATH with the kit KIT.` | the song and its kit note in the library |
+| `isobront-tracker export SONG FOLDER`, `play SONG` | as today | as today |
 
 What was asked for is on the output, everything else on the error output. A fault is printed as `FILE:LINE: SENTENCE`, a note as `FILE:LINE: note: SENTENCE`. `check` prints its faults on the output, because they were asked for; the other commands print them on the error output. At most 50 faults are printed, then `50 of N faults are shown.`
 
 | Code | Meaning |
 |---|---|
 | 0 | Done. For `check`: the song is valid. |
-| 1 | Not done. `vs-tracker: REASON` is on the error output. `build` and `save` wrote nothing, except where the message begins with "Saved". |
+| 1 | Not done. `isobront-tracker: REASON` is on the error output. `build` and `save` wrote nothing, except where the message begins with "Saved". |
 | 2 | The command line is not understood (clap). |
 | 3 | The song text has faults. Nothing was written, and no output was opened. |
 
@@ -174,12 +174,12 @@ What was asked for is on the output, everything else on the error output. A faul
 ### Task 1: A song text is read into a song
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/text.rs`
-- Modify: `linux/crates/vs-tracker/src/lib.rs` (`pub mod text;`)
-- Test: `linux/crates/vs-tracker/tests/text.rs`
+- Create: `linux/crates/isobront-tracker/src/text.rs`
+- Modify: `linux/crates/isobront-tracker/src/lib.rs` (`pub mod text;`)
+- Test: `linux/crates/isobront-tracker/tests/text.rs`
 
 **Interfaces:**
-- Consumes: `vs_engine::{Event, Song, Note, TICKS_PER_BAR, key_named}`, `vs_tracker::{LANES, Step}`, `Step::strikes`, `Step::brush`.
+- Consumes: `isobront_engine::{Event, Song, Note, TICKS_PER_BAR, key_named}`, `isobront_tracker::{LANES, Step}`, `Step::strikes`, `Step::brush`.
 - Produces:
 
 ```rust
@@ -211,7 +211,7 @@ This task reads a text without faults. A text with a fault gives `Err` with at l
 /// A pattern of 16 rows. `head` stands behind "pattern ". `cells`: the row from 1, the place in
 /// the row from 0, the cell. Every other cell is a dot.
 fn pattern(head: &str, lanes: usize, cells: &[(usize, usize, &str)]) -> String;
-/// "vs-tracker-song 1", "tempo 120", the patterns, "order" and its lines, without empty lines.
+/// "isobront-song 1", "tempo 120", the patterns, "order" and its lines, without empty lines.
 /// So the first pattern stands in line 3 and its row N in line 3 + N; with one pattern, "order"
 /// is line 20 and the first line of the order 21.
 fn song(patterns: &[String], order: &str) -> String;
@@ -256,7 +256,7 @@ fn comments_empty_lines_tabs_and_line_ends_change_nothing() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test text`
+Run: `cargo test --offline -p isobront-tracker --test text`
 Expected: does not compile (no module `text`). With `read` that gives `Err(vec![])`: all three fail at `unwrap()`.
 
 - [ ] **Step 3: Implement `read` in `text.rs`**
@@ -265,7 +265,7 @@ Notes come from `Step::strikes`. The events are sorted by `(tick, status, key, v
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`src/text.rs`, `src/lib.rs`, `tests/text.rs`): "Tracker: a song can be read from a text"
@@ -273,12 +273,12 @@ Expected: all pass.
 ### Task 2: Every fault of a line is told with its line
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/text.rs`, `linux/crates/vs-tracker/Cargo.toml`, `linux/Cargo.lock`
-- Modify: `linux/crates/vs-link/src/files.rs` (`Folder::file`, `SongFiles`)
-- Test: `linux/crates/vs-tracker/tests/text.rs`, `linux/crates/vs-link/tests/files.rs`
+- Modify: `linux/crates/isobront-tracker/src/text.rs`, `linux/crates/isobront-tracker/Cargo.toml`, `linux/Cargo.lock`
+- Modify: `linux/crates/isobront-link/src/files.rs` (`Folder::file`, `SongFiles`)
+- Test: `linux/crates/isobront-tracker/tests/text.rs`, `linux/crates/isobront-link/tests/files.rs`
 
 **Interfaces:**
-- Produces: the sentences of the table "The faults", all but those marked (song), and in `vs-link`:
+- Produces: the sentences of the table "The faults", all but those marked (song), and in `isobront-link`:
 
 ```rust
 impl SongFiles {
@@ -292,7 +292,7 @@ impl SongFiles {
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-// vs-link/tests/files.rs
+// isobront-link/tests/files.rs
 #[test]
 fn a_name_is_checked_by_the_rule_that_saves() {
     // files: SongFiles in a temp folder
@@ -306,7 +306,7 @@ fn a_name_is_checked_by_the_rule_that_saves() {
     }
 }
 
-// vs-tracker/tests/text.rs
+// isobront-tracker/tests/text.rs
 /// The faults of a text as (line, sentence).
 fn faults(text: &str) -> Vec<(usize, String)>;
 
@@ -351,7 +351,7 @@ fn every_fault_of_a_line_has_its_sentence() {
 #[test]
 fn an_answer_that_is_not_only_a_song_has_one_fault() {
     let good = song(&[pattern("a", 8, &[(1, 0, "C4")])], "1 a");
-    let begins = "a song begins with the line \"vs-tracker-song 1\".".to_owned();
+    let begins = "a song begins with the line \"isobront-song 1\".".to_owned();
     for (text, line) in [
         (format!("Here is the song:\n{good}"), 1),
         (format!("\n```\n{good}```\n"), 2),
@@ -378,26 +378,26 @@ fn a_pattern_that_plays_in_no_bar_is_noted() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-link --test files -- a_name_is` and `cargo test --offline -p vs-tracker --test text`
+Run: `cargo test --offline -p isobront-link --test files -- a_name_is` and `cargo test --offline -p isobront-tracker --test text`
 Expected: the first does not compile (no `check_name`). The others fail at the first sentence they compare.
 
-- [ ] **Step 3: Implement `check_name`, add `vs-link.workspace = true` to `vs-tracker/Cargo.toml`, and tell the faults in `read`**
+- [ ] **Step 3: Implement `check_name`, add `isobront-link.workspace = true` to `isobront-tracker/Cargo.toml`, and tell the faults in `read`**
 
 - [ ] **Step 4: Run the tests of both crates and look at the lock file**
 
-Run: `cargo test --offline -p vs-link -p vs-tracker`, then `cargo build --offline --locked -p vs-tracker`, then `git diff linux/Cargo.lock`
-Expected: all pass; the build ends with 0; the lock file has one more line, ` "vs-link",`, and no other change.
+Run: `cargo test --offline -p isobront-link -p isobront-tracker`, then `cargo build --offline --locked -p isobront-tracker`, then `git diff linux/Cargo.lock`
+Expected: all pass; the build ends with 0; the lock file has one more line, ` "isobront-link",`, and no other change.
 
 - [ ] **Step 5: Commit** (`text.rs`, `Cargo.toml` of the crate, `Cargo.lock`, `files.rs`, both test files): "Tracker: a song text says what is wrong in which line"
 
 ### Task 3: The rules of the whole song are the page's
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/text.rs`
-- Test: `linux/crates/vs-tracker/tests/text.rs`
+- Modify: `linux/crates/isobront-tracker/src/text.rs`
+- Test: `linux/crates/isobront-tracker/tests/text.rs`
 
 **Interfaces:**
-- Consumes: `vs_tracker::edit`, `vs_engine::{Engine, Command, SongCommand}` in the test only.
+- Consumes: `isobront_tracker::edit`, `isobront_engine::{Engine, Command, SongCommand}` in the test only.
 - Produces: the sentences marked (song).
 
 A note may end at the tick where the same key begins again; it may not end later. The page takes such notes when they are written from the first row to the last, and Trip hop 84 has 104 of them. A note must end before the last tick of the song is over: start + gate is at most the end of the song minus 1. A note of another key may be cut by the next note of its lane.
@@ -458,7 +458,7 @@ fn the_text_and_the_page_take_the_same_songs() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test text`
+Run: `cargo test --offline -p isobront-tracker --test text`
 Expected: the first two fail because no fault is told; the third stops at a song that the page refuses.
 
 - [ ] **Step 3: Implement the four rules**
@@ -467,7 +467,7 @@ The bars of the order are laid out with the line and the cell of each note. For 
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`text.rs`, `tests/text.rs`): "Tracker: a song text is checked by the rules of the page"
@@ -475,8 +475,8 @@ Expected: all pass.
 ### Task 4: A song is written as text
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/text.rs`
-- Test: `linux/crates/vs-tracker/tests/text.rs`
+- Modify: `linux/crates/isobront-tracker/src/text.rs`
+- Test: `linux/crates/isobront-tracker/tests/text.rs`
 
 **Interfaces:**
 - Consumes: `Pattern::read`, `Song::too_big_for_atari`, `key_name`.
@@ -509,7 +509,7 @@ fn a_song_is_written_in_one_form() {
     // Bars 1 and 2: Kick C4 in row 1, Hats C4/70*3 in row 5. Bar 3 is empty. Bar 4: Break R16+2
     // in row 3, Sub Db2/90~11 in row 1. Tempo 84. The whole text, compared as one string:
     let rows = |first: &str| /* the other rows, dots at the places of `first` */;
-    // vs-tracker-song 1
+    // isobront-song 1
     // tempo 84
     //
     // pattern bar1 lanes Kick Hats
@@ -549,14 +549,14 @@ fn what_the_text_cannot_hold_is_refused_with_its_place() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test text -- built_in written_in comes_back cannot_hold`
+Run: `cargo test --offline -p isobront-tracker --test text -- built_in written_in comes_back cannot_hold`
 Expected: does not compile (no `write`). With `write` that gives an empty text: each fails at its first comparison.
 
 - [ ] **Step 3: Implement `write`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`text.rs`, `tests/text.rs`): "Tracker: a song can be written as text and comes back the same"
@@ -564,9 +564,9 @@ Expected: all pass.
 ### Task 5: The commands `text`, `check` and `build`, and the text form in `export` and `play`
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/tools.rs` (a module of the program)
-- Modify: `linux/crates/vs-tracker/src/main.rs`
-- Test: `linux/crates/vs-tracker/tests/tools.rs`
+- Create: `linux/crates/isobront-tracker/src/tools.rs` (a module of the program)
+- Modify: `linux/crates/isobront-tracker/src/main.rs`
+- Test: `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
 - Consumes: `text::{read, write, Fault}`.
@@ -611,7 +611,7 @@ fn check_says_valid_or_every_fault_with_file_and_line() {
     assert_eq!((code, out.lines().count(), err.as_str()), (3, 2, ""));
     assert!(out.starts_with(&format!("{bad}:5: Kick \"H4\": ")));
     // a pattern in no bar: code 0, "Valid. ..." and "FILE:20: note: the pattern "b" plays in no bar."
-    // no such file: code 1, "vs-tracker: " with the path on the error output
+    // no such file: code 1, "isobront-tracker: " with the path on the error output
     // "check" without a file: code 2
 }
 
@@ -657,27 +657,27 @@ fn a_reader_that_has_seen_enough_is_no_error() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test tools`
+Run: `cargo test --offline -p isobront-tracker --test tools`
 Expected: each fails with code 2 in the place of its own, because clap does not know the commands, or takes the text for a MIDI file with code 1 ("This is not a MIDI file.").
 
 - [ ] **Step 3: Implement `tools.rs`, and let `export` and `play` open their song with `open`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
-- [ ] **Step 5: Commit** (`tools.rs`, `main.rs`, `tests/tools.rs`): "vs-tracker: text, check and build, and songs as text in export and play"
+- [ ] **Step 5: Commit** (`tools.rs`, `main.rs`, `tests/tools.rs`): "isobront-tracker: text, check and build, and songs as text in export and play"
 
 ### Task 6: The kit that a song text names
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/kit.rs`, `linux/crates/vs-tracker/src/lib.rs`, `linux/crates/vs-tracker/src/tools.rs`, `linux/crates/vs-tracker/src/main.rs`
-- Modify: `linux/crates/vs-studio/src/tracker/kits.rs` (its constant `FACTORY` becomes the shared one)
-- Test: `linux/crates/vs-tracker/tests/kits.rs`, `linux/crates/vs-tracker/tests/tools.rs`
+- Modify: `linux/crates/isobront-tracker/src/kit.rs`, `linux/crates/isobront-tracker/src/lib.rs`, `linux/crates/isobront-tracker/src/tools.rs`, `linux/crates/isobront-tracker/src/main.rs`
+- Modify: `linux/crates/isobront/src/tracker/kits.rs` (its constant `FACTORY` becomes the shared one)
+- Test: `linux/crates/isobront-tracker/tests/kits.rs`, `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
-- Consumes: `kit_folders`, `Kit::load`, `vs_link::kits_folder()`.
+- Consumes: `kit_folders`, `Kit::load`, `isobront_link::kits_folder()`.
 - Produces:
 
 ```rust
@@ -734,29 +734,29 @@ fn a_kit_that_is_not_there_stops_what_needs_its_sounds() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test kits --test tools -- kit`
+Run: `cargo test --offline -p isobront-tracker --test kits --test tools -- kit`
 Expected: the first does not compile. With `kit_named` that gives `Ok(None)`: the first fails at its first name, the second at `voices` (the built-in sounds), the third at the code 0 of `export`.
 
 - [ ] **Step 3: Implement `kit_named` and `choose`, use them in every command, and use `FACTORY_KIT` in the window**
 
 - [ ] **Step 4: Run the tests of the crate and of the window's kits**
 
-Run: `cargo test --offline -p vs-tracker` and `cargo test --offline -p vs-studio --test tracker -- kit`
+Run: `cargo test --offline -p isobront-tracker` and `cargo test --offline -p isobront --test tracker -- kit`
 Expected: all pass.
 
-- [ ] **Step 5: Commit** (`kit.rs`, `lib.rs`, `tools.rs`, `main.rs`, `vs-studio/src/tracker/kits.rs`, both test files): "vs-tracker: a song text names its kit"
+- [ ] **Step 5: Commit** (`kit.rs`, `lib.rs`, `tools.rs`, `main.rs`, `isobront/src/tracker/kits.rs`, both test files): "isobront-tracker: a song text names its kit"
 
 ### Task 7: `save` puts the song into the library with its kit note
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/tools.rs`, `linux/crates/vs-tracker/src/main.rs`
-- Test: `linux/crates/vs-tracker/tests/tools.rs`
+- Modify: `linux/crates/isobront-tracker/src/tools.rs`, `linux/crates/isobront-tracker/src/main.rs`
+- Test: `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
-- Consumes: `vs_link::{SongFiles, KitNote}`: `SongFiles::open()`, `holds`, `save(name, &song, false)`, `note_kit(name, Some(&note))`; `choose` (Task 6).
+- Consumes: `isobront_link::{SongFiles, KitNote}`: `SongFiles::open()`, `holds`, `save(name, &song, false)`, `note_kit(name, Some(&note))`; `choose` (Task 6).
 - Produces: the command `save FILE [--name NAME] [--yes]`.
 
-The name is `--name`, else the title. The kit is loaded before anything is written. The song is saved, then the note: `KitNote::Folder` with the whole path, or `KitNote::BuiltIn`. Mixer moves are off, because the text has none. The sentences: `Saved PATH with the kit KIT.`; `The song has no name. Add a line "title NAME" or use --name NAME.`; `Another song is saved as NAME. Add --yes to replace it.` as `vsctl` says it; `Saved PATH. The kit of "NAME" is not noted: REASON` with code 1, the second half in the words of the store. A kit folder whose path is not one line of text cannot be noted, so it is refused before anything is written: `The folder of the kit is not one line of text, so the library cannot note it.`
+The name is `--name`, else the title. The kit is loaded before anything is written. The song is saved, then the note: `KitNote::Folder` with the whole path, or `KitNote::BuiltIn`. Mixer moves are off, because the text has none. The sentences: `Saved PATH with the kit KIT.`; `The song has no name. Add a line "title NAME" or use --name NAME.`; `Another song is saved as NAME. Add --yes to replace it.` as `isobrontctl` says it; `Saved PATH. The kit of "NAME" is not noted: REASON` with code 1, the second half in the words of the store. A kit folder whose path is not one line of text cannot be noted, so it is refused before anything is written: `The folder of the kit is not one line of text, so the library cannot note it.`
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -797,28 +797,28 @@ fn a_kit_that_cannot_be_noted_is_told_after_the_song_is_saved() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test tools -- save noted`
+Run: `cargo test --offline -p isobront-tracker --test tools -- save noted`
 Expected: each fails with code 2, because clap does not know `save`.
 
 - [ ] **Step 3: Implement `save`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
-- [ ] **Step 5: Commit** (`tools.rs`, `main.rs`, `tests/tools.rs`): "vs-tracker: save puts a song text into the library"
+- [ ] **Step 5: Commit** (`tools.rs`, `main.rs`, `tests/tools.rs`): "isobront-tracker: save puts a song text into the library"
 
 ### Task 8: The guide, the documents, the gates, the breaks, the install
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/guide.md` (the program holds it with `include_str!`)
-- Modify: `linux/crates/vs-tracker/src/tools.rs`, `linux/crates/vs-tracker/src/main.rs`
+- Create: `linux/crates/isobront-tracker/src/guide.md` (the program holds it with `include_str!`)
+- Modify: `linux/crates/isobront-tracker/src/tools.rs`, `linux/crates/isobront-tracker/src/main.rs`
 - Modify: `tracker/README.md` ("Move a song between machines", "Command line on Linux" and its gaps), `linux/GUIDE.md` (section 11, Files, and a pointer), `linux/README.md` (the table "Code")
-- Test: `linux/crates/vs-tracker/tests/tools.rs`
+- Test: `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
-- Produces: `vs-tracker guide`, which Part 3 puts into every prompt of a contest.
+- Produces: `isobront-tracker guide`, which Part 3 puts into every prompt of a contest.
 
 The guide has these parts, in this order, and nothing else: what a song is (one bar is 16 rows of 6 ticks, 24 ticks a beat, 4/4, one tempo from 30 to 250, at most 128 bars and 4096 events, two for each strike); the eight lanes with the key of their original pitch (`Step::brush`), and how the sampler plays them (one voice a lane: a new note cuts the one before; another key plays the sample faster or slower, so it is also shorter or longer; a slice of the break keeps its pitch and ends with its gate or its slice; the mix has fixed places and a soft limiter); the text form, all of it; the commands of this program that need no sound device, with their exit codes; how a fault looks; one worked example. It gives facts and no advice on style. The example has at least 8 bars and shows each of these at least once: two patterns that play together, `lanes`, a velocity, a gate, a delay, a roll, a slice forward and one backwards, an empty bar, a comment.
 
@@ -829,12 +829,12 @@ The guide has these parts, in this order, and nothing else: what a song is (one 
 fn the_guide_is_true_and_short() {
     let (code, guide, err) = desk.run(&["guide"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    // The example: the text between the only two lines "```" that has "vs-tracker-song 1" first.
+    // The example: the text between the only two lines "```" that has "isobront-song 1" first.
     let read = text::read(example.as_bytes()).unwrap();
     assert!(read.song.bars() >= 8 && read.notes.is_empty() && read.title.is_some());
     // In its cells: "/", "~", "+", "*", "S" and "R"; in its order: "+" and "."; a line "lanes".
     // Every command that `--help` names, but ports, play, listen and help, stands in the guide
-    // as "vs-tracker NAME".
+    // as "isobront-tracker NAME".
     for (lane, name) in LANES.iter().enumerate() {
         let row = format!("| {name} | {} |", if lane == 3 { "S01".into() } else { key_name(ROOTS[lane]) });
         assert!(guide.contains(&row), "{row}");
@@ -848,10 +848,10 @@ fn the_guide_is_true_and_short() {
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `cargo test --offline -p vs-tracker --test tools -- the_guide`
+Run: `cargo test --offline -p isobront-tracker --test tools -- the_guide`
 Expected: fails with code 2.
 
-- [ ] **Step 3: Write the guide and the command, then the documents.** The documents say: a song can be a text file; the commands and the exit codes; that the library is the one of ARRANGE and `vsctl song`; that `export` and `play` take the kit of the text. The sentence "`vs-tracker` takes its kit only from `--kit`" in `tracker/README.md` is no longer true and goes.
+- [ ] **Step 3: Write the guide and the command, then the documents.** The documents say: a song can be a text file; the commands and the exit codes; that the library is the one of ARRANGE and `isobrontctl song`; that `export` and `play` take the kit of the text. The sentence "`isobront-tracker` takes its kit only from `--kit`" in `tracker/README.md` is no longer true and goes.
 - [ ] **Step 4: Run the seven gates on the final tree** and note the counts and the clippy warnings (0).
 - [ ] **Step 5: Break every new line on purpose on copies of the repository**, with the break runner of Part 1 as the model. Each break is noticed by a test, or the test is mended and the break run again.
 - [ ] **Step 6: Have a second reader read the whole change** and mend what it finds, each fault seen failing in a test first. The reader also writes one song by the guide alone and passes on what was not clear.
@@ -869,10 +869,10 @@ The most consequential first.
 6. **`text` refuses notes that it cannot hold and only tells of other events.** Notes are the song. Mixer moves are not part of what an agent writes.
 7. **`text` writes no title and no kit for a MIDI file.** The file holds neither, as the spec says, so the text does not guess.
 8. **`--kit` takes a name of the Kit list too.** The brief of a contest names its kit so, and `kit --kit` of the second plan needs the same.
-9. **`build` replaces no file without `--yes`,** as `save`. The option has the name that `vsctl song save` has.
+9. **`build` replaces no file without `--yes`,** as `save`. The option has the name that `isobrontctl song save` has.
 10. **All 16 rows are written, also empty ones.** A model that loses a row is told so.
-11. **`save` is a command of the crate `vs-tracker`, which depends on `vs-link` now.** The crate also needs the kits folder and the rule for names from there. The other way, a command of `vsctl`, would part the tools over two programs.
-12. **Songs are made through `Deserialize` of `Song`.** It is the public way in, it checks the song, and it keeps the order of the events, which makes the built-in songs come back byte for byte. No change in `vs-engine`.
+11. **`save` is a command of the crate `isobront-tracker`, which depends on `isobront-link` now.** The crate also needs the kits folder and the rule for names from there. The other way, a command of `isobrontctl`, would part the tools over two programs.
+12. **Songs are made through `Deserialize` of `Song`.** It is the public way in, it checks the song, and it keeps the order of the events, which makes the built-in songs come back byte for byte. No change in `isobront-engine`.
 13. **At most 50 faults are printed, and the rules of the whole song wait until every line is read well.** Both keep the answer to an agent short.
 14. **A pattern in no bar is noted.** The spec wants a form that an agent "cannot get wrong without being told".
 15. **`text` makes one pattern for each different bar and finds no layers.** It is the simplest true form. The built-in songs become texts of about 75 and 85 KB.

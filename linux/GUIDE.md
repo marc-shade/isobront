@@ -1,7 +1,7 @@
-# VS Studio for Linux: user guide
+# Isobront for Linux: user guide
 
 This guide is for working with the program. `README.md` is the reference: every
-key, every `vsctl` command, the file formats and the known limits.
+key, every `isobrontctl` command, the file formats and the known limits.
 
 ## 1. Connect
 
@@ -9,9 +9,9 @@ key, every `vsctl` command, the file formats and the known limits.
    recorder MIDI IN, recorder MIDI OUT to interface IN.
 2. On the recorder's MIDI page set SysEx Rx and SysEx Tx to On, and Control
    Change Rx to On.
-3. Start "VS Studio" from the application menu, or type `vs-studio`.
+3. Start "Isobront" from the application menu, or type `isobront`.
 
-VS Studio asks every MIDI interface for a VS-1680 and takes the one that
+Isobront asks every MIDI interface for a VS-1680 and takes the one that
 answers. The Device ID can be any. At the top right a green dot and "VS-1680,
 Device ID 17" show the connection. If the recorder does not answer, the window
 says what to check, and it connects by itself when the recorder is back.
@@ -20,10 +20,10 @@ says what to check, and it connects by itself when the recorder is back.
 
 - Use the bottom buttons or keys `1` through `8` for MIXER, ROUTING,
   V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION and TRACKER in that order.
-- Start `vs-studio --offline` or choose **Open Tracker offline**. Select
+- Start `isobront --offline` or choose **Open Tracker offline**. Select
   **Jungle 172** or **Trip hop 84**. Under **Stereo out** choose **HDMI** and
   check the display name. Use **Scan** after connecting a display.
-  VS Studio keeps the output that you clicked last, its name and its sample
+  Isobront keeps the output that you clicked last, its name and its sample
   rate, and uses them again after a restart. If that output is not there, or
   goes away before you play, the window names it and waits for it. Choose
   another one if you do not want to wait.
@@ -45,7 +45,7 @@ says what to check, and it connects by itself when the recorder is back.
   **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**. Choose one to open
   it. To save, type a name in **Name** and click **Save**. The window says
   `Saved NAME.` It asks first before it replaces the file of another song. The
-  list and **Save** wait while the song plays. ARRANGE and `vsctl song` use the
+  list and **Save** wait while the song plays. ARRANGE and `isobrontctl song` use the
   same songs: there is one library.
 - The list shows the name of the open song, or `Untitled`. It reads the folder
   each time it opens. `Not saved.` beside **Save** means the song has edits that
@@ -78,11 +78,11 @@ says what to check, and it connects by itself when the recorder is back.
   - A window that has not used the Tracker yet has loaded no kit. A **Save** in
     ARRANGE there keeps the song's note, and under a new name the song takes the
     note with it. A song without a note leaves none on a file that it replaces.
-    `vsctl song save` does the same.
+    `isobrontctl song save` does the same.
   - If a note cannot be written or carried, the song is saved without a note,
     and the note of a replaced file does not stay. The Tracker page says
     `Saved NAME. The kit of "NAME" is not noted: REASON`. ARRANGE shows the part
-    from `The kit of "NAME"` on. `vsctl song save` prints `Saved PATH.` and then
+    from `The kit of "NAME"` on. `isobrontctl song save` prints `Saved PATH.` and then
     that part, and ends with code 0. If the older note cannot be taken away
     either, the message says `The note that was there before stays.`
   - The kit is loaded whichever page or command opened the song. If you have
@@ -228,7 +228,7 @@ saved.` here too, and ARRANGE asks before **Open...** or **New** takes it away.
 
 The line at the top of the page tells how a change ended, for example "Sync
 generator MTC: confirmed by the recorder." A change that another program sent,
-such as `vsctl`, is told with "sent from elsewhere".
+such as `isobrontctl`, is told with "sent from elsewhere".
 
 ## 8. Gamepad
 
@@ -243,7 +243,7 @@ right choose the unit or the track. On the other pages the directions do
 nothing. Fire plays, or stops while the recorder or the song goes.
 
 A map file from the Atari disk works here: copy `JOYMAP.CFG` to
-`~/.config/vs-studio/`.
+`~/.config/isobront/`.
 
 To change that, open the SESSION page:
 
@@ -253,7 +253,7 @@ To change that, open the SESSION page:
 3. Press "Save map".
 
 Record from the gamepad asks first, as the `R` key does. The gamepad counts only
-while the VS Studio window has the focus. A game played with the same gamepad
+while the Isobront window has the focus. A game played with the same gamepad
 moves nothing on the recorder.
 
 ## 9. Akai MIDImix
@@ -324,7 +324,7 @@ tracks while it plays. The next PLAY only stops the song, and the display says s
 runs already, PLAY stops the recorder first.
 
 The pads sound through the output under **Stereo out** on the TRACKER page.
-Choose it once. If PAD MODE was on when you closed VS Studio, that output opens
+Choose it once. If PAD MODE was on when you closed Isobront, that output opens
 by itself at the next start, and the pads sound at once.
 
 To record with it:
@@ -372,26 +372,26 @@ program.
 
 | What | Where | Atari file |
 |---|---|---|
-| Songs | `~/.local/share/vs-studio/songs` | MIDI files of the Atari's sequencer |
+| Songs | `~/.local/share/isobront/songs` | MIDI files of the Atari's sequencer |
 | The kit of a saved song | `NAME.kit` beside `NAME.mid` | none |
-| Songs as text | where you keep them. `vs-tracker save FILE` puts one into the songs above | none |
-| Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
-| Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
-| Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, its kit, and whether its song starts again at its end | `~/.config/vs-studio/settings.json` | none |
+| Songs as text | where you keep them. `isobront-tracker save FILE` puts one into the songs above | none |
+| Routings | `~/.local/share/isobront/routing` | `ROUTE1.SYX` |
+| Mixes | `~/.local/share/isobront/mixes` | `VSMIX.SYX` |
+| Gamepad map | `~/.config/isobront/joymap.cfg` | `JOYMAP.CFG` |
+| Ports of the channels, the keyboard and the MIDImix, the keyboard's channel, how the Mikro is used, the Tracker's sound output, its kit, and whether its song starts again at its end | `~/.config/isobront/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`. A kit note has no
 such copy.
 
 ## 12. From a terminal
 
-`vsctl` does most things without the window, and uses the window's connection
-when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
-`vsctl mix save rough`, `vsctl recorder`. The full list is in `README.md`.
+`isobrontctl` does most things without the window, and uses the window's connection
+when it is open. Examples: `isobrontctl status`, `isobrontctl set t3 level 100`,
+`isobrontctl mix save rough`, `isobrontctl recorder`. The full list is in `README.md`.
 
-`vs-tracker` checks, saves, exports and plays Tracker songs that are written as
-text files, by you or by an agent. `vs-tracker guide` tells how such a song is
-written. `vs-tracker kit` and `vs-tracker report SONG` tell in numbers what a kit
+`isobront-tracker` checks, saves, exports and plays Tracker songs that are written as
+text files, by you or by an agent. `isobront-tracker guide` tells how such a song is
+written. `isobront-tracker kit` and `isobront-tracker report SONG` tell in numbers what a kit
 and a song sound like: levels, notes, repeats, and lanes that clash. They measure.
 They do not know whether a song is good. The commands are in [the Tracker's guide](../tracker/README.md#command-line-on-linux).
 
@@ -416,5 +416,5 @@ They do not know whether a song is good. The commands are in [the Tracker's guid
 - `HARDWARE.md` lists what was tried on a real VS-1680. Ports of their own for
   synthesizers, the audio edits, recording and the window with a real gamepad
   were not.
-- The guide does not cover `vsctl` in full, the control socket or running
+- The guide does not cover `isobrontctl` in full, the control socket or running
   without a recorder: see `README.md`.

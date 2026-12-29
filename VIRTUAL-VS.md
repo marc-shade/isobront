@@ -1,6 +1,6 @@
 # Hatari and the virtual VS-1680
 
-Run VS Studio on the emulated 1040ST and watch the virtual recorder respond to its MIDI output. The recorder has sixteen track states, an advancing transport counter, a fader for each track and a scrollable packet monitor. From the recorder's perspective, RX comes from the Atari and TX goes to it.
+Run Isobront on the emulated 1040ST and watch the virtual recorder respond to its MIDI output. The recorder has sixteen track states, an advancing transport counter, a fader for each track and a scrollable packet monitor. From the recorder's perspective, RX comes from the Atari and TX goes to it.
 
 ## Start a session
 
@@ -8,7 +8,7 @@ Run VS Studio on the emulated 1040ST and watch the virtual recorder respond to i
 python3 virtual_vs.py --rom "$TOS_ROM"
 ```
 
-Double-click `VSTUDIO.PRG` in Hatari's drive A window. The launcher uses your TOS ROM, an emulated 1 MB ST with RGB output, and a private copy of `VSTUDIO.ST`. The disk opens in medium resolution. The two MIDI cables are local named pipes. The terminal prints the directory containing the writable floppy image, transport and track state, MIDI traffic and GEMDOS log. To keep these in a particular location, pass `--run-dir` with an empty directory. For another ROM or release image, use `--rom` and `--disk`.
+Double-click `ISOBRONT.PRG` in Hatari's drive A window. The launcher uses your TOS ROM, an emulated 1 MB ST with RGB output, and a private copy of `ISOBRONT.ST`. The disk opens in medium resolution. The two MIDI cables are local named pipes. The terminal prints the directory containing the writable floppy image, transport and track state, MIDI traffic and GEMDOS log. To keep these in a particular location, pass `--run-dir` with an empty directory. For another ROM or release image, use `--rom` and `--disk`.
 
 Click **Play** in the Atari's top row and watch the counter advance in the recorder window. Click **Stop** to hold the counter. On a virtual recorder fader, click or drag to send a CC back and watch the corresponding Atari strip. The two banks cover tracks 1–8 and 9–16. The activity lamps show channel MIDI activity and held notes. The monitor groups timing pulses in the F8 or F1 counter so transport commands and parameter replies remain legible.
 
@@ -61,11 +61,11 @@ Pass `--input-wav` to start with empty V-Tracks. The WAV supplies the recording 
 
 ```sh
 python3 build_studio.py --sidecart-control C
-python3 virtual_vs.py --rom "$TOS_ROM" --disk VSCTRL.ST --sidecart-control \
+python3 virtual_vs.py --rom "$TOS_ROM" --disk ISOCTRL.ST --sidecart-control \
   --startgem "$STARTGEM_PRG" --input-wav "$STEREO_WAV" --song-name "Studio Duet"
 ```
 
-The emulator prepares a private boot C drive with the PRG and RSC in VSSTUDIO, starts in ST Medium and runs your STARTGEM loader. The paired recording gate drives this path and checks the two PCM outputs. [Manual coverage and test command](CONTROL-COVERAGE.md)
+The emulator prepares a private boot C drive with the PRG and RSC in ISOBRONT, starts in ST Medium and runs your STARTGEM loader. The paired recording gate drives this path and checks the two PCM outputs. [Manual coverage and test command](CONTROL-COVERAGE.md)
 
 ## Gaps / not covered
 

@@ -4,7 +4,7 @@
 
 **Goal:** One command lets several AI programs each write a song for the same brief, with the same tools and the same number of rounds, lets them judge the songs without names, and shows a results page once the user has ranked the songs by ear.
 
-**Architecture:** A Python program with the standard library only, in `tracker/contest/`. It gives each AI program text and takes text back. Everything about songs is done by `vs-tracker` (`guide`, `kit`, `check`, `report`, `export`, `save`), so the contest has no rule of its own about what a song is. Each step leaves files in the folder of the contest, and a step whose files are there is not done again, so a contest that stopped goes on where it was.
+**Architecture:** A Python program with the standard library only, in `tracker/contest/`. It gives each AI program text and takes text back. Everything about songs is done by `isobront-tracker` (`guide`, `kit`, `check`, `report`, `export`, `save`), so the contest has no rule of its own about what a song is. Each step leaves files in the folder of the contest, and a step whose files are there is not done again, so a contest that stopped goes on where it was.
 
 **Tech Stack:** Python 3.11 or newer, standard library; bubblewrap (`bwrap`) for the closed run; Rust 1.99 for one new number in `report`. No new external crate.
 
@@ -13,13 +13,13 @@
 ## Global Constraints
 
 - An AI is called through its command-line program only, with a list of arguments and never through a shell. No AI library.
-- The program never runs anything that a contestant wrote. Every text of a contestant is data: it goes to `vs-tracker` as a file, and into the results page only through `html.escape`.
+- The program never runs anything that a contestant wrote. Every text of a contestant is data: it goes to `isobront-tracker` as a file, and into the results page only through `html.escape`.
 - No test calls an AI program, uses the network or spends a token. Tests use stand-ins.
 - "a contestant must not be able to read the other songs, the table of letters or Marc's files, and should work without Marc's personal instructions and memory".
 - "A contest lives outside this repository, in `~/Music/Tracker-Contests/NAME/` unless another folder is named, because briefs and kit names are private." No real brief, kit or account name in the repository.
 - The trial with the secret word and the first real contest are run only on the user's word.
 - Folders of a contest have mode 700 and files 600.
-- `vs-engine`, `linux/Cargo.toml`, `proofs.json`, `linux/crates/vs-engine/tests/model.rs` and `linux/crates/vs-engine/tests/common/mod.rs` are not changed.
+- `isobront-engine`, `linux/Cargo.toml`, `proofs.json`, `linux/crates/isobront-engine/tests/model.rs` and `linux/crates/isobront-engine/tests/common/mod.rs` are not changed.
 - A new test is seen failing first, and every new line is broken on purpose on a copy. Done means the seven gates pass on the final tree; the Python tests run inside `cargo test`.
 - Documents and messages have no em dash. Commits are signed, files are staged by name, nobody pushes.
 
@@ -64,18 +64,18 @@ python3 tracker/contest/contest.py trial [--contestants FILE]
 
 ### Task 1: The loudness of a song
 
-**Files:** Modify `linux/crates/vs-tracker/src/measure.rs`, `src/report.rs`, `src/guide.md`; test `tests/report.rs`.
+**Files:** Modify `linux/crates/isobront-tracker/src/measure.rs`, `src/report.rs`, `src/guide.md`; test `tests/report.rs`.
 
 **Interfaces:** Produces `Mix.loudness: Option<f64>` in the report: the loudness after ITU-R BS.1770 over the whole range (two filters for the ear, blocks of 400 ms every 100 ms, those below -70 and those more than 10 below the mean of the rest left out), one decimal. `None` when no block counts. In the text: `Mix ... loudness -14.2`.
 
 - [ ] **Step 1: Failing test** `the_loudness_is_that_of_the_standard`: a sine of 997 Hz at full scale on both sides gives 0.0, on one side -3.0; 20 dB softer gives 20 less; ten seconds of silence behind it change nothing; 100 Hz is softer than 997 Hz at the same level by the value of the filters' formula, computed in the test; silence gives `None`.
-- [ ] **Step 2:** run `cargo test --offline -p vs-tracker --test report -- loudness`, expected: no field `loudness`.
+- [ ] **Step 2:** run `cargo test --offline -p isobront-tracker --test report -- loudness`, expected: no field `loudness`.
 - [ ] **Step 3:** implement `Loudness { push([f64; 2]), finish() -> Option<f64> }` in `measure.rs`. The filters are the two biquads of the standard, computed for 44,100 Hz by the bilinear transform from their analogue values, not copied from its table for 48,000 Hz.
-- [ ] **Step 4:** all tests of the crate pass. **Step 5:** commit "vs-tracker: report tells the loudness of the mix".
+- [ ] **Step 4:** all tests of the crate pass. **Step 5:** commit "isobront-tracker: report tells the loudness of the mix".
 
 ### Task 2: The brief and the list of contestants
 
-**Files:** Create `tracker/contest/brief.py`, `tracker/contest/contestants.json`, `tracker/contest/test_contest.py`, `linux/crates/vs-tracker/tests/contest.rs`.
+**Files:** Create `tracker/contest/brief.py`, `tracker/contest/contestants.json`, `tracker/contest/test_contest.py`, `linux/crates/isobront-tracker/tests/contest.rs`.
 
 **Interfaces:** Produces
 ```python
@@ -88,7 +88,7 @@ def read_contestants(text: str) -> list[Contestant]
 ```
 A brief begins with the lines `tempo 80-90`, `bars 48-64`, `kit NAME`, and if wanted `rounds 3` and `repairs 3`, in any order and once each. The first line that is none of these begins the style, which goes to the end of the file. The list is JSON: `name`, `kind` (`claude`, `codex`, `agy` or `text`), `command`, the paths that the program reads, those in which it keeps its sign-in, and those that are covered with nothing; `minutes` for one call, 30 unless it is there.
 
-- [ ] **Step 1: Failing tests:** a brief with ranges and with single numbers; each fault with its line: tempo 20, bars 200, a range that goes down, no kit, no style, a line twice, rounds 0; a list with one contestant twice, with an unknown kind, with an empty command. `tests/contest.rs` starts `python3 tracker/contest/test_contest.py` with `VS_TRACKER` set to the program of this build and fails when it does.
+- [ ] **Step 1: Failing tests:** a brief with ranges and with single numbers; each fault with its line: tempo 20, bars 200, a range that goes down, no kit, no style, a line twice, rounds 0; a list with one contestant twice, with an unknown kind, with an empty command. `tests/contest.rs` starts `python3 tracker/contest/test_contest.py` with `ISOBRONT_TRACKER` set to the program of this build and fails when it does.
 - [ ] **Step 2 to 5:** as in Task 1. `contestants.json` has the three programs with generic folders (`~/.claude`, `~/.codex`, `~/.gemini`) and a model named for each; for `agy` a Gemini model, because its list has models of others too.
 
 ### Task 3: One call of an AI program, closed
@@ -110,9 +110,9 @@ The prompt goes to the standard input, never into the command line, where every 
 
 **Files:** Create `tracker/contest/rounds.py`, `tracker/contest/contest.py`; test in `test_contest.py`.
 
-**Interfaces:** Consumes `call`, `Brief`, `vs-tracker guide | kit | check | report`. Produces `play(folder, brief, contestants, tracker) -> None` and `song_of(answer: str) -> str`.
+**Interfaces:** Consumes `call`, `Brief`, `isobront-tracker guide | kit | check | report`. Produces `play(folder, brief, contestants, tracker) -> None` and `song_of(answer: str) -> str`.
 
-Rules: every prompt holds the guide, the kit's table and the brief; from round 2 also the last valid song and its report; a repair also the faulty song and its faults. `song_of` takes what is between the line `vs-tracker-song 1` and the next line that begins with three backquotes, or the end; without that line the whole answer goes to `check`. A valid song is held against the brief: `the song has 40 bars, and the brief wants 48 to 64.` All tools get `--kit` with the kit of the brief, so a line `kit` of a song changes nothing. A call that fails (another exit than 0, no text, late) is tried 2 more times, after 60 and 300 seconds; then this contestant is out with its last valid song and the reason. The contestants run at the same time, `vs-tracker` runs once at a time.
+Rules: every prompt holds the guide, the kit's table and the brief; from round 2 also the last valid song and its report; a repair also the faulty song and its faults. `song_of` takes what is between the line `isobront-song 1` and the next line that begins with three backquotes, or the end; without that line the whole answer goes to `check`. A valid song is held against the brief: `the song has 40 bars, and the brief wants 48 to 64.` All tools get `--kit` with the kit of the brief, so a line `kit` of a song changes nothing. A call that fails (another exit than 0, no text, late) is tried 2 more times, after 60 and 300 seconds; then this contestant is out with its last valid song and the reason. The contestants run at the same time, `isobront-tracker` runs once at a time.
 
 - [ ] **Step 1: Failing tests** with stand-ins: three rounds are three calls and the prompt of round 2 has the song and the report of round 1; words and a fence around the song cost no repair; a faulty song comes back with its faults, and the fourth faulty one ends the round with the song before; 40 bars for a brief of 48 to 64 is a fault; a program that fails three times is out, and the others go on; a contest that is ended in the middle of a call and started again makes only the calls that have no `N.M.json`; no prompt has a line of another contestant.
 - [ ] **Step 2 to 5:** as above.
@@ -123,9 +123,9 @@ Rules: every prompt holds the guide, the kit's table and the brief; from round 2
 
 **Interfaces:** Produces `seal(folder, tracker) -> None` and `plain(song: str) -> str`: the song without title and comments, its patterns named `p1`, `p2` in their order.
 
-Rules: the letters come from `random.SystemRandom`. `songs/` is written in the order of the letters, with one time stamp for all files. Each song is exported with the kit of the brief. All get the same loudness: the highest at which no song goes above -1 dB, so a song is made softer or louder and never limited. The gain is applied to the 24-bit samples of `Mix.wav`. `vs-tracker save` puts `songs/A.txt` into the library as `Contest NAME A`; a song that is there under that name is not replaced, and the reason is told.
+Rules: the letters come from `random.SystemRandom`. `songs/` is written in the order of the letters, with one time stamp for all files. Each song is exported with the kit of the brief. All get the same loudness: the highest at which no song goes above -1 dB, so a song is made softer or louder and never limited. The gain is applied to the 24-bit samples of `Mix.wav`. `isobront-tracker save` puts `songs/A.txt` into the library as `Contest NAME A`; a song that is there under that name is not replaced, and the reason is told.
 
-- [ ] **Step 1: Failing tests:** `plain` gives a song that `vs-tracker build` turns into the same MIDI file as the original; a title, a comment and a pattern `claude_beat` are gone; the loudness of the three files, measured again, differs by at most 0.1 and no sample is above -1 dB; nothing in `songs/` and nothing on the output has a maker's name; two runs of `seal` with the same songs do not always give the same letters (20 runs).
+- [ ] **Step 1: Failing tests:** `plain` gives a song that `isobront-tracker build` turns into the same MIDI file as the original; a title, a comment and a pattern `claude_beat` are gone; the loudness of the three files, measured again, differs by at most 0.1 and no sample is above -1 dB; nothing in `songs/` and nothing on the output has a maker's name; two runs of `seal` with the same songs do not always give the same letters (20 runs).
 - [ ] **Step 2 to 5:** as above.
 
 ### Task 6: The judges
@@ -163,8 +163,8 @@ Rules: a new random word is written into a file in the home folder and into one 
 
 ### Task 9: The documents, the gates, a whole contest without tokens
 
-- [ ] **Step 1:** `tracker/README.md` gets a part "A contest of AI programs": the brief, the list, the commands, what each contestant sees and does not see, what the page says, what a contest cannot tell. The guide of `vs-tracker` does not name the contest.
-- [ ] **Step 2:** the seven gates on the final tree. **Step 3:** every new line is broken on purpose. **Step 4:** one independent reader on the whole change, mends test first. **Step 5:** a whole contest with three stand-ins and the installed `vs-tracker`; its page is looked at in a browser in both states. **Step 6:** commit.
+- [ ] **Step 1:** `tracker/README.md` gets a part "A contest of AI programs": the brief, the list, the commands, what each contestant sees and does not see, what the page says, what a contest cannot tell. The guide of `isobront-tracker` does not name the contest.
+- [ ] **Step 2:** the seven gates on the final tree. **Step 3:** every new line is broken on purpose. **Step 4:** one independent reader on the whole change, mends test first. **Step 5:** a whole contest with three stand-ins and the installed `isobront-tracker`; its page is looked at in a browser in both states. **Step 6:** commit.
 
 ## Decided in this plan
 
@@ -173,7 +173,7 @@ Rules: a new random word is written into a file in the home folder and into one 
 3. **The loudness is that of the broadcast standard,** not the mean level: a song with much bass has a high level and does not seem as loud.
 4. **The judges see the songs without title, comments and names of patterns,** because an AI may sign its work there.
 5. **A failed call is not a faulty song.** It is tried again, and it uses up no repair.
-6. **The Python tests run inside `cargo test`,** so the gates of the repository hold them, with the `vs-tracker` of the same build.
+6. **The Python tests run inside `cargo test`,** so the gates of the repository hold them, with the `isobront-tracker` of the same build.
 
 ## Gaps / not covered
 

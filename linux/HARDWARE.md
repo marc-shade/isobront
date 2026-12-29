@@ -6,31 +6,31 @@ Recorder: Device ID 17, software version bytes `00 00 02 02`, on a Roland UM-ONE
 
 | Check | Result |
 |---|---|
-| `vsctl ports` | `UM-ONE MIDI 1` |
-| `vsctl status` | song, position and all values of 26 strips, 0.33 s from start to exit without the position |
-| `vsctl set t16 pan 126` | confirmed, exit 0; a separate `amidi` read returned 126 (`7E`) |
-| `vsctl set t16 pan 127` | confirmed, exit 0; every strip value equal to the first reading |
-| `vsctl set i1 pan 0` | refused, exit 1, nothing sent |
-| `vsctl transport record` without `--yes` | refused, exit 1, nothing sent |
+| `isobrontctl ports` | `UM-ONE MIDI 1` |
+| `isobrontctl status` | song, position and all values of 26 strips, 0.33 s from start to exit without the position |
+| `isobrontctl set t16 pan 126` | confirmed, exit 0; a separate `amidi` read returned 126 (`7E`) |
+| `isobrontctl set t16 pan 127` | confirmed, exit 0; every strip value equal to the first reading |
+| `isobrontctl set i1 pan 0` | refused, exit 1, nothing sent |
+| `isobrontctl transport record` without `--yes` | refused, exit 1, nothing sent |
 
 ## 2026-12-18, the window, same song, transport stopped
 
-The release build ran on a hidden screen; `vsctl` used its socket.
+The release build ran on a hidden screen; `isobrontctl` used its socket.
 
 | Check | Result |
 |---|---|
-| Window finds the recorder by itself | yes, all 26 strips equal to the reading over `vsctl` alone |
-| `vsctl meters on`, then `off`, through the window | both confirmed, exit 0; strip values unchanged afterwards |
+| Window finds the recorder by itself | yes, all 26 strips equal to the reading over `isobrontctl` alone |
+| `isobrontctl meters on`, then `off`, through the window | both confirmed, exit 0; strip values unchanged afterwards |
 | Meter messages | 16 strips reported once, then nothing while the song was silent; switched on a second time, 3 s brought no message at all. The recorder seems to send a meter only when it changes |
 
 ## 2026-12-18, after the second review (b25d6f2), same song, transport stopped
 
-The window ran on a hidden screen for about 40 seconds; `vsctl` used its socket.
+The window ran on a hidden screen for about 40 seconds; `isobrontctl` used its socket.
 
 | Check | Result |
 |---|---|
-| `vsctl set t16 pan 126`, then `127` | both confirmed, exit 0; all strip values equal to the first reading |
-| `vsctl --json watch` for 25 s | one line, the first: no value, link state or notice changed while everything was read again |
+| `isobrontctl set t16 pan 126`, then `127` | both confirmed, exit 0; all strip values equal to the first reading |
+| `isobrontctl --json watch` for 25 s | one line, the first: no value, link state or notice changed while everything was read again |
 | CPU with the window idle | 0.5% of one core |
 
 Reads that span several groups of registers, sent with `amidi`, nothing written:
@@ -44,11 +44,11 @@ Reads that span several groups of registers, sent with `amidi`, nothing written:
 
 ## 2026-12-18, routing, V-Tracks and effects, read only
 
-`vsctl` a0fb93c and `amidi`, same song, transport stopped, nothing written.
+`isobrontctl` a0fb93c and `amidi`, same song, transport stopped, nothing written.
 
 | Check | Result |
 |---|---|
-| `vsctl status t1`, `routes save`, `--json status` | exit 0; all V-Tracks on 1; t1 to bus 1, t2 to bus 2, i1 to i8 to busses 1 to 8, i9 and i10 to busses 1 and 2 |
+| `isobrontctl status t1`, `routes save`, `--json status` | exit 0; all V-Tracks on 1; t1 to bus 1, t2 to bus 2, i1 to i8 to busses 1 to 8, i9 and i10 to busses 1 and 2 |
 | Registers beside the routing of the inputs, `02 09 2A` to `2F` and so on | answered; six columns after input 10 hold switches too, which the manual does not name |
 | 108 bytes from `04 00 00`, `04 01 00`, `04 02 00` and `04 03 00` | one message each: Reverb, Delay, Reverb, Delay; unused fields are 0 |
 | Return levels, 67 bytes from `02 10 3F` | one message; 100 for all four units; the registers between them are not all 0 |
@@ -56,8 +56,8 @@ Reads that span several groups of registers, sent with `amidi`, nothing written:
 
 ## 2026-12-18, changes put back, same song, transport stopped
 
-Each value was moved by one step with `vsctl`, read with a separate `amidi`
-request or a new `vsctl`, put back, and read again. Afterwards all strips and
+Each value was moved by one step with `isobrontctl`, read with a separate `amidi`
+request or a new `isobrontctl`, put back, and read again. Afterwards all strips and
 effect units were equal to the first reading.
 
 | Check | Result |
@@ -96,30 +96,30 @@ The real recorder closes each of these answers with `40`. The model of the
 recorder (`virtual_audio.py`) closes only waveforms, so the engine learns for
 each kind of answer whether it is closed.
 
-With `vsctl` alone, then with the release build's window on a hidden screen
-for 51 seconds and `vsctl` on its socket:
+With `isobrontctl` alone, then with the release build's window on a hidden screen
+for 51 seconds and `isobrontctl` on its socket:
 
 | Check | Result |
 |---|---|
-| `vsctl status`, `status t1` | song, position and strips, exit 0 |
-| `vsctl audio show t1v1`, `t2v1` | "V.T 1- 1" and "V.T 2- 1", 4 pieces each, exit 0 |
-| `vsctl audio wave t1v1 0 2 --points 8`, `0 4 --points 32`, `t2v1 0 30 --points 64` | all points read, all 0, exit 0. The 30 seconds were read in parts of 2048 blocks |
-| `vsctl set t1 level 56`, then `55` | both confirmed, exit 0; `status t1` showed 56, then 55 again |
-| `vsctl song`, `tempo`, `bars`, `add`, `notes`, `save`, `new`, `open`, `remove`, `undo`, `locate`, `keyboard` through the window | each exit 0, with songs in a scratch folder. Nothing of this goes to the recorder while the song does not play |
-| `vsctl song` without the window | refused, exit 1, no MIDI port opened |
-| `vsctl --json watch` for 15 s | one line: nothing changed |
+| `isobrontctl status`, `status t1` | song, position and strips, exit 0 |
+| `isobrontctl audio show t1v1`, `t2v1` | "V.T 1- 1" and "V.T 2- 1", 4 pieces each, exit 0 |
+| `isobrontctl audio wave t1v1 0 2 --points 8`, `0 4 --points 32`, `t2v1 0 30 --points 64` | all points read, all 0, exit 0. The 30 seconds were read in parts of 2048 blocks |
+| `isobrontctl set t1 level 56`, then `55` | both confirmed, exit 0; `status t1` showed 56, then 55 again |
+| `isobrontctl song`, `tempo`, `bars`, `add`, `notes`, `save`, `new`, `open`, `remove`, `undo`, `locate`, `keyboard` through the window | each exit 0, with songs in a scratch folder. Nothing of this goes to the recorder while the song does not play |
+| `isobrontctl song` without the window | refused, exit 1, no MIDI port opened |
+| `isobrontctl --json watch` for 15 s | one line: nothing changed |
 | CPU of the window | 2.9% of one core over the 51 seconds, start and waveforms included |
 
 ## 2026-12-18, gamepad, without the recorder
 
-No gamepad was at hand. A virtual one ("VS Studio test pad": two sticks, two
+No gamepad was at hand. A virtual one ("Isobront test pad": two sticks, two
 triggers, a hat, two buttons) was made with the kernel's `uinput` and read
 through `/dev/input/js0`, as a real one is, by
-`cargo test -p vs-studio --lib -- --ignored a_real_gamepad --nocapture`.
+`cargo test -p isobront --lib -- --ignored a_real_gamepad --nocapture`.
 
 | Check | Result |
 |---|---|
-| Plugged in 2 seconds after the reader started | found, named "VS Studio test pad"; from the kernel's list of axes `3003f`: stick on axes 0 and 1, hat on axes 6 and 7 |
+| Plugged in 2 seconds after the reader started | found, named "Isobront test pad"; from the kernel's list of axes `3003f`: stick on axes 0 and 1, hat on axes 6 and 7 |
 | What the kernel says about it | keys `3000000000000 0 0 0 0`, which has buttons of a gamepad; on opening, 2 button and 8 axis events marked as the state at the start (kinds `81` and `82`), the triggers at -32767: none of them counted as a press |
 | First button; left stick to each side and back; hat left; hat down | Fire, Left, Right, Up, Down, Left, Down, each once |
 | Second button, right stick, a trigger | nothing |
@@ -147,18 +147,18 @@ with such a device.
 
 ## 2026-12-19, started by the `atari` mod, the recorder switched off
 
-The installed window (`~/.local/bin/vs-studio`) was started on this computer's
+The installed window (`~/.local/bin/isobront`) was started on this computer's
 desktop by the mod's worker (`scripts/vstudio.py linux start` of the mod's
 branch `feat/vs-linux`, which is what `/atari vs linux start` runs) as the user
-unit `atari-vs-studio-linux`, read, and stopped again with `systemctl --user
+unit `atari-isobront-linux`, read, and stopped again with `systemctl --user
 stop`. The VS-1680 did not answer that night.
 
 | Check | Result |
 |---|---|
-| Start with no window open | unit active, one window; `vsctl --json status --now` through the window: link `connecting`, notice "Looking for the recorder." |
+| Start with no window open | unit active, one window; `isobrontctl --json status --now` through the window: link `connecting`, notice "Looking for the recorder." |
 | Status 8 seconds later | link `silent`, notice "The recorder is not answering. On its MIDI menu set SysEx Rx and Tx to On, check Device ID, and check both MIDI cables." |
 | Start again with the window open | no second window; the same report |
-| `vsctl status --now` with the recorder silent | at once, exit 0; `vsctl status` without it waits 15 seconds and ends with 1 |
+| `isobrontctl status --now` with the recorder silent | at once, exit 0; `isobrontctl status` without it waits 15 seconds and ends with 1 |
 | The unit stopped | no window left, nothing in the unit's journal but start and stop |
 
 Not seen: the window itself (no screenshot was taken), and any of this with the
@@ -172,13 +172,13 @@ The traffic was watched with `aseqdump` on both of the window's ports.
 
 | Check | Result |
 |---|---|
-| `vsctl recorder`, alone and through the window | VS-1680, song "Tobias01", 2 songs on the drive, Device ID 17, OUT/THRU Out, SysEx Rx On, Tx On, mixer control C.C., MMC Slave, sync generator Off; identity `41 0E 01`, version `00 00 02 02`; exit 0 |
+| `isobrontctl recorder`, alone and through the window | VS-1680, song "Tobias01", 2 songs on the drive, Device ID 17, OUT/THRU Out, SysEx Rx On, Tx On, mixer control C.C., MMC Slave, sync generator Off; identity `41 0E 01`, version `00 00 02 02`; exit 0 |
 | Position request `04` while it stands | `42` with the position, then `40`, within 15 ms |
 | The same while it winds, forward and back | `42` with the position, then `40`: winding was shown and confirmed |
 | The same while it plays | `41 01` ("busy") within 25 ms, no position, every time (3 of 3, later 52 of 52) |
 | MMC play `06 03`, stop `06 01`, locate zero `06 44 06 01 ...` | obeyed. A song of 4 s left the recorder at 4.007 to 4.023 s, one of 16 s at 15.986 s |
 | Other reads while it plays | answered as always |
-| Build 231655c, `vsctl transport play` | DEFECT: the recorder played, but the program waited 1.5 s for each position that did not come, asked for the identity in between, never showed "playing" as confirmed, and `vsctl` ended with "Sent, but not confirmed" |
+| Build 231655c, `isobrontctl transport play` | DEFECT: the recorder played, but the program waited 1.5 s for each position that did not come, asked for the identity in between, never showed "playing" as confirmed, and `isobrontctl` ended with "Sent, but not confirmed" |
 | The fix (this commit), 2 bars | confirmed after 0.09 s; time counted from 4.01 s on, 0.07 s behind the recorder's own position when it stopped |
 | The fix, 8 bars (16 s) | online all the while; 52 position requests, 0.26 to 0.36 s apart, each answered "busy"; 57 other reads, each answered; no identity request; stop confirmed, the recorder's own position 15.986 s; back to zero |
 
@@ -208,13 +208,13 @@ The window was not tried with it, and A not again after the last change.
 Vendor 09E8, product 0031, port "MIDI Mix MIDI 1", everything on channel 1.
 The window was open on song "Tobias01"; Marc moved the controls; a camera
 took a picture of the mixer every second; the mixer's messages and the state
-of VS Studio were written down with their times.
+of Isobront were written down with their times.
 
 | Check | Result |
 |---|---|
 | Numbers of the controls | columns 1 to 4: controllers 16 to 31, four each (three knobs from the top, fader); columns 5 to 8: 46 to 61; MASTER 62; MUTE notes 1, 4, 7 ... 22; REC ARM 3, 6 ... 24; BANK LEFT 25, BANK RIGHT 26, SOLO 27 |
 | Lamps | a note with the button's own number, velocity 1 or 127, lights it and 0 puts it out. SOLO did not light |
-| Port chosen with `vsctl surface "MIDI Mix MIDI 1"` | exit 0, the lamps left on by an earlier test went out, BANK LEFT lit |
+| Port chosen with `isobrontctl surface "MIDI Mix MIDI 1"` | exit 0, the lamps left on by an earlier test went out, BANK LEFT lit |
 | SEND ALL | 33 messages within 0.07 s, nothing moved on the recorder; the window showed where each control stood |
 | Fader 1 from 74 to the top | nothing up to 85, the recorder's value; then it followed, first with 86. Marc saw the outline and the fader that followed |
 | MUTE 1, and again | status 65 (play and muted) read back from the recorder after 0.32 s, then 1; the lamp lit and went out |
@@ -224,7 +224,7 @@ of VS Studio were written down with their times.
 | FX1 send knob of column 1 | from 97: nothing up to 100, then 101 to 127 |
 | Window closed with its X | all lamps out |
 | Its USB device switched off in the kernel, and on again | "MIDI Mix MIDI 1 is not plugged in."; the recorder stayed connected; back within 5 s with the lamps right and nothing known of where its controls stand |
-| Afterwards | pan and FX1 send of track 1 put back with `vsctl`; all 1540 values of the 26 strips are those from before |
+| Afterwards | pan and FX1 send of track 1 put back with `isobrontctl`; all 1540 values of the 26 strips are those from before |
 
 ## 2026-12-23, a Maschine Mikro of the first generation
 
@@ -236,7 +236,7 @@ from the device and tried on it, with a camera on its lamps and its display.
 |---|---|
 | 0x01 from it, 6 bytes with the number | four bytes with a bit for each of the 29 buttons, then two 4-bit numbers from the knob. Sent when something changes |
 | 0x20 from it, 65 bytes | the 16 pads, twice: 16-bit words, low byte first, with the pad in the upper 4 bits and its pressure in the lower 12. About 750 a second, touched or not |
-| 0x80 to it, 61 bytes | 60 lamps, each 0 to 31. Which one is where was found by lighting one after another; the numbers are in `vs-link/src/mikro.rs` |
+| 0x80 to it, 61 bytes | 60 lamps, each 0 to 31. Which one is where was found by lighting one after another; the numbers are in `isobront-link/src/mikro.rs` |
 | 0xE0 to it, 265 bytes | a part of the picture: four 16-bit words with column, row of eight dots, columns (128) and rows (2), then 256 bytes. A byte is eight dots below each other, the lowest bit on top; a set bit is dark |
 | 0xF8, a feature, 11 bytes | size of the display, then its light and its contrast, 0 to 100. The light is off until this is written |
 
@@ -247,7 +247,7 @@ from the device and tried on it, with a camera on its lamps and its display.
 | Reports the kernel keeps for a reader that does not look | 64 (`hidraw`), which is 85 ms of the pads' reports. Later ones are dropped, so a button's release can be lost. The program therefore keeps count of how much time of reports can wait there: the time between two looks adds to it while a report was already waiting, and each pad report that is read takes 1.25 ms off. After a look that came more than 60 ms late, or when more than 60 ms of them wait, it takes nothing as held, tells nothing of the up to 64 reports that were kept (a press among them can have lost its release), and takes the first report after them as what is down. ENTER that is found down in that report is told as old as the loss, so it is no yes; the same holds for the first report after the device was opened. When fewer than 63 reports waited, the kernel had room for all of them, and the last one with the buttons says truly whether ENTER is up |
 | The same, counted on 2026-12-24 with a reader that did not look for a set time | 15 reports waited after 20 ms, 30 after 40 ms, 45 after 60 ms, 61 after 80 ms, and 63 after 100 ms, after 300 ms and after 1 s. So the kernel stores 63 at most. Read without a pause for 2 s, the pads sent 750 reports a second |
 | Asking it for a report (`GET_REPORT`) | 0x01 answers with the six bytes of the buttons and the knob, `01 00 00 00 00 0f`, in 0.09 to 0.40 ms, with no button held. 0x20 answers with 11 bytes that begin with F8, not with the pads. With a button held this was tried a day later: see below |
-| VS Studio with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
+| Isobront with it and the virtual VS-1680 | "connected"; it stayed so while the recorder played and stopped, and the window's end left no error |
 
 What the program makes of these: a report 0x01 that is not 6 bytes long or a
 report 0x20 that is not 65 is an error and closes the device, because a part
@@ -280,14 +280,14 @@ and a pad struck softly, as one plays and hard. Every report was kept.
 | Pad 6 struck hard, four times | 2968, 3457, 3270 and 2770, each within the first five values. None reached 4095 |
 | Asking for report 0x01 (`GET_REPORT`) with PLAY held | `01 08 00 00 00 0e`, ten times of ten, in 0.08 to 0.63 ms. The Mikro sent nothing by itself meanwhile. After PLAY was let go: `01 00 00 00 00 0e` |
 | The same with REC held while the device was closed and opened again | the first answer was `01 04 00 00 00 0e`. The Mikro sent nothing by itself after it was opened. The answer holds the knob's place too: after three clicks it was `0f`, `00` and `01`, as the reports that were sent |
-| The same through the program's own code (`hidapi`), with nothing held and VS Studio reading the Mikro beside it | 20 answers of 20, each with no button down and each in less than 30 ms (the test `the_real_one_answers_which_buttons_are_down`, which runs only when it is asked for) |
+| The same through the program's own code (`hidapi`), with nothing held and Isobront reading the Mikro beside it | 20 answers of 20, each with no button down and each in less than 30 ms (the test `the_real_one_answers_which_buttons_are_down`, which runs only when it is asked for) |
 | Asking it for a report that it does not have (report 0x20 by `GET_REPORT`) | with room for 65 bytes it answered with 11 bytes, its screen setting (`f8 80 00 40 00 01 00 01 50 2a 00`), and went on as before. With room for 6 bytes the answer did not fit (`EOVERFLOW`), the next request waited 5.3 s and failed, and every request after that failed at once with a protocol error (`EPROTO`), also the plain request for its description. Its pad reports went on, 751 in a second. A reset of its USB port brought the requests back, both times that this was done. Pulling the plug was not tried; it takes the Mikro's power away and its port is reset when the plug goes in again. Asked for report 0x01 with room for 65 bytes it answered the same 6 bytes, five times of five |
-| VS Studio with it and the virtual VS-1680, by hand | pads 2, 3, 4, 3 and 2 chose those tracks. PLAY started the recorder and PLAY again stopped it at 00:00:07.5 |
+| Isobront with it and the virtual VS-1680, by hand | pads 2, 3, 4, 3 and 2 chose those tracks. PLAY started the recorder and PLAY again stopped it at 00:00:07.5 |
 | The same, seen with a camera | the display showed `00:00:07.5`, the lamps of pad 2, SELECT and F1 were lit, and PLAY glowed. After Play was sent from a terminal the display counted on (`00:00:09.8` in one picture) and PLAY was lit; after Stop it glowed again |
 
 What the program makes of these: the tables of the buttons and the pads in
-`vs-link/src/mikro.rs` are these, and two tests there read the reports above.
-A strike's loudness comes from its pressure (`vs-engine/src/engine/pads.rs`):
+`isobront-link/src/mikro.rs` are these, and two tests there read the reports above.
+A strike's loudness comes from its pressure (`isobront-engine/src/engine/pads.rs`):
 200 and less is the softest, 3400 and more the loudest.
 
 The program asks for report 0x01 when the device is opened, and after lost
@@ -308,7 +308,7 @@ The program asks with room for 65 bytes and takes only an answer of 6 bytes
 (`asked`). The row above is why: an answer that is longer than the room for
 it ends all of the Mikro's answers until its port is reset. A test of this
 program had asked the real one that way, with room for 6 bytes, and the next
-start of VS Studio said "The Maschine Mikro stopped working" with a protocol
+start of Isobront said "The Maschine Mikro stopped working" with a protocol
 error until the port was reset. With the larger room the same test request
 fails as a test should and the Mikro goes on answering.
 

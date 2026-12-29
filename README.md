@@ -1,20 +1,22 @@
-# VS Studio
+# Isobront
 
-VS Studio includes [Tracker for Atari and Linux](tracker/README.md). Press **8** to edit the same eight lanes on either computer. The Linux player renders 24-bit WAV files and sends a mono mix, a stereo mix or eight individual lanes to a VS-1680. The 1.0.0 disk below is older than Tracker. To use Tracker on an Atari, [build the disk from the source](#build-on-linux).
+Isobront includes [Tracker for Atari and Linux](tracker/README.md). Press **8** to edit the same eight lanes on either computer. The Linux player renders 24-bit WAV files and sends a mono mix, a stereo mix or eight individual lanes to a VS-1680. The 1.0.0 disk below is older than Tracker. To use Tracker on an Atari, [build the disk from the source](#build-on-linux).
 
-VS Studio turns an Atari ST into a mixer, transport controller and MIDI sequencer for the Roland VS-1680. It runs in ST Medium on an SC1224 color monitor. The Roland records the audio. The Atari controls the session and saves MIDI performances, mixer snapshots, routing templates and joystick assignments.
+Isobront turns an Atari ST into a mixer, transport controller and MIDI sequencer for the Roland VS-1680. It runs in ST Medium on an SC1224 color monitor. The Roland records the audio. The Atari controls the session and saves MIDI performances, mixer snapshots, routing templates and joystick assignments.
 
-![VS Studio track mixer in Hatari](TRACKS-HATARI.png)
+Until December 2026 the name was VS Studio. The files of release 1.0.0 still have it. Older plans and records of tests use the new names too, for programs that had the old ones on that day. Isobront for Linux goes on with the songs and settings of VS Studio. [What the installer does with them](linux/README.md#coming-from-vs-studio)
 
-## VS Studio for Linux
+![Isobront track mixer in Hatari](TRACKS-HATARI.png)
 
-The same recorder control as a native Linux program, with the mixer, routing, V-Tracks, effects, waveform edits and the sequencer in one window, and `vsctl` for the command line. [Install and reference](linux/README.md) · [User guide](linux/GUIDE.md)
+## Isobront for Linux
 
-![VS Studio for Linux: the mixer page, shown with the model of the recorder](linux/screenshots/mixer.png)
+The same recorder control as a native Linux program, with the mixer, routing, V-Tracks, effects, waveform edits and the sequencer in one window, and `isobrontctl` for the command line. [Install and reference](linux/README.md) · [User guide](linux/GUIDE.md)
+
+![Isobront for Linux: the mixer page, shown with the model of the recorder](linux/screenshots/mixer.png)
 
 ## Run the 1.0.0 release on an Atari
 
-1. Download `VSTUDIO.ST` and `SHA256SUMS` from the [1.0.0 release](https://github.com/marc-shade/vs-studio/releases/tag/v1.0.0). On Linux, run `sha256sum -c SHA256SUMS` in the download folder.
+1. Download `VSTUDIO.ST` and `SHA256SUMS` from the [1.0.0 release](https://github.com/marc-shade/isobront/releases/tag/v1.0.0). On Linux, run `sha256sum -c SHA256SUMS` in the download folder.
 2. Mount the 720 KiB image as drive A in SidecarTridge Drives Emulator, or write it to a double-density floppy. Select Medium in GEM and open `A:\VSTUDIO.PRG`. Keep `VSTUDIO.RSC` beside the program.
 3. Connect Atari MIDI OUT to Roland MIDI IN and Roland MIDI OUT/THRU to Atari MIDI IN. On the VS set Device ID to 17, MIDI Thru to Out, SysEx receive and transmit to On, MMC to Slave and Mixer Control Type to C.C.
 4. With an existing song on the recorder, click **Play** and **Stop**. In **Session**, enable **Meter TX** to display incoming playback levels on **Tracks**.
@@ -31,7 +33,9 @@ The build requires Python 3, GNU `m68k-linux-gnu` GCC and binutils, mtools and `
 python3 build_studio.py
 ```
 
-The build creates `VSTUDIO.PRG` and a fresh `VSTUDIO.ST`. The disk includes the GUI, effects catalogue, text-mode remote, guides and GEM desktop configuration. The 68000 startup and packaging tools are vendored from the Atari 1040ST mod. The exact sources and their MIT license are in [atari-runtime](atari-runtime/).
+The build creates `ISOBRONT.PRG` and a fresh `ISOBRONT.ST`. The disk includes the GUI, effects catalogue, text-mode remote, guides and GEM desktop configuration. The 68000 startup and packaging tools are vendored from the Atari 1040ST mod. The exact sources and their MIT license are in [atari-runtime](atari-runtime/).
+
+To replace VS Studio on a hard disk, copy `ISOBRONT.PRG` and the other files of the new disk into the folder of `VSTUDIO.PRG`. Your `SONG1.MID` to `SONG9.MID`, `VSMIX.SYX`, `ROUTE1.SYX` to `ROUTE4.SYX` and `JOYMAP.CFG` are found there. If `C:\STARTGEM.INF` starts the program, correct its first line.
 
 ## Verification
 
@@ -40,8 +44,8 @@ Set `TOS_ROM` to the path of your own Atari TOS image. With Hatari, Xvfb, Tk, Pi
 ```sh
 python3 test_vs_edits.py
 python3 test_virtual_vs.py --rom "$TOS_ROM" --sync Clock
-python3 test_studio_hatari.py --rom "$TOS_ROM" --disk VSTUDIO.ST --transport-timing
-python3 test_studio_hatari.py --rom "$TOS_ROM" --disk VSTUDIO.ST --soak-minutes 30
+python3 test_studio_hatari.py --rom "$TOS_ROM" --disk ISOBRONT.ST --transport-timing
+python3 test_studio_hatari.py --rom "$TOS_ROM" --disk ISOBRONT.ST --soak-minutes 30
 python3 virtual_vs.py --rom "$TOS_ROM"
 ```
 

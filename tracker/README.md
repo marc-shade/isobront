@@ -1,10 +1,10 @@
-# VS Studio Tracker
+# Isobront Tracker
 
 Write a pattern on the Atari or Linux. The same MIDI file opens on both. Linux plays the samples. Send a mono mix, a stereo mix or all eight lanes separately to the VS-1680. The Mac Pro target runs Linux. Use optical S/PDIF first, with stereo analog line out as the other option.
 
 ## Start without touching the recorder
 
-From a local release folder, run `bin/vs-studio --offline`. This opens Tracker without connecting to MIDI or the VS Studio control socket. With a user installation, use `vs-studio --offline` or the desktop action **Open Tracker offline**.
+From a local release folder, run `bin/isobront --offline`. This opens Tracker without connecting to MIDI or the Isobront control socket. With a user installation, use `isobront --offline` or the desktop action **Open Tracker offline**.
 
 1. Choose **Jungle 172** and go to bar 5 for the break, or **Trip hop 84** for a slower groove. These are original arrangements of 96 bars each: 2:14 at 172 BPM and 4:34 at 84 BPM. Each opens with its first theme, leaves it for other parts and comes back to it. Both use the built-in sounds. Both stay inside what the Atari loads (128 bars and 2048 notes), and each leaves room for about 100 notes of your own.
 2. Under **Stereo out**, select **HDMI** for a display or TV. Check its name and start at a low volume. For speakers connected to the computer, select **RCA line** and the desired PCM.
@@ -35,7 +35,7 @@ On Linux each of the eight tracks can play on a synthesizer or drum machine on a
 - **Channel** is 1 to 16. Tracks 1 to 4 begin on channel 10, the channel of the drums, and tracks 5 to 8 on the channel of their number.
 - **Drum key** is there for tracks 1 to 4, whose notes choose a sample and no pitch. Every note of the track strikes this key. The keys begin as bass drum 36, snare 38, closed hi-hat 42 and open hi-hat 46. Tracks 5 to 8 strike the keys of their notes.
 
-The choice counts at once, also while the song plays. It is the same for every song, and it is kept for the next start in `~/.config/vs-studio/settings.json`.
+The choice counts at once, also while the song plays. It is the same for every song, and it is kept for the next start in `~/.config/isobront/settings.json`.
 
 It counts for everything that you hear on this computer: **Play mix**, **Loop bar**, **Solo lane**, **Hear pair**, **Audition**, and the pads and **PLAY** of the Maschine Mikro. A recording pass to the VS-1680 and **Export WAV + MIDI** always have the samples of all eight tracks, and send no note to an instrument.
 
@@ -44,7 +44,7 @@ If an instrument cannot be used, its buttons turn orange, and a line below the g
 What to know about it:
 
 - The sound of the instrument does not go through the computer. Connect it to your speakers, or to the recorder, by its own cable.
-- Only notes are sent: when a key is struck, how hard, and when it is released. From the first note on the instrument also gets a sign of life ten times a second (MIDI's active sensing). VS Studio changes no sound, volume or setting in the instrument. Choose its sounds there, for each channel that you use.
+- Only notes are sent: when a key is struck, how hard, and when it is released. From the first note on the instrument also gets a sign of life ten times a second (MIDI's active sensing). Isobront changes no sound, volume or setting in the instrument. Choose its sounds there, for each channel that you use.
 - A track strikes one key at a time. A chord that is inside a sample, as in some sounds for tracks 7 and 8, becomes the single note that is written.
 - The notes follow the sound output. If no output is open, no note is sent. Over HDMI, a display that delays its sound comes later than the instrument.
 - Every key is released when the song stops, when the output fails or hangs, also while the window is minimized, and when you close the window. An instrument whose MIDI port was unplugged gets the releases when the port is back.
@@ -53,10 +53,10 @@ What to know about it:
 
 ## Move a song between machines
 
-- **Atari to Linux**. Open `VSTUDIO.PRG` in ST Medium with its resource file alongside it. Use **8**, **T** or **Arrange → Tracker**. **J** and **H** load the two scores after confirmation. Press **4** for Session, choose an unused slot and save. Drop the resulting `SONG1.MID` through `SONG9.MID` onto the Linux Tracker. Stop audio first. A MIDI drop loads the notes with mixer moves off.
+- **Atari to Linux**. Open `ISOBRONT.PRG` in ST Medium with its resource file alongside it. Use **8**, **T** or **Arrange → Tracker**. **J** and **H** load the two scores after confirmation. Press **4** for Session, choose an unused slot and save. Drop the resulting `SONG1.MID` through `SONG9.MID` onto the Linux Tracker. Stop audio first. A MIDI drop loads the notes with mixer moves off.
 - **Linux to Atari**. An export contains a `SONG1.MID`. Place a copy under an unused `SONGn.MID` name on the working disk and load the matching number in Session. Check for existing songs and backups first. Never overwrite the only copy of a song. The two scores on the distributed disk have their own names, `JUNGLE.MID` and `TRIPHOP.MID`.
-- **A song as text**. A song can also be one text file that a person or an agent writes. `vs-tracker guide` tells the whole form, with an example. `vs-tracker text SONG` prints a song in it, with the kit that a song of the library has. `vs-tracker build FILE OUT.MID` makes the MIDI file. Both built-in songs come back byte for byte. A text holds the notes of the eight lanes and the tempo. A complex cell, or a note on channels 9 through 16, stops `text` with its place. Mixer moves are left out, and `text` says how many events those are.
-- **Remote GEM control**. The separate `VSCTRL.ST` build expects the control bridge on drive C. With the existing authorized connection, `sidecart/control.py` accepts `page tracker`, `key j` or `key h` and the corresponding prompt name `load-jungle` or `load-triphop`. Check the reported prompt before answering. Both the standard and control builds use the same song format. No cartridge firmware update is part of this build.
+- **A song as text**. A song can also be one text file that a person or an agent writes. `isobront-tracker guide` tells the whole form, with an example. `isobront-tracker text SONG` prints a song in it, with the kit that a song of the library has. `isobront-tracker build FILE OUT.MID` makes the MIDI file. Both built-in songs come back byte for byte. A text holds the notes of the eight lanes and the tempo. A complex cell, or a note on channels 9 through 16, stops `text` with its place. Mixer moves are left out, and `text` says how many events those are.
+- **Remote GEM control**. The separate `ISOCTRL.ST` build expects the control bridge on drive C. With the existing authorized connection, `sidecart/control.py` accepts `page tracker`, `key j` or `key h` and the corresponding prompt name `load-jungle` or `load-triphop`. Check the reported prompt before answering. Both the standard and control builds use the same song format. No cartridge firmware update is part of this build.
 
 The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks per quarter note, up to 128 bars and 4,096 channel events. One bar is one editable pattern with 16 rows. Rolls are separate MIDI strikes and releases. Each lane plays one voice at a time. For chords and irregular figures, use the note editor. Tracker protects complex cells. Notes on channels 9 through 16 remain in the song but block recording or export until moved into the eight lanes.
 
@@ -82,11 +82,11 @@ The common format is a format 0 Standard MIDI File with one tempo, 4/4, 24 ticks
 
 Select a lane and drop a WAV on Tracker. Or drop a folder containing any of `01.wav` through `08.wav`. Missing slots in a folder use the built-in sounds. **Factory** restores all eight. The sampler accepts mono or stereo PCM at 8, 16, 24 or 32 bits, or 32-bit float. Use 8 to 192 kHz, 32 to 8,000,000 frames per file. Stereo sources are averaged to mono for separate recorder tracks. Silent or invalid files are rejected.
 
-On Linux the **Kit** list above the sounds names every kit folder in `~/Music/Tracker-Kits` and in the folders one level below it, for example `My Set / 01-Dark`. A kit folder is a folder with any of `01.wav` through `08.wav`. The list is read each time it opens. The kit that you choose there, or drop as a folder, is kept in `~/.config/vs-studio/settings.json` and loaded again at the next start, with the recorder and offline. **Factory**, and the line **Factory kit** of the list, choose the built-in sounds, and that is kept too. A single WAV on a lane is not kept, and the list then names the kit with "(changed)". If the folder cannot be loaded at the next start, the built-in sounds play. The window says so once on the page that is open, and below the list until you choose a kit. The setting stays, so the kit is back when its folder is. An absolute `VS_STUDIO_KITS_DIR` names another folder for the list. `vs-tracker` takes a kit of this list by its name, from `--kit` or from the line `kit` of a song text.
+On Linux the **Kit** list above the sounds names every kit folder in `~/Music/Tracker-Kits` and in the folders one level below it, for example `My Set / 01-Dark`. A kit folder is a folder with any of `01.wav` through `08.wav`. The list is read each time it opens. The kit that you choose there, or drop as a folder, is kept in `~/.config/isobront/settings.json` and loaded again at the next start, with the recorder and offline. **Factory**, and the line **Factory kit** of the list, choose the built-in sounds, and that is kept too. A single WAV on a lane is not kept, and the list then names the kit with "(changed)". If the folder cannot be loaded at the next start, the built-in sounds play. The window says so once on the page that is open, and below the list until you choose a kit. The setting stays, so the kit is back when its folder is. An absolute `ISOBRONT_KITS_DIR` names another folder for the list. `isobront-tracker` takes a kit of this list by its name, from `--kit` or from the line `kit` of a song text.
 
 Trim a break to its exact endpoints before loading `04.wav`. Use at least 512 frames. Keys 60 through 75 pick the 16 equal slices in order. Keys 76 through 91 reverse the corresponding slices. Slices play at their original rate. The gate controls how long each can ring. The preview mix pans and soft-limits the parts. In Individual mode each side carries only its own lane.
 
-The list **Song** on the Tracker page names the saved songs, then **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**. The field **Name** and the button **Save** store the open song. **Save** asks before it replaces the file of another song. The list and **Save** wait while the song plays. It is one library: ARRANGE and `vsctl song` open and save the same files.
+The list **Song** on the Tracker page names the saved songs, then **Jungle 172 (built-in)** and **Trip hop 84 (built-in)**. The field **Name** and the button **Save** store the open song. **Save** asks before it replaces the file of another song. The list and **Save** wait while the song plays. It is one library: ARRANGE and `isobrontctl song` open and save the same files.
 
 The list shows the name of the open song, or `Untitled`, and reads the folder each time it opens. `Not saved.` means the song has edits that are not saved, or that you chose another kit than the song has. A saved song from the list gives `Opened NAME.` A built-in song or a dropped MIDI file has no name, and the page says `Save keeps this song under a name.` or what it changed in the file. Before unsaved edits are lost the page asks `Discard the unsaved edits?` with `Cancel and save to keep this song.` and the buttons **Cancel** and **Discard and load**. When only your choice of a kit would be lost, it asks `Discard the choice of the kit?` with `This song is not saved with KIT. Cancel and save to keep it.` A song file that cannot be read says why, and the open song stays. If the folder of songs cannot be read, the list says why, and the built-in songs stay. With no place for files at all, the reason stands in place of the list and **Save**.
 
@@ -94,8 +94,8 @@ A saved song notes its kit:
 
 - The note is a file of its own beside the song: `NAME.kit` beside `NAME.mid`. A program that does not know it leaves it alone. The Atari reads no such note. There a song is its MIDI file only.
 - In a window that uses the Tracker, every **Save**, on the Tracker page and in ARRANGE, notes the kit that plays. In ARRANGE, a kit with one changed sound gives `The song NAME notes the kit KIT. The single sound on a lane is not kept.`
-- A window that has not used the Tracker yet has loaded no kit. A **Save** in ARRANGE there keeps the song's note, and under a new name the song takes the note with it. A song without a note leaves none on a file that it replaces. `vsctl song save` does the same.
-- If a note cannot be written or carried, the song is saved without a note, and the note of a replaced file does not stay. The Tracker page says `Saved NAME. The kit of "NAME" is not noted: REASON`. ARRANGE shows the part from `The kit of "NAME"` on. `vsctl song save` prints `Saved PATH.` and then that part, and ends with code 0. If the older note cannot be taken away either, the message says `The note that was there before stays.`
+- A window that has not used the Tracker yet has loaded no kit. A **Save** in ARRANGE there keeps the song's note, and under a new name the song takes the note with it. A song without a note leaves none on a file that it replaces. `isobrontctl song save` does the same.
+- If a note cannot be written or carried, the song is saved without a note, and the note of a replaced file does not stay. The Tracker page says `Saved NAME. The kit of "NAME" is not noted: REASON`. ARRANGE shows the part from `The kit of "NAME"` on. `isobrontctl song save` prints `Saved PATH.` and then that part, and ends with code 0. If the older note cannot be taken away either, the message says `The note that was there before stays.`
 - The window loads the kit when a song with a note becomes the open song, whichever page or command opened it. If the window has not used the Tracker yet, the kit is there when you first use it.
 - The built-in kit is noted too. Such a song brings the built-in sounds back.
 - A kit with one sound changed by a dropped WAV is noted without that sound. **Save** says so: `Saved NAME with the kit KIT. The single sound on a lane is not kept.` For the built-in sounds these messages say `the Factory kit`.
@@ -107,22 +107,22 @@ The built-in sounds that play then are not the kit of that song. So a **Save** l
 
 **Save** stores the MIDI song and notes its kit, not the samples. **Export WAV + MIDI** also preserves the loaded custom sounds as mono float WAVs in `kit/`. Reopen the MIDI and drop that kit folder to restore them. MIDI alone carries no samples. With the factory kit, use **Factory** to reproduce the built-in sounds.
 
-Linux stores songs and exports under `~/.local/share/vs-studio/songs` and `~/.local/share/vs-studio/prints` by default. An absolute `VS_STUDIO_DATA_DIR` replaces the base folder. Otherwise `XDG_DATA_HOME` is respected. Each export has a stereo `Mix.wav`, eight mono WAVs, four stereo `Pair-*.wav` files, `SONG1.MID` and a `session.json` manifest written last. A missing manifest means the export did not finish. The 24-bit WAVs share the same start and duration including a 750 ms release tail. The two-second recording lead is added only during a synchronized pass.
+Linux stores songs and exports under `~/.local/share/isobront/songs` and `~/.local/share/isobront/prints` by default. An absolute `ISOBRONT_DATA_DIR` replaces the base folder. Otherwise `XDG_DATA_HOME` is respected. Each export has a stereo `Mix.wav`, eight mono WAVs, four stereo `Pair-*.wav` files, `SONG1.MID` and a `session.json` manifest written last. A missing manifest means the export did not finish. The 24-bit WAVs share the same start and duration including a 750 ms release tail. The two-second recording lead is added only during a synchronized pass.
 
 ## Prepare the VS-1680
 
-Use a new test song or backed-up empty V-Tracks. Recording replaces audio from the current position. Verify the song title, input levels, available disk space and every destination V-Track on the recorder before every pass. VS Studio cannot determine that the selected audio can safely be replaced.
+Use a new test song or backed-up empty V-Tracks. Recording replaces audio from the current position. Verify the song title, input levels, available disk space and every destination V-Track on the recorder before every pass. Isobront cannot determine that the selected audio can safely be replaced.
 
 - **Song**. Choose the same rate on both devices. The supported choices are 44.1, 48 and 32 kHz. For eight playback tracks, the recorder's MAS mode fits tracks 1 through 8. See [Roland Owner's Manual, page 58](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=58).
 - **S/PDIF**. Select the actual IEC958 or S/PDIF PCM on Linux. For an optical output use DIGITAL IN 2 and `MasterClk DIGIN2`. For coaxial use DIGITAL IN 1 and `DIGIN1`. Keep only the intended digital source selected. **Cue mix** or **Cue pair** opens a silent stereo stream. Wait for **Digital In Lock** on the Roland. If it reports Unlock, stop and check the clock, rate and source. See [Roland, pages 74 and 75](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=74).
 - **Analog stereo phono**. Here phono means left and right RCA connectors carrying line level. Use the compatible line output, suitable line cables or adapters and two line inputs on the VS. The app expects inputs 1 and 2 and `MasterClk INT`. Avoid a turntable phono preamp. Set gain on both sides using the recorder's meters. The Tracker meters show the source signal before the analog path.
 - **MIDI**. Use a two-way MIDI interface to the Roland for transport and feedback. Set MMC Slave, MIDI OUT/THRU to Out, SysEx transmit and receive on, and Sync Generator to MIDIClk. Match the Roland tempo map to the song for a useful beat display. The sampler uses MIDI Start for the start time and the audio device clock for the music. See [Roland, page 133](https://static.roland.com/assets/media/pdf/VS-1680_OM.pdf#page=133).
 
-The two digital input channels appear as IN 09 and IN 10 in VS Studio and DIGITAL on the recorder. When using EZ Routing, stereo-link the intended recording pair on the Roland for DIGITAL. Assign it to just that pair. Check that the readback shows left only on the odd bus and right only on the even bus. Keep unintended sends, effects returns and processing out of the recording. If the hardware reports a different route, stop and inspect it. See [Roland User's Guide, page 69](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=69) and [EZ Routing, page 110](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=110).
+The two digital input channels appear as IN 09 and IN 10 in Isobront and DIGITAL on the recorder. When using EZ Routing, stereo-link the intended recording pair on the Roland for DIGITAL. Assign it to just that pair. Check that the readback shows left only on the odd bus and right only on the even bus. Keep unintended sends, effects returns and processing out of the recording. If the hardware reports a different route, stop and inspect it. See [Roland User's Guide, page 69](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=69) and [EZ Routing, page 110](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=110).
 
 ## Send a mix or separate lanes to the VS-1680
 
-Open **Tracker with VS-1680** from the desktop or run `vs-studio --tracker`. If VS Studio already owns MIDI this opens Tracker in that window. **8** does the same from any page. In an offline window, stop the preview and click **Connect VS-1680** to keep the song, edits, undo history and kit in the same window. If another window already has the connection, the offline editor keeps its song. Click **Save** and choose the song in the **Song** list of the connected window. Its kit comes with it. A single sound that you dropped on a lane does not: export, and drop the exported kit folder there. A control socket can operate the mixer, but synchronized recording requires the window that owns MIDI and the local audio clock.
+Open **Tracker with VS-1680** from the desktop or run `isobront --tracker`. If Isobront already owns MIDI this opens Tracker in that window. **8** does the same from any page. In an offline window, stop the preview and click **Connect VS-1680** to keep the song, edits, undo history and kit in the same window. If another window already has the connection, the offline editor keeps its song. Click **Save** and choose the song in the **Song** list of the connected window. Its kit comes with it. A single sound that you dropped on a lane does not: export, and drop the exported kit folder there. A control socket can operate the mixer, but synchronized recording requires the window that owns MIDI and the local audio clock.
 
 Choose the output under **Stereo out** and a mode under **Send to VS-1680**. HDMI lets you hear the selection without a recording. Use **RCA line** or **S/PDIF** to send audio to the recorder. **Play mix** always previews the stereo master. **Hear output** or **Hear pair** previews the selected transfer.
 
@@ -152,7 +152,7 @@ During a pass, Tracker checks submitted frames against the MIDI start time. If w
 
 ## Use the Atari as a live sequencer
 
-For the direct MIDI option, give the Atari its own Linux MIDI input. Choose that exact input in `vs-tracker listen`. Atari **Play** sends its song over MIDI. The Linux sampler plays incoming notes on channels 1 through 8 and releases the voices on MIDI Stop. This path does not arm tracks or send transport to the VS. Keep the Roland's own MIDI link separate. One MIDI output needs appropriate distribution to feed multiple devices.
+For the direct MIDI option, give the Atari its own Linux MIDI input. Choose that exact input in `isobront-tracker listen`. Atari **Play** sends its song over MIDI. The Linux sampler plays incoming notes on channels 1 through 8 and releases the voices on MIDI Stop. This path does not arm tracks or send transport to the VS. Keep the Roland's own MIDI link separate. One MIDI output needs appropriate distribution to feed multiple devices.
 
 For repeatable passes with the Roland, move the saved MIDI file to Linux and run the synchronized procedure above. The Linux owner then renders the whole score against one audio clock, including the roll spacing and the silent bars.
 
@@ -161,36 +161,36 @@ For repeatable passes with the Roland, move the saved MIDI file to Linux and run
 From a release folder, list the real playback device and MIDI port names first. Set `OPTICAL_PCM`, `LINE_PCM` and `ATARI_INPUT` to the corresponding names on this machine before using the commands that play sound.
 
 ```sh
-bin/vs-tracker ports
-bin/vs-tracker export jungle Jungle48 --rate 48000
-bin/vs-tracker export triphop TripHop44 --rate 44100
-bin/vs-tracker export SONG2.MID MyTake --kit MyKit
-bin/vs-tracker play CHECK.MID --device "$LINE_PCM" --pair 1
-bin/vs-tracker play jungle --device "$OPTICAL_PCM" --spdif --pair 2 --rate 44100
-bin/vs-tracker listen "$ATARI_INPUT" --device "$OPTICAL_PCM" --spdif --rate 44100
+bin/isobront-tracker ports
+bin/isobront-tracker export jungle Jungle48 --rate 48000
+bin/isobront-tracker export triphop TripHop44 --rate 44100
+bin/isobront-tracker export SONG2.MID MyTake --kit MyKit
+bin/isobront-tracker play CHECK.MID --device "$LINE_PCM" --pair 1
+bin/isobront-tracker play jungle --device "$OPTICAL_PCM" --spdif --pair 2 --rate 44100
+bin/isobront-tracker listen "$ATARI_INPUT" --device "$OPTICAL_PCM" --spdif --rate 44100
 ```
 
 Songs as text need no playback device:
 
 ```sh
-bin/vs-tracker guide
-bin/vs-tracker text jungle > jungle.txt
-bin/vs-tracker check jungle.txt
-bin/vs-tracker build jungle.txt SONG3.MID
-bin/vs-tracker save jungle.txt --name "Night bus" --kit "My Set / 01-Dark"
+bin/isobront-tracker guide
+bin/isobront-tracker text jungle > jungle.txt
+bin/isobront-tracker check jungle.txt
+bin/isobront-tracker build jungle.txt SONG3.MID
+bin/isobront-tracker save jungle.txt --name "Night bus" --kit "My Set / 01-Dark"
 ```
 
-`check` says `Valid.` with the size of the song, or tells each fault with its line and with what is allowed there. `save` puts the song into the library that the list **Song**, ARRANGE and `vsctl song` use. It notes the kit, and mixer moves are off. The name is the line `title` of the text, or `--name`. `build` and `save` replace nothing without `--yes`. The song that `save` replaces stays as `NAME.bak`.
+`check` says `Valid.` with the size of the song, or tells each fault with its line and with what is allowed there. `save` puts the song into the library that the list **Song**, ARRANGE and `isobrontctl song` use. It notes the kit, and mixer moves are off. The name is the line `title` of the text, or `--name`. `build` and `save` replace nothing without `--yes`. The song that `save` replaces stays as `NAME.bak`.
 
 `export` and `play` take a song text too, and then the kit that it names. With a song of the library they take the kit that is noted beside it. `--kit` wins over both. It takes a name of the **Kit** list or a folder. A kit that is not there or cannot be loaded stops `export`, `play` and `save`. `check` and `build` need no sound, so they note it and go on.
 
 Two commands measure what the sampler plays, for somebody who cannot hear it:
 
 ```sh
-bin/vs-tracker kit --list
-bin/vs-tracker kit --kit "My Set / 01-Dark"
-bin/vs-tracker report jungle.txt
-bin/vs-tracker report jungle.txt --json
+bin/isobront-tracker kit --list
+bin/isobront-tracker kit --kit "My Set / 01-Dark"
+bin/isobront-tracker report jungle.txt
+bin/isobront-tracker report jungle.txt --json
 ```
 
 `kit` tells of each sound its length, level and notes, where its energy is, and the tempo of the break. Without `--kit` it is the built-in kit. `kit --list` prints the names of the **Kit** list. `report` measures a whole song and then each 8 bars of it: the levels of the lanes and of the mix, the limiter, repeated bars, notes whose sound is over before their gate, cut notes, kicks that sound with a bass, and notes of two lanes that clash: first those a semitone apart, then the major sevenths. It takes the same songs and the same kit as `export`, and refuses what `export` refuses. Both calculate at 44.1 kHz, whatever `--rate` says, and open no output. `--json` prints the same numbers as one JSON value. The text shows 8 clashes and sevenths and 8 cut notes of a part, the JSON all.
@@ -203,7 +203,7 @@ Export requires a new folder. `play` and `listen` use the preview mix unless `--
 
 ## A contest of AI programs
 
-`contest/contest.py` lets several AI programs each write a song for the same brief. They judge the songs without names, and you have the last word. It needs Python 3.12, bubblewrap (`bwrap`), `vs-tracker` on the search path, and the AI programs with their own sign-ins. **It spends what their accounts allow.** The makers of these programs get your brief, the guide, and the names of the kit and of its sounds.
+`contest/contest.py` lets several AI programs each write a song for the same brief. They judge the songs without names, and you have the last word. It needs Python 3.12, bubblewrap (`bwrap`), `isobront-tracker` on the search path, and the AI programs with their own sign-ins. **It spends what their accounts allow.** The makers of these programs get your brief, the guide, and the names of the kit and of its sounds.
 
 A brief is a text file that you write. The lines with a word at their beginning come first, and the style comes below them. The tempo and the length are one number or a range, and every song has to keep to them. `rounds` and `repairs` are 3 when they are not there.
 
@@ -250,14 +250,14 @@ One contest is one song of each program. Another try can end in another order. T
 
 ## Build and reproduce
 
-From the source root, use the [Linux build prerequisites](../linux/README.md) and [Atari tools](../README.md#build-on-linux). Use the Rust toolchain specified in `linux/rust-toolchain.toml`. A user install replaces the user's existing VS Studio commands. To keep the current install intact, run the binaries in `linux/target/release` directly.
+From the source root, use the [Linux build prerequisites](../linux/README.md) and [Atari tools](../README.md#build-on-linux). Use the Rust toolchain specified in `linux/rust-toolchain.toml`. A user install replaces the user's existing Isobront commands. To keep the current install intact, run the binaries in `linux/target/release` directly.
 
 ```sh
 python3 build_studio.py
 python3 build_studio.py --sidecart-control C
 cd linux
 cargo build --workspace --release --locked
-target/release/vs-studio --offline
+target/release/isobront --offline
 ```
 
 Run the following checks from the source root with an owned TOS ROM in `TOS_ROM`. The Hatari runs use working copies of the images and a private X display. The audio checks require NumPy. The optional live MIDI test requires the Linux ALSA sequencer. It creates a temporary software port and sends notes only to the sampler using a file PCM. No hardware recording is part of these checks. The tests of the contest run inside `cargo test`: they call no AI program, and they need Python 3.12 with PyGObject, bubblewrap, `dbus-daemon` and `xdg-dbus-proxy`.
@@ -273,15 +273,15 @@ cd linux
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test -p vs-studio --bin vs-studio --locked offline_buttons_and_keys -- --nocapture
-cargo test -p vs-studio --bin vs-studio --locked connected_transfer -- --nocapture
-cargo test -p vs-tracker --lib --locked cue_buffers -- --nocapture
-cargo test -p vs-tracker --test stall --locked -- --nocapture
-cargo test -p vs-tracker --test live --locked -- --ignored --nocapture
+cargo test -p isobront --bin isobront --locked offline_buttons_and_keys -- --nocapture
+cargo test -p isobront --bin isobront --locked connected_transfer -- --nocapture
+cargo test -p isobront-tracker --lib --locked cue_buffers -- --nocapture
+cargo test -p isobront-tracker --test stall --locked -- --nocapture
+cargo test -p isobront-tracker --test live --locked -- --ignored --nocapture
 ```
 
-To compare the same edit on both systems, set `VS_TRACKER_COMPARE_MIDI` to the absolute path of `SONG2.MID` in the Hatari test's evidence directory. Then run `cargo test -p vs-studio --test tracker --locked -- --nocapture` from `linux`. The integration test compares the saved bytes and drops the Atari file back onto the grid. The existing project command `proofgate check` in the source root also checks the mixer and recording rules against their Lean models. The Z3 checks cover timing, lane mapping, bank coverage and separation. Each file should return `unsat` three times. The connected UI test compares ALSA output with the renderer while operating the mixer and a second control client. It also replays the captured PCM and readbacks through the virtual VS-1680 to check its 16-bit V-Track contents.
+To compare the same edit on both systems, set `ISOBRONT_TRACKER_COMPARE_MIDI` to the absolute path of `SONG2.MID` in the Hatari test's evidence directory. Then run `cargo test -p isobront --test tracker --locked -- --nocapture` from `linux`. The integration test compares the saved bytes and drops the Atari file back onto the grid. The existing project command `proofgate check` in the source root also checks the mixer and recording rules against their Lean models. The Z3 checks cover timing, lane mapping, bank coverage and separation. Each file should return `unsat` three times. The connected UI test compares ALSA output with the renderer while operating the mixer and a second control client. It also replays the captured PCM and readbacks through the virtual VS-1680 to check its 16-bit V-Track contents.
 
 ## Gaps / not covered
 
-Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `vs-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.` The contest was tried with programs that stand in for the AI programs, not yet with these.
+Physical Mac Pro PCM names, optical lock, channel routing, converter levels, pass alignment and recording on the actual VS-1680 require a bench check. The Atari disk has emulator coverage. Physical 1040ST stability remains open. The sampler uses eight mono lanes. It does not time-stretch samples or transfer audio over MIDI or SidecarTridge. The **Kit** list on Linux was tried with small test kits and files in the place of outputs, not by ear. The Atari has no such list. No song is deleted or renamed in the window. If you remove a song file by hand, its kit note stays as a small file. A window that has a song open does not notice when `isobront-tracker save --yes` replaces its file. A text may let a note last until its key begins again, as Trip hop 84 does. The page plays and shows such a cell. It refuses a change that keeps the key and the gate, with `This key would overlap another note.` The contest was tried with programs that stand in for the AI programs, not yet with these.

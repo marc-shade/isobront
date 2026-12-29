@@ -15,8 +15,8 @@ For the bench VS-1680 with Device ID 17 on its display, the MMC Stop packet is `
 | Punch out and continue playback | `F0 7F 10 06 07 F7` | O |
 | Recall locator 1 | `F0 7F 10 06 44 02 00 08 F7` | 1 |
 | Recall locator 8 | `F0 7F 10 06 44 02 00 0F F7` | 8 |
-| Store current VS position in locator 1 | `F0 7F 10 06 4C 02 08 01 F7` | VS Studio, Session / VS store 1 |
-| Store current VS position in locator 8 | `F0 7F 10 06 4C 02 0F 01 F7` | VS Studio, Session / VS store 8 |
+| Store current VS position in locator 1 | `F0 7F 10 06 4C 02 08 01 F7` | Isobront, Session / VS store 1 |
+| Store current VS position in locator 8 | `F0 7F 10 06 4C 02 0F 01 F7` | Isobront, Session / VS store 8 |
 
 Locators 1 through 8 use consecutive field numbers `08` through `0F`. For a timecode locate, send `F0 7F 10 06 44 06 01 hr mn sc fr sf F7`, substituting the five MMC time fields for hour (including frame-rate bits), minute, second, frame and subframe. The implementation also lists MMC Reset (`0D`), Write (`40`), Masked Write (`41`) and Move (`4C`). The latter three take parameters. Track record-ready uses information field `4F`. The VS-1680 fast-forward detail on p. 54 repeats the deferred-play byte. The command summary on p. 57 gives fast forward as `04`, consistent with the VS-890 and VS-1824 summaries. [VS-1680 packet formats and summary, pp. 54–57](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=54) · [VS-1824 locate formats, p. 125](https://cdn.roland.com/assets/media/pdf/VS-1824_1824CD_AP.pdf#page=125)
 
@@ -48,9 +48,9 @@ On the VS-2480 V2, the equivalent track 1 level packet is `B0 27 7F`. CC7 on cha
 
 ## VS-1680 connection and bench result
 
-On the 1040ST running VS Studio from the Fedora-written floppy, Marc confirmed that clicking Play started the VS-1680 counter and clicking Stop held it. Marc observed the recorder directly. The bench camera showed the Atari screen.
+On the 1040ST running Isobront from the Fedora-written floppy, Marc confirmed that clicking Play started the VS-1680 counter and clicking Stop held it. Marc observed the recorder directly. The bench camera showed the Atari screen.
 
-On December 6, 2026, VS Studio running from the Fedora-written floppy on the physical 1040ST received a Roland identity reply from the bench recorder. After Marc used Session → Identify, the SC1224 showed “Roland identity received. Device selected.” and MMC device 17. This confirms a request and reply over both MIDI cables.
+On December 6, 2026, Isobront running from the Fedora-written floppy on the physical 1040ST received a Roland identity reply from the bench recorder. After Marc used Session → Identify, the SC1224 showed “Roland identity received. Device selected.” and MMC device 17. This confirms a request and reply over both MIDI cables.
 
 Connect Atari OUT to VS IN and VS OUT to Atari IN. For Atari transport control, select MMC SLAVE on the recorder and Device ID 17. For replies, use MIDI Thru = Out and enable SysEx.Rx and SysEx.Tx. For the remote's clock test, use Sync Source INT and Sync Gen MIDIclk with a song tempo map. The Atari asks for identity with `F0 7E 7F 06 01 F7`. A Roland identity reply contains `06 02 41` after the device address. [VS-1680 identity, p. 36](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=36) · [Roland's setup example, pp. 204–207](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=204)
 
@@ -74,7 +74,7 @@ Other reported identities in the decoder cover VS-880EX, VSR-880, VS-890, VS-200
 
 ## Native track recording surface
 
-VS Studio uses the single transport and recorder integration of Logic VS, with an eight-strip recording view tailored to the SC1224. The Cubase arrange page is the reference for navigating bars by track, and Master Tracks Pro is the reference for editing notes on a separate grid. Datasonics VS Pro Studio is a reference for future VS audio editing. Marc selected Dr. T’s KCS / X-oR and Steinberg Pro-24 as references for compact color controls. [Roland sequencer integration guide](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=205) · [Cubase on the ST](https://www.worldradiohistory.com/Archive-All-Music/Music-Technology/Music-Technology-1990-02.pdf#page=46) · [Master Tracks Pro manual](https://www.exxosforum.co.uk/atari/mirror/tamw/mtpro.html) · [Datasonics manual](https://datasonics.com.au/images/mmresources/VS_Pro_Studio_Manual.pdf#page=16)
+Isobront uses the single transport and recorder integration of Logic VS, with an eight-strip recording view tailored to the SC1224. The Cubase arrange page is the reference for navigating bars by track, and Master Tracks Pro is the reference for editing notes on a separate grid. Datasonics VS Pro Studio is a reference for future VS audio editing. Marc selected Dr. T’s KCS / X-oR and Steinberg Pro-24 as references for compact color controls. [Roland sequencer integration guide](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=205) · [Cubase on the ST](https://www.worldradiohistory.com/Archive-All-Music/Music-Technology/Music-Technology-1990-02.pdf#page=46) · [Master Tracks Pro manual](https://www.exxosforum.co.uk/atari/mirror/tamw/mtpro.html) · [Datasonics manual](https://datasonics.com.au/images/mmresources/VS_Pro_Studio_Manual.pdf#page=16)
 
 The VS-1680 Roland data-transfer model ID is `00 0E`. Its device ID for panel setting 17 is `10`. RQ1 uses command `11`, three address bytes and three size bytes. DT1 uses command `12`, three address bytes and the data. The checksum makes the low seven bits of the sum of address, size/data and checksum zero. A receiver validates the device and model, checksum and end of packet before applying any state. Allow at least 25 ms between writes. [Roland data transfer, p. 36](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=36)
 
@@ -90,7 +90,7 @@ Track and input levels occupy adjacent ranges beginning at `02 06 20` and `02 06
 
 On the return cable, `AF mm ll` carries a meter ID and level. Track IDs run from `00` through `0F` and input IDs from `10` through `19`. The level uses a nonlinear scale. For example, `AF 10 35` reports −0.25 dB on input 1 and `AF 19 1B` reports −12.5 dB on input 10. [Roland VS-1680 Appendices, p. 25](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=25)
 
-On the earlier mixer build using TOS 1.00 and 1 MB in Hatari, `test_studio_hatari.py` completed 21 checks with exit 0. Mouse drag produced intermediate and endpoint fader values. Joystick fire and the right mouse button each sent one addressed Play or Stop per press. The gate also reloaded MIDI notes and mixer snapshots from the emulated floppy. A separate full read of the physical USB floppy matched all 1,440 sectors of `VSTUDIO.ST` (SHA-256 `827c6eb90e7cb0cefb08379350354fe7b8a825c68eb51890fdbceeddc7ab5995`).
+On the earlier mixer build using TOS 1.00 and 1 MB in Hatari, `test_studio_hatari.py` completed 21 checks with exit 0. Mouse drag produced intermediate and endpoint fader values. Joystick fire and the right mouse button each sent one addressed Play or Stop per press. The gate also reloaded MIDI notes and mixer snapshots from the emulated floppy. A separate full read of the physical USB floppy matched all 1,440 sectors of `ISOBRONT.ST` (SHA-256 `827c6eb90e7cb0cefb08379350354fe7b8a825c68eb51890fdbceeddc7ab5995`).
 
 ## V-Track selection
 

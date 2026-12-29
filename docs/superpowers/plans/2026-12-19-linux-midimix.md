@@ -1,8 +1,8 @@
-# VS Studio for Linux, plan 5: the Akai MIDImix moves the recorder's mixer
+# Isobront for Linux, plan 5: the Akai MIDImix moves the recorder's mixer
 
 **Goal:** the 8 faders, 24 knobs and the MUTE, REC ARM and BANK buttons of a USB mixer (Akai MIDImix) work the recorder's tracks, without jumps in a mix.
 
-**Approved by Marc, 2026-12-19, in menus:** faders are track levels, knobs FX1 send level, FX2 send level and pan; BANK chooses tracks 1 to 8 or 9 to 16; a control takes over only when it passes the recorder's value, and the window shows which way to move it; MUTE and REC ARM do what the window's buttons do; arming records nothing, a recording still asks in the window; MASTER, SOLO and SEND ALL change nothing on the recorder; moves are captured into a song when Capture is on; the port is chosen once and kept; `vsctl` can choose and show it.
+**Approved by Marc, 2026-12-19, in menus:** faders are track levels, knobs FX1 send level, FX2 send level and pan; BANK chooses tracks 1 to 8 or 9 to 16; a control takes over only when it passes the recorder's value, and the window shows which way to move it; MUTE and REC ARM do what the window's buttons do; arming records nothing, a recording still asks in the window; MASTER, SOLO and SEND ALL change nothing on the recorder; moves are captured into a song when Capture is on; the port is chosen once and kept; `isobrontctl` can choose and show it.
 
 ## What was measured on the real one (USB 09e8:0031, "MIDI Mix MIDI 1")
 
@@ -28,7 +28,7 @@ Columns 2 to 7 were seen only in the SEND ALL order, MUTE 2 singly.
 
 ## Decisions
 
-- `vs-engine/src/surface.rs`: `Surface { open, bank, at: [[Option<u8>; 4]; 8] }` in `State::surface`; the private `Hands` hold the parser, what each control holds, and which lamps are lit.
+- `isobront-engine/src/surface.rs`: `Surface { open, bank, at: [[Option<u8>; 4]; 8] }` in `State::surface`; the private `Hands` hold the parser, what each control holds, and which lamps are lit.
 - A control **holds** its value while the recorder's value is the one it set, or for 500 ms after it moved (an echo of an older value must not shake it off). Otherwise it takes over when its way from the last position to the new one touches the recorder's value. Without a last position, only when both are equal. Another bank, another song or recorder, and a port opened again let go of everything.
 - A send of a linked pair goes to the strip that has it, as in the window. Pan 0 is sent as 1, the recorder's lowest.
 - An unknown value, or no recorder: nothing is sent. BANK works always.
@@ -36,7 +36,7 @@ Columns 2 to 7 were seen only in the SEND ALL order, MUTE 2 singly.
 - Lamps: MUTE lit when muted in either place, REC ARM when armed, BANK the one in use. All out when the port is closed.
 - `Command::Surface { port }`; `Ports::surface`; kept in `settings.json`. The port is not asked for a recorder unless `--port` names it. A pipe in its place has no lamps.
 - Window: SESSION page, group for the port; on the mixer a line over the 8 tracks in use, and an outlined cap or a dot with an arrow where a waiting control stands.
-- `vsctl surface [PORT|none]`, needs the window, as `song`.
+- `isobrontctl surface [PORT|none]`, needs the window, as `song`.
 
 ## Review focus
 
@@ -48,7 +48,7 @@ Columns 2 to 7 were seen only in the SEND ALL order, MUTE 2 singly.
 
 ## Tasks
 
-- [x] **1. Engine:** `surface.rs`, `StripState::mute`/`arm`, command, state; tests `vs-engine/tests/surface.rs`.
-- [x] **2. Port:** `vs-link/src/surface.rs`, settings, worker, search for the recorder; unit tests and one through a pipe.
-- [x] **3. Window and `vsctl`:** SESSION group, marks, bank line; `vsctl surface`; tests.
+- [x] **1. Engine:** `surface.rs`, `StripState::mute`/`arm`, command, state; tests `isobront-engine/tests/surface.rs`.
+- [x] **2. Port:** `isobront-link/src/surface.rs`, settings, worker, search for the recorder; unit tests and one through a pipe.
+- [x] **3. Window and `isobrontctl`:** SESSION group, marks, bank line; `isobrontctl surface`; tests.
 - [x] **4. Real mixer and recorder:** lamps by camera; levels that are moved go back to what they were. README, GUIDE, HARDWARE.

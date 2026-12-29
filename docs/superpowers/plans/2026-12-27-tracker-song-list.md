@@ -4,18 +4,18 @@
 
 **Goal:** A song is saved and opened by name on the Tracker page, and it comes back with the kit it was saved with.
 
-**Architecture:** The song store (`SongFiles` in `vs-link`) keeps a kit note in a file of its own beside each song. The engine's session tells when another song came. The window watches that on every page and loads the noted kit; it writes the note at every Save. The Tracker page gets a list of the songs, a name field and Save.
+**Architecture:** The song store (`SongFiles` in `isobront-link`) keeps a kit note in a file of its own beside each song. The engine's session tells when another song came. The window watches that on every page and loads the noted kit; it writes the note at every Save. The Tracker page gets a list of the songs, a name field and Save.
 
-**Tech Stack:** Rust 1.99 (pinned), egui 0.38.1 with egui_kittest, the crates `vs-engine`, `vs-link`, `vs-studio`, `vsctl`. No new dependency.
+**Tech Stack:** Rust 1.99 (pinned), egui 0.38.1 with egui_kittest, the crates `isobront-engine`, `isobront-link`, `isobront`, `isobrontctl`. No new dependency.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-tracker-songs-agents-contest-design.md`, Part 1 and its six rules of the kit note.
 
 ## Global Constraints
 
 - No new dependency, no `unsafe`. The build is offline.
-- Never change `linux/Cargo.toml`, `linux/crates/vs-engine/tests/model.rs`, `linux/crates/vs-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
+- Never change `linux/Cargo.toml`, `linux/crates/isobront-engine/tests/model.rs`, `linux/crates/isobront-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
 - No expected value of a committed test changes. The two buttons "Jungle 172" and "Trip hop 84" stay as they are: seven steps of committed tests use them.
-- A test opens no real device. It uses the software models, the ALSA PCMs `null` and `file`, and its own folders (`VS_STUDIO_DATA_DIR`, `VS_STUDIO_CONFIG_DIR`, `VS_STUDIO_KITS_DIR`, `XDG_RUNTIME_DIR`), as `alone()` in `vs-studio/tests/tracker.rs` sets them.
+- A test opens no real device. It uses the software models, the ALSA PCMs `null` and `file`, and its own folders (`ISOBRONT_DATA_DIR`, `ISOBRONT_CONFIG_DIR`, `ISOBRONT_KITS_DIR`, `XDG_RUNTIME_DIR`), as `alone()` in `isobront/tests/tracker.rs` sets them.
 - A new test is seen failing first. Every new line is broken on purpose on a copy of the repository, and a test must notice.
 - Done means the seven gates of the repository pass on the final tree: `cargo fmt --check`, clippy with 0 warnings, the three test suites, `python3 conformance/build.py --check`, `proofgate check` with exit 0.
 - The repository is public. Test kits and songs have neutral names ("Bright", "Soft", "Night", "Plain"). No name from a real kits folder.
@@ -38,9 +38,9 @@ Conditions the spec implies and that are likely to meet a user, most likely firs
 ### Task 1: The store keeps a kit note beside a song
 
 **Files:**
-- Modify: `linux/crates/vs-link/src/files.rs` (beside `MOVES`, and in `impl SongFiles`)
-- Modify: `linux/crates/vs-link/src/lib.rs` (export `KitNote`)
-- Test: `linux/crates/vs-link/tests/files.rs`
+- Modify: `linux/crates/isobront-link/src/files.rs` (beside `MOVES`, and in `impl SongFiles`)
+- Modify: `linux/crates/isobront-link/src/lib.rs` (export `KitNote`)
+- Test: `linux/crates/isobront-link/tests/files.rs`
 
 **Interfaces:**
 - Produces:
@@ -115,24 +115,24 @@ fn a_song_and_its_kit_note_written_at_the_same_time_are_whole() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-link --test files -- kit`
+Run: `cargo test --offline -p isobront-link --test files -- kit`
 Expected: does not compile (`KitNote` is not there). After empty bodies that return `Ok(None)` and `Ok(())`: each of the four fails on its first assertion that needs the note.
 
 - [ ] **Step 3: Implement `KitNote`, `note_kit`, `kit` and `carry_kit` in `files.rs`, and export `KitNote` from `lib.rs`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-link`
+Run: `cargo test --offline -p isobront-link`
 Expected: all pass, the four new ones among them.
 
-- [ ] **Step 5: Commit** (`vs-link/src/files.rs`, `vs-link/src/lib.rs`, `vs-link/tests/files.rs`): "Songs: the store keeps the kit of a song in a note beside it"
+- [ ] **Step 5: Commit** (`isobront-link/src/files.rs`, `isobront-link/src/lib.rs`, `isobront-link/tests/files.rs`): "Songs: the store keeps the kit of a song in a note beside it"
 
 ### Task 2: The session tells when another song came
 
 **Files:**
-- Modify: `linux/crates/vs-engine/src/state.rs` (`Session`)
-- Modify: `linux/crates/vs-engine/src/engine/sequencer.rs` (`replace_song`)
-- Test: `linux/crates/vs-engine/tests/song.rs`
+- Modify: `linux/crates/isobront-engine/src/state.rs` (`Session`)
+- Modify: `linux/crates/isobront-engine/src/engine/sequencer.rs` (`replace_song`)
+- Test: `linux/crates/isobront-engine/tests/song.rs`
 
 **Interfaces:**
 - Produces: `Session::since: u64`, with `#[serde(default)]`. It is 0 at the start and gets the session's new `revision` each time a song replaces the one before (`SongCommand::Open`, `SongCommand::New`). Nothing else changes it.
@@ -158,14 +158,14 @@ fn the_session_tells_when_another_song_came() {
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `cargo test --offline -p vs-engine --test song -- the_session_tells`
+Run: `cargo test --offline -p isobront-engine --test song -- the_session_tells`
 Expected: does not compile (no field `since`); with the field and no assignment it fails at `first > 0`.
 
 - [ ] **Step 3: Add the field and set it in `replace_song`, where `seq.since` is set**
 
 - [ ] **Step 4: Run the engine's tests and the proof gate**
 
-Run: `cargo test --offline -p vs-engine` and, from the repository root, `proofgate check`
+Run: `cargo test --offline -p isobront-engine` and, from the repository root, `proofgate check`
 Expected: all pass; `proofgate` ends with exit 0.
 
 - [ ] **Step 5: Commit** (`state.rs`, `sequencer.rs`, `tests/song.rs`): "Engine: the session tells when another song came"
@@ -173,9 +173,9 @@ Expected: all pass; `proofgate` ends with exit 0.
 ### Task 3: The window loads the kit of the song that came
 
 **Files:**
-- Modify: `linux/crates/vs-studio/src/tracker.rs` (`Tracker`, `init`, `follow`), `linux/crates/vs-studio/src/tracker/kits.rs`
-- Modify: `linux/crates/vs-studio/src/console.rs` (hand the store to the Tracker where `Arrange::new(Ok(songs))` gets it)
-- Test: `linux/crates/vs-studio/tests/tracker.rs`
+- Modify: `linux/crates/isobront/src/tracker.rs` (`Tracker`, `init`, `follow`), `linux/crates/isobront/src/tracker/kits.rs`
+- Modify: `linux/crates/isobront/src/console.rs` (hand the store to the Tracker where `Arrange::new(Ok(songs))` gets it)
+- Test: `linux/crates/isobront/tests/tracker.rs`
 
 **Interfaces:**
 - Consumes: `SongFiles::kit`, `KitNote` (Task 1); `Session::since` (Task 2).
@@ -190,7 +190,7 @@ Behaviour: when `session.since` is another number than the last one seen and the
 fn library(dir: &Path) -> SongFiles;
 /// A song of two bars saved as NAME with this note.
 fn saved(dir: &Path, name: &str, kit: Option<KitNote>);
-/// Opens it as `vsctl song open` does: through the engine, not through the page.
+/// Opens it as `isobrontctl song open` does: through the engine, not through the page.
 fn opened_from_outside(room: &mut Room, name: &str);
 
 #[test]
@@ -234,14 +234,14 @@ fn a_song_opened_before_the_tracker_was_used_has_its_kit_when_the_pads_come() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-studio --test tracker -- a_song_`
+Run: `cargo test --offline -p isobront --test tracker -- a_song_`
 Expected: the first fails at `room.value(KIT)` with left `Soft`; the second waits in vain for the notice; the third sounds as `Soft`.
 
 - [ ] **Step 3: Implement `songs_at`, `song_came` and the waiting note**
 
 - [ ] **Step 4: Run the tracker tests of the kit**
 
-Run: `cargo test --offline -p vs-studio --test tracker -- kit a_song_`
+Run: `cargo test --offline -p isobront --test tracker -- kit a_song_`
 Expected: all pass, the tests of the kit list of 2026-12-26 among them.
 
 - [ ] **Step 5: Commit** (`tracker.rs`, `tracker/kits.rs`, `console.rs`, `tests/tracker.rs`): "Tracker: a song that is opened brings its kit"
@@ -249,9 +249,9 @@ Expected: all pass, the tests of the kit list of 2026-12-26 among them.
 ### Task 4: Save on the Tracker page, and the kit note at every Save of the window
 
 **Files:**
-- Create: `linux/crates/vs-studio/src/tracker/songs.rs`
-- Modify: `linux/crates/vs-studio/src/tracker.rs` (`title`), `linux/crates/vs-studio/src/console.rs` (where the commands of `self.arrange.ui` pass)
-- Test: `linux/crates/vs-studio/tests/tracker.rs`
+- Create: `linux/crates/isobront/src/tracker/songs.rs`
+- Modify: `linux/crates/isobront/src/tracker.rs` (`title`), `linux/crates/isobront/src/console.rs` (where the commands of `self.arrange.ui` pass)
+- Test: `linux/crates/isobront/tests/tracker.rs`
 
 **Interfaces:**
 - Consumes: `SongFiles::save`, `note_kit`, `holds` (Task 1); `Tracker::songs_at` (Task 3); `widgets::question`.
@@ -341,14 +341,14 @@ fn save_in_arrange_notes_the_kit_of_a_tracker_that_is_in_use_and_leaves_the_note
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-studio --test tracker -- save_ a_song_is_saved a_kit_whose`
+Run: `cargo test --offline -p isobront --test tracker -- save_ a_song_is_saved a_kit_whose`
 Expected: each fails because no field "Name" or button "Save" is on the page; the ARRANGE test fails at the note (`Ok(None)`).
 
 - [ ] **Step 3: Implement `Songs::save_ui`, `Tracker::kit_note`, `Tracker::song_saved`, and call `song_saved` in `console.rs` for each `SongCommand::Saved` that ARRANGE sends**
 
 - [ ] **Step 4: Run the tests of the window**
 
-Run: `cargo test --offline -p vs-studio --lib --test window --test tracker`
+Run: `cargo test --offline -p isobront --lib --test window --test tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`tracker/songs.rs`, `tracker.rs`, `console.rs`, `tests/tracker.rs`): "Tracker: Save on its page, and every Save of the window notes the kit"
@@ -356,8 +356,8 @@ Expected: all pass.
 ### Task 5: The list of the songs on the Tracker page
 
 **Files:**
-- Modify: `linux/crates/vs-studio/src/tracker/songs.rs`, `linux/crates/vs-studio/src/tracker/kits.rs` (share the closing of an open list), `linux/crates/vs-studio/src/tracker.rs` (`title`, `pending`, `open`, the question)
-- Test: `linux/crates/vs-studio/tests/tracker.rs`
+- Modify: `linux/crates/isobront/src/tracker/songs.rs`, `linux/crates/isobront/src/tracker/kits.rs` (share the closing of an open list), `linux/crates/isobront/src/tracker.rs` (`title`, `pending`, `open`, the question)
+- Test: `linux/crates/isobront/tests/tracker.rs`
 
 **Interfaces:**
 - Consumes: `SongFiles::names`, `load`; the page's `pending` and `need_discard`.
@@ -411,30 +411,30 @@ fn the_song_list_is_read_when_it_opens_and_waits_while_the_song_plays() {
 fn a_song_or_a_library_that_cannot_be_read_says_so() {
     // "Bad.mid" holds the bytes "no song": chosen in the list, a message with "Bad" is
     // shown and the open song is as it was
-    // a second window whose VS_STUDIO_DATA_DIR/songs is a file, not a folder: the reason
+    // a second window whose ISOBRONT_DATA_DIR/songs is a file, not a folder: the reason
     // is shown in the place of the list, there is no "Save", and "Jungle 172" still loads
 }
 ```
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-studio --test tracker -- song_list a_saved_song a_song_or`
+Run: `cargo test --offline -p isobront --test tracker -- song_list a_saved_song a_song_or`
 Expected: each fails because nothing on the page is labelled "Song".
 
 - [ ] **Step 3: Implement `Songs::list`, the shared closing, and the opening of a saved song in `tracker.rs`**
 
 - [ ] **Step 4: Run the tests of the window**
 
-Run: `cargo test --offline -p vs-studio --lib --test window --test tracker`
+Run: `cargo test --offline -p isobront --lib --test window --test tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`tracker/songs.rs`, `tracker/kits.rs`, `tracker.rs`, `tests/tracker.rs`): "Tracker: a list of the saved songs on its page"
 
-### Task 6: `vsctl song save` keeps the kit note and carries it to a new name
+### Task 6: `isobrontctl song save` keeps the kit note and carries it to a new name
 
 **Files:**
-- Modify: `linux/crates/vsctl/src/song.rs` (`SongAction::Save`)
-- Test: `linux/crates/vsctl/tests/exit_codes.rs`, beside its test of `song save`
+- Modify: `linux/crates/isobrontctl/src/song.rs` (`SongAction::Save`)
+- Test: `linux/crates/isobrontctl/tests/exit_codes.rs`, beside its test of `song save`
 
 **Interfaces:**
 - Consumes: `SongFiles::carry_kit` (Task 1).
@@ -445,37 +445,37 @@ Expected: all pass.
 #[test]
 fn song_save_keeps_the_kit_note_and_takes_it_to_a_new_name() {
     // the open song is "Night"; its note is Folder("/kits/Bright")
-    // `vsctl song save`: the note of "Night" is as it was
-    // `vsctl song save Copy`: kit("Copy") == Some(Folder("/kits/Bright"))
+    // `isobrontctl song save`: the note of "Night" is as it was
+    // `isobrontctl song save Copy`: kit("Copy") == Some(Folder("/kits/Bright"))
     // "Old" is in the library with the note BuiltIn; a song without a name is open:
-    // `vsctl song save Old --yes`: kit("Old") == None
+    // `isobrontctl song save Old --yes`: kit("Old") == None
 }
 ```
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `cargo test --offline -p vsctl --test exit_codes -- song_save_keeps`
+Run: `cargo test --offline -p isobrontctl --test exit_codes -- song_save_keeps`
 Expected: fails at `kit("Copy")` with `Ok(None)`.
 
 - [ ] **Step 3: Call `carry_kit(now.name.as_deref(), &name)` after `files.save` when the name is not the open song's**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vsctl`
+Run: `cargo test --offline -p isobrontctl`
 Expected: all pass.
 
-- [ ] **Step 5: Commit** (`vsctl/src/song.rs`, `vsctl/tests/exit_codes.rs`): "vsctl: song save keeps the kit note of a song"
+- [ ] **Step 5: Commit** (`isobrontctl/src/song.rs`, `isobrontctl/tests/exit_codes.rs`): "isobrontctl: song save keeps the kit note of a song"
 
 ### Task 7: Documents, the gates, the breaks, the install
 
 **Files:**
 - Modify: `tracker/README.md` ("Sounds and files" and its gaps), `linux/GUIDE.md`, `linux/README.md`
 
-- [ ] **Step 1: Write the documents.** They say: the list "Song", the field "Name" and Save on the Tracker page; one library with ARRANGE and `vsctl song`; the six rules of the kit note in the words of the spec; the file `NAME.kit`; that the Atari has no such note. No em dash.
+- [ ] **Step 1: Write the documents.** They say: the list "Song", the field "Name" and Save on the Tracker page; one library with ARRANGE and `isobrontctl song`; the six rules of the kit note in the words of the spec; the file `NAME.kit`; that the Atari has no such note. No em dash.
 - [ ] **Step 2: Run the seven gates on the final tree** and note the counts and the clippy warnings (0).
 - [ ] **Step 3: Break every new line on purpose on copies of the repository** with the break runner of 2026-12-26 as the model (`breaks_kits.py`). Each break is noticed by a test, or the test is mended and the break run again.
 - [ ] **Step 4: Have a second reader read the whole change** and mend what it finds, each fault seen failing in a test first.
-- [ ] **Step 5: Commit the documents, build the release, back up the installed programs and the settings, install all three programs, start VS Studio again.**
+- [ ] **Step 5: Commit the documents, build the release, back up the installed programs and the settings, install all three programs, start Isobront again.**
 
 ## Gaps / not covered
 
@@ -483,4 +483,4 @@ Expected: all pass.
 - Ctrl+S on the Tracker page is not part of it; ARRANGE keeps its own.
 - The Atari program reads no kit note.
 - Whether the kits fit the notes of a song is not checked here; that is Part 2 of the spec.
-- The names of test helpers in the test steps (`library`, `saved`, `opened_from_outside`, `shows_part`) are to be written; the others exist in `vs-studio/tests/tracker.rs` as of commit 7e02fe6.
+- The names of test helpers in the test steps (`library`, `saved`, `opened_from_outside`, `shows_part`) are to be written; the others exist in `isobront/tests/tracker.rs` as of commit 7e02fe6.

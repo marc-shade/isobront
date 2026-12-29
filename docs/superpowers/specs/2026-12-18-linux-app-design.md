@@ -1,10 +1,10 @@
-# VS Studio for Linux: design
+# Isobront for Linux: design
 
 Status: approved by Marc on 2026-12-18.
 
 ## Intent
 
-Marc's 1040ST is going to a repair shop and the Roland VS-1680 is now connected to ai-lab through a Roland UM-ONE. He wants a native, modern Linux version of VS Studio that runs the recorder, and he wants to keep maintaining the Atari version beside it. Claude and Codex must be able to operate the recorder through it too.
+Marc's 1040ST is going to a repair shop and the Roland VS-1680 is now connected to ai-lab through a Roland UM-ONE. He wants a native, modern Linux version of Isobront that runs the recorder, and he wants to keep maintaining the Atari version beside it. Claude and Codex must be able to operate the recorder through it too.
 
 Decided by Marc: Rust; a custom GPU interface with egui; the first release covers everything the Atari version does; both ports are maintained.
 
@@ -26,7 +26,7 @@ Anti-goals: any change to Atari behaviour or binary; a Linux window that copies 
 - Recorder settings the user makes on its panel: MMC Slave, MIDI Thru Out, SysEx Rx/Tx On, Mixer Control Type C.C.
 - MIDI runs at 31,250 baud: about 1 ms for a three-byte message. The Atari spaces mixer and effects DT1 writes 30 ms apart and background reads 120 ms apart; remote-operation commands and on-demand reads are not spaced. The Linux queue applies 30 ms between all DT1 writes and waits for a reply, or the Atari's timeout, between reads. It queues a write the Atari would refuse. Timing is therefore a Linux rule and is not part of conformance.
 - The branch starts from `feature/sidecart-control` (eca2970), which contains `main` plus the newest Atari functions. It has to be merged before or with this one.
-- Work happens in /data/projects/vs-studio-linux on `feat/linux-app`. Codex's checkouts are not edited. Agents do not push to main; Marc pushes.
+- Work happens in /data/projects/isobront-linux on `feat/linux-app`. Codex's checkouts are not edited. Agents do not push to main; Marc pushes.
 - No vendored third-party source. Crates come through Cargo with a committed Cargo.lock.
 
 ## Approaches
@@ -42,23 +42,23 @@ Interface toolkit: GTK 4 + libadwaita, egui and Tauri were offered. Marc picked 
 ## Structure
 
 ```
-vs-studio/
+isobront/
   *.c *.S *.py            Atari app and virtual recorder, where they are today
   vsfx.json               effects catalogue, read by both ports
   conformance/            shared test data + C harness (new)
   linux/                  Cargo workspace (new)
-    crates/vs-proto       bytes <-> typed messages; registers; effects catalogue; file formats. No I/O, no clock.
-    crates/vs-engine      recorder state, request queue, sequencer, snapshots, routing, audio edits. Time is passed in.
-    crates/vs-link        MIDI ports, named-pipe port for the virtual recorder, engine thread, control socket
-    crates/vsctl          command-line tool
-    crates/vs-studio      egui application
+    crates/isobront-proto   bytes <-> typed messages; registers; effects catalogue; file formats. No I/O, no clock.
+    crates/isobront-engine  recorder state, request queue, sequencer, snapshots, routing, audio edits. Time is passed in.
+    crates/isobront-link    MIDI ports, named-pipe port for the virtual recorder, engine thread, control socket
+    crates/isobrontctl      command-line tool
+    crates/isobront         egui application
 ```
 
 **Data flow.** The MIDI callback only timestamps bytes and puts them on a channel. One engine thread owns all recorder state, sends all MIDI, and publishes an immutable state snapshot. The window and the control socket send commands to that thread and read snapshots. The window never touches MIDI.
 
 **Values.** Every recorder value is Unknown, Reported (from the recorder) or Sent. Sent values are read back once, after the control has been still for 300 ms. The window draws the three differently; unknown shows `--`.
 
-**Port sharing.** The app and `vsctl` must not both own the MIDI port. The app opens a Unix socket at `$XDG_RUNTIME_DIR/vs-studio/control.sock` (directory 0700, socket 0600, JSON lines). `vsctl` uses the socket if the app is running and opens the port itself otherwise. Nothing listens on the network.
+**Port sharing.** The app and `isobrontctl` must not both own the MIDI port. The app opens a Unix socket at `$XDG_RUNTIME_DIR/isobront/control.sock` (directory 0700, socket 0600, JSON lines). `isobrontctl` uses the socket if the app is running and opens the port itself otherwise. Nothing listens on the network.
 
 **Separate synth ports** (Marc, 2026-12-18). The recorder has its own port. The sequencer has an optional input port for a keyboard and an output port per MIDI channel, chosen in Session and remembered by device name. With none chosen, notes use the recorder's port as on the Atari. Capture takes notes from the keyboard port and mixer moves from the recorder. Only the recorder's port carries MMC, SysEx and clock input. A missing port is shown as missing; its notes are not sent elsewhere. Port choices are kept in the app's settings, so song files stay readable on the Atari.
 
@@ -79,7 +79,7 @@ vs-studio/
 | Session | Identify, setup read and sync choice, meter transmit, mix capture/recall, song title and count, MIDI song slots |
 | Input | Keyboard shortcuts matching the Atari's letters; gamepad with the same four presets (Studio, Mixer, Transport, Locators) and remapping |
 
-**Files.** SMF format 0 at 24 PPQN, `VSMIX.SYX` (54 bytes) and `ROUTE1..9.SYX` stay byte-compatible. The default folder is `$XDG_DATA_HOME/vs-studio`; any folder can be opened, including a mounted Atari disk. Saves write a temporary file, keep the previous one as `.BAK`, then rename. Internal limits are higher than the Atari's; saving a song past 4,096 events or 128 bars warns that the Atari cannot open it. The joystick map is per-port and not shared.
+**Files.** SMF format 0 at 24 PPQN, `VSMIX.SYX` (54 bytes) and `ROUTE1..9.SYX` stay byte-compatible. The default folder is `$XDG_DATA_HOME/isobront`; any folder can be opened, including a mounted Atari disk. Saves write a temporary file, keep the previous one as `.BAK`, then rename. Internal limits are higher than the Atari's; saving a song past 4,096 events or 128 bars warns that the Atari cannot open it. The joystick map is per-port and not shared.
 
 **Screens.** A fixed transport bar with large timecode, song name and link state; pages for Mixer, Arrange, Takes, Audio, Effects, Routing and Session. The mixer shows all 26 strips at 1600 px and scrolls below that; selecting a strip opens its detail panel. Dark theme, scalable 100 to 200 percent. Double-click resets a fader to 0 dB (value 100); Shift-drag is fine adjustment; the wheel trims by one.
 
@@ -94,7 +94,7 @@ vs-studio/
 ## Safety on the real recorder
 
 - Connecting only reads, except meter transmit, which changes a recorder setting and stays off until the user enables it.
-- Record, mix recall, routing restore, algorithm change, locator store and all audio edits ask first. In `vsctl` they need `--yes`.
+- Record, mix recall, routing restore, algorithm change, locator store and all audio edits ask first. In `isobrontctl` they need `--yes`.
 - Audio edits, renames and routing transfers are refused while the transport moves. The Atari infers movement from its own commands and MIDI Start/Stop, which misses the recorder's own panel in MTC mode. Linux instead reads the recorder position twice (remote command 04) immediately before such an operation and refuses if it changed or was not answered.
 - The timecode display uses MTC when present and otherwise polls the position while the window is visible. The app never changes the recorder's sync generator by itself.
 - Agent tests on the real VS-1680 (Marc, 2026-12-18: "Restorable changes on any song"): reads are free. A setting may be changed on whatever song is open only if its value was read first, and the old value is written back and read again to confirm. This covers level, pan, mute, EQ, sends, inserts, routing switches, V-Track choice and effects parameters. An algorithm or patch change counts as restorable only after all of that unit's parameters were read.
@@ -106,14 +106,14 @@ vs-studio/
 2. **Virtual recorder.** `virtual_vs.py` gains a mode without Hatari that serves the named pipes. The Linux app runs the full recording workflow against it: route, arm, record, punch out, edit, read back PCM.
 3. **Window.** Automated interaction tests click the real widgets with `egui_kittest` and check the MIDI sent. Screenshots are reviewed at 1x and 2x.
 4. **Real VS-1680.** Each function is marked read-tested, write-tested or not tested on hardware in `linux/HARDWARE.md`.
-5. **Atari regression.** `build_studio.py` and the existing Atari tests still pass, and `VSTUDIO.PRG` is unchanged.
+5. **Atari regression.** `build_studio.py` and the existing Atari tests still pass, and `ISOBRONT.PRG` is unchanged.
 
 Performance targets, measured on ai-lab: 60 fps with all 26 meters moving, under 5 percent of one core when idle, fader drag to MIDI send within 10 ms.
 
 ## Delivery order
 
-1. `vs-proto` and conformance harness.
-2. `vs-engine`, `vs-link`, `vsctl`: transport, mixer reads and meters on the real recorder.
+1. `isobront-proto` and conformance harness.
+2. `isobront-engine`, `isobront-link`, `isobrontctl`: transport, mixer reads and meters on the real recorder.
 3. Window with transport and the 26-strip mixer. First version Marc can use.
 4. Strip detail, effects, routing, takes.
 5. Audio page and sequencer.
@@ -123,7 +123,7 @@ Each step ends with its tests passing and a check on the real VS-1680.
 
 ## Left to the builder
 
-Crate versions, visual styling inside the layout above, internal types, the exact `vsctl` grammar, icon. Rust is pinned in `rust-toolchain.toml` (1.99.0 is installed on ai-lab).
+Crate versions, visual styling inside the layout above, internal types, the exact `isobrontctl` grammar, icon. Rust is pinned in `rust-toolchain.toml` (1.99.0 is installed on ai-lab).
 
 ## Gaps / not covered
 

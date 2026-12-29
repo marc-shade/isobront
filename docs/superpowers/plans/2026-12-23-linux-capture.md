@@ -1,10 +1,10 @@
-# Recording on Linux, step 1: `vsctl capture`
+# Recording on Linux, step 1: `isobrontctl capture`
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** a command that records chosen channels of an ALSA input into one 24-bit WAV file each, and never hides a hole.
 
-**Architecture:** `vs-tracker` gets a public module `capture`. A reader thread turns the input into numbered blocks and does nothing else. A writer thread takes them from a queue of 10 seconds and writes the files. Every block carries the number of its first frame, so lost sound shows as a jump in the numbers, whatever lost it. `vsctl capture` is a thin command around the module. The Record page (step 3) uses the same module.
+**Architecture:** `isobront-tracker` gets a public module `capture`. A reader thread turns the input into numbered blocks and does nothing else. A writer thread takes them from a queue of 10 seconds and writes the files. Every block carries the number of its first frame, so lost sound shows as a jump in the numbers, whatever lost it. `isobrontctl capture` is a thin command around the module. The Record page (step 3) uses the same module.
 
 **Tech Stack:** Rust 2024, `alsa` 0.12 (present), `serde_json` (present), `rustix` for free disk space, `signal-hook` for Ctrl+C.
 
@@ -33,7 +33,7 @@
 
 ### Task 1: the WAV file
 
-**Files:** create `vs-tracker/src/capture/{mod,wave}.rs`; modify `vs-tracker/src/lib.rs`, `Cargo.toml`.
+**Files:** create `isobront-tracker/src/capture/{mod,wave}.rs`; modify `isobront-tracker/src/lib.rs`, `Cargo.toml`.
 
 **Interfaces:** `Wave::create(media, rate, &Bext) -> io::Result<Wave>`, `write(&[i32])`, `silence(u64)`, `renew(frames)` (sync, then a header for `frames`), `close(frames)`. `Media` is `Write + Seek + Send` with `sync` and `cut`. `Disk` creates media and tells free space, so that tests can be slow or full.
 
@@ -42,7 +42,7 @@
 
 ### Task 2: takes on disk
 
-**Files:** create `vs-tracker/src/capture/take.rs`.
+**Files:** create `isobront-tracker/src/capture/take.rs`.
 
 **Interfaces:** `Take` (serde: song, number, started in UTC, input, rate, frames, place, gaps, channels with name, file and peak, measured rate, `closed`, `ended`), `takes(&Path) -> Result<Vec<(PathBuf, Take)>>`, `Gap { frame, frames, cause: Cause::{Input, Disk} }`.
 
@@ -51,7 +51,7 @@
 
 ### Task 3: reader, writer, gaps, start
 
-**Files:** create `vs-tracker/src/capture/{clock,input}.rs`; extend `mod.rs`.
+**Files:** create `isobront-tracker/src/capture/{clock,input}.rs`; extend `mod.rs`.
 
 **Interfaces:** `trait Source { fn read(&mut self, &mut Vec<i32>) -> Result<Heard> }` with `Heard::{Sound, Restarted}`; `InputClock::{note(frame, Instant), frame_at(Instant), measured()}`; `Capture::{start(Setup), begin(Begin { at, before, place }), stop(), progress(), finish() -> Result<Take>}`. After an overrun the reader restarts the input and continues at the frame number that the clock gives for that moment. The clock uses the earliest of the observations of each second, because a late thread can only make them late.
 
@@ -60,9 +60,9 @@
 
 ### Task 4: ALSA and the command
 
-**Files:** extend `input.rs`; modify `vsctl/{Cargo.toml,src/main.rs}`, `vs-link/src/{files,lib}.rs` (`recordings_folder()`); create `vsctl/src/capture.rs`, `vsctl/tests/capture.rs`, `vsctl/tests/loopback.rs`.
+**Files:** extend `input.rs`; modify `isobrontctl/{Cargo.toml,src/main.rs}`, `isobront-link/src/{files,lib}.rs` (`recordings_folder()`); create `isobrontctl/src/capture.rs`, `isobrontctl/tests/capture.rs`, `isobrontctl/tests/loopback.rs`.
 
-**Interfaces:** `inputs() -> Result<Vec<Input>>` (name `hw:CARD=ID,DEV=N`, card, channels, rates, digital, busy). `vsctl capture inputs`, `vsctl capture take --input NAME [--rate 44100] [--channels 1,2] [--names Kick,Snare] [--song NAME] [--seconds N]`, `vsctl capture list [SONG]`. Exit 0 for a take without a fault, 1 otherwise. Ctrl+C ends the take properly.
+**Interfaces:** `inputs() -> Result<Vec<Input>>` (name `hw:CARD=ID,DEV=N`, card, channels, rates, digital, busy). `isobrontctl capture inputs`, `isobrontctl capture take --input NAME [--rate 44100] [--channels 1,2] [--names Kick,Snare] [--song NAME] [--seconds N]`, `isobrontctl capture list [SONG]`. Exit 0 for a take without a fault, 1 otherwise. Ctrl+C ends the take properly.
 
 - [x] Tests through ALSA's own file input in a private configuration: every sample at 44.1 and 48 kHz with 2, 8 and 18 channels; `kill -9` leaves files that open and hold all but the last second; Ctrl+C closes the take; a file size limit of the system closes it with a reason; bad channels are refused.
 - [x] An ignored test on the kernel's loopback device in real time, with a reader stopped (`SIGSTOP`) longer than the buffer. Run by hand on ai-lab.

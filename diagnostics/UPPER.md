@@ -23,7 +23,7 @@ Start in the Studio repository with the exact working copies of the programs fro
 
 ```sh
 /usr/bin/python3 -B -m diagnostics.build_checked_upper --accessory "$C/GEMCTL.ACC" "$OUT/GEMHI.ACC"
-/usr/bin/python3 -B -m diagnostics.build_checked_upper "$C/VSSTUDIO/VSTUDIO.PRG" "$OUT/GUARD.PRG"
+/usr/bin/python3 -B -m diagnostics.build_checked_upper "$C/ISOBRONT/ISOBRONT.PRG" "$OUT/GUARD.PRG"
 "$UNICORN_PYTHON" -B -m diagnostics.check_upper_boundaries "$C" "$OUT"
 ```
 

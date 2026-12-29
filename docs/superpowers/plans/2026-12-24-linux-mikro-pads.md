@@ -2,7 +2,7 @@
 
 **Goal:** in PAD MODE the pads play the Tracker's eight sounds on this computer within 20 ms of the strike, plus the delay of the output. PLAY runs the Tracker's song here, and REC puts the strikes into the song at the place that was heard.
 
-**Architecture:** the device's thread turns a strike into a lane and a key with a small pure type from `vs-engine`, and gives it at once to a sink that the window provides: the queue of the Tracker's output thread. That thread mixes the strike into what it plays and knows which tick of the song is heard at any time. The engine is told afterwards what was played and where, and puts it into the song when capture is on. The window keeps the output open while PAD MODE is on, and gives the output thread each changed song.
+**Architecture:** the device's thread turns a strike into a lane and a key with a small pure type from `isobront-engine`, and gives it at once to a sink that the window provides: the queue of the Tracker's output thread. That thread mixes the strike into what it plays and knows which tick of the song is heard at any time. The engine is told afterwards what was played and where, and puts it into the song when capture is on. The window keeps the output open while PAD MODE is on, and gives the output thread each changed song.
 
 **Tech stack:** as part 1. No new crate. The lock file uses `std::fs::File::try_lock`.
 
@@ -12,12 +12,12 @@
 
 ## Global constraints
 
-- All of part 1's hold: `unsafe` stays denied, no code of others is copied, the proof's rule files (`linux/Cargo.toml`, `vs-engine/tests/model.rs`, `vs-engine/tests/common/mod.rs`, `proofs.json`) are not changed, `proofgate check` ends with 0, no existing test is weakened.
+- All of part 1's hold: `unsafe` stays denied, no code of others is copied, the proof's rule files (`linux/Cargo.toml`, `isobront-engine/tests/model.rs`, `isobront-engine/tests/common/mod.rs`, `proofs.json`) are not changed, `proofgate check` ends with 0, no existing test is weakened.
 - No test opens the real Mikro or a real sound device. Device tests use a `Wire` model, output tests the ALSA PCMs `null` and `file`.
 - A cued pass takes no strike and no changed song. What `Mode::Cue` does stays as it is, to the sample.
 - While the recorder records, no pad sounds and nothing local plays. (Marc is asked whether this stays: see Gaps.)
 - `Playback::start`, `Playback::preview_hdmi`, `Render::new`, `Device`, `Link::use_mikro` and `Hands::hear` keep their signatures. What is new gets names of its own.
-- The Tracker's files change here: `vs-tracker/src/{lib,render,output,hdmi}.rs`, `vs-studio/src/tracker.rs`, `vs-studio/src/tracker/{deck,outputs}.rs`. Codex is told before the work starts, and the branch is put on the Tracker's newest commit before task 5.
+- The Tracker's files change here: `isobront-tracker/src/{lib,render,output,hdmi}.rs`, `isobront/src/tracker.rs`, `isobront/src/tracker/{deck,outputs}.rs`. Codex is told before the work starts, and the branch is put on the Tracker's newest commit before task 5.
 - From the strike to the write of its sound: at most 9 ms for a picture that is being sent, 4 ms for the peak, one block of the output (128 frames, 2.9 ms at 44.1 kHz). Task 6 measures it.
 
 ## Review focus
@@ -31,12 +31,12 @@
 ## Names used everywhere
 
 ```rust
-// vs-engine/src/pattern.rs: moved as they are from vs-tracker/src/lib.rs, which re-exports them
+// isobront-engine/src/pattern.rs: moved as they are from isobront-tracker/src/lib.rs, which re-exports them
 pub const LANES: [&str; 8];  pub const ROOTS: [u8; 8];
 pub struct Step { .. }  pub enum Cell { .. }  pub struct Pattern { .. }
 pub fn edit(song: &Song, bar: u16, row: usize, lane: usize, set: Option<Step>) -> Result<SongCommand, String>;
 
-// vs-engine/src/engine/pads.rs
+// isobront-engine/src/engine/pads.rs
 pub const SCALE: [u8; 8] = [0, 2, 3, 5, 7, 8, 10, 12];
 pub struct Strike { pub pad: u8, pub lane: u8, pub key: u8, pub velocity: u8 }
 pub enum Played { Struck(Strike), Lifted { pad: u8, lane: u8, key: u8 }, Erase { pad: u8, lane: u8, key: Option<u8> } }
@@ -60,7 +60,7 @@ impl Engine {
     pub fn take_song_wish(&mut self) -> Option<bool>;     // PLAY in PAD MODE: play or stop, asked once
 }
 
-// vs-link
+// isobront-link
 pub trait Sounds: Send + Sync {
     fn play(&self, lane: u8, key: u8, velocity: u8) -> bool;  // velocity 0 lets it go; false: no output took it
     fn song(&self, play: bool) -> bool;                       // the song from its start, round and round, or stop
@@ -72,7 +72,7 @@ pub struct MikroHost { .. }               // runs a Mikro for an engine without 
 impl MikroHost { pub fn start(engine: Arc<Mutex<Engine>>, at: MikroAt, sounds: Arc<dyn Sounds>,
     since: Instant, changed: Box<dyn Fn() + Send>) -> Self }   // Drop ends its thread
 
-// vs-tracker
+// isobront-tracker
 impl Render { pub fn live(song: &Song, kit: Kit, rate: u32, bar: Option<u16>) -> Result<Self> }  // no note is no error
 impl Playback {
     pub fn live(device: Device, render: Render, bus: Bus) -> Result<Self>;       // stays open, rests until told
@@ -109,18 +109,18 @@ impl Live {
 - **Hidden window.** Strikes, PLAY and capture need no drawing. Opening the output, and giving it a changed song, happen when the window is drawn: with the window hidden, what was captured is heard after it is shown again. (My call: the other way moves the previews out of the Deck, which is Codex's.)
 - **Page in PAD MODE:** the large figure is bar and beat of what is heard (`12.3`, `--` while nothing plays); the line under it has the sound's name and `SONG PLAY`, `SONG REC` or `SONG STOP`; without an output it says why. The strip and the knob's value stay as they are.
 - **Lamps in PAD MODE**, with or without a recorder: pads dark while no output is open. Pads 1 to 8 glow, the sound is bright. Pads 9 to 16 glow blue, bright while down. PAD MODE bright, GRID bright when on, REC bright while capture is on (blinking while the recorder records), PLAY bright while the song plays.
-- **Offline window:** `MikroHost` runs the Mikro for its engine. The worker and the host share one type for that in `vs-link/src/mikro.rs`.
-- **One user:** `mikro.lock` in `runtime_dir()` is locked while the USB device is open. A second program says "The Maschine Mikro is used by another VS Studio window." on its SESSION page and takes over when the lock is free.
+- **Offline window:** `MikroHost` runs the Mikro for its engine. The worker and the host share one type for that in `isobront-link/src/mikro.rs`.
+- **One user:** `mikro.lock` in `runtime_dir()` is locked while the USB device is open. A second program says "The Maschine Mikro is used by another Isobront window." on its SESSION page and takes over when the lock is free.
 - **Settings:** the mode `pads` is kept like the others. The sound, GRID and capture are not.
 
 ## Tasks
 
-- [ ] **1. The pattern in the engine.** Move `Step`, `Cell`, `Pattern`, `edit`, `LANES`, `ROOTS` to `vs-engine/src/pattern.rs`; `vs-tracker/src/lib.rs` re-exports them. Every present test passes unchanged; `conformance/build.py --check` still says 418.
-- [ ] **2. The live output.** `vs-tracker/src/{render,output,hdmi}.rs`. Tests in `vs-tracker/tests/live.rs`, sample for sample against a `Player` that is fed by hand: `a_strike_sounds_as_the_same_note_of_a_song`, `a_one_shot_has_the_gate_of_the_brush`, `a_held_note_ends_when_it_is_let_go`, `an_empty_song_is_silent_and_goes_round`, `a_changed_song_is_taken_over_where_it_plays`, `a_strike_that_went_into_the_song_is_not_heard_twice`, `an_old_strike_is_dropped`. Timing as a pure function: `heard_counts_back_what_waits_in_the_device`, `heard_goes_round_with_the_song`, `nothing_is_heard_before_the_first_frame_and_while_it_rests`. With the PCM `null`: `a_live_stream_rests_open_and_plays_when_told`, `it_does_not_run_ahead_of_the_clock`, `one_that_ended_takes_nothing`, `a_cued_pass_gives_no_handle_and_takes_no_song`. The present cue test and `tests/stall.rs` pass unchanged.
-- [ ] **3. The device's thread.** `vs-engine/src/engine/pads.rs`, `vs-link/src/{mikro,worker,lib}.rs`. `vs-engine/tests/pads.rs`: `every_pad_plays_its_lane_and_key` (all 16, SHIFT, the Break). In `vs-link/src/mikro.rs`, with a `Sounds` that writes down what it was given: `a_strike_sounds_with_its_peak_and_is_then_told`, `one_that_no_output_took_is_told_as_not_sounded`, `pads_sound_only_while_they_are_wanted`, `the_sound_is_the_engines_when_the_pads_go_live`, `lost_reports_and_the_end_let_go_of_what_is_held`, `erase_and_a_pad_make_no_sound`. In `worker.rs`: `a_wish_for_the_song_goes_to_the_output_once`, `what_the_output_says_reaches_the_state`.
-- [ ] **4. What PAD MODE does.** `vs-engine/src/engine/{mikro,page,sequencer}.rs`, `vs-link/src/mikro/picture.rs`. `vs-engine/tests/pads.rs`: `pad_mode_is_entered_and_left`, `a_strike_goes_in_where_it_was_heard`, `with_grid_it_goes_to_the_nearest_sixteenth` (also past the end of the round), `nothing_goes_in_without_rec_without_a_tick_or_unsounded`, `two_strikes_go_in_though_the_song_changed_between_them`, `a_take_is_one_step_back`, `a_held_note_is_as_long_as_it_was_held`, `erase_takes_the_sound_out_of_the_bar_that_plays`, `play_stops_a_recorder_that_moves_and_else_wishes_the_song`, `rec_punches_out_or_switches_capture`, `while_it_records_no_pad_is_wanted`, `a_cell_that_cannot_be_shown_is_refused_on_the_display`, `lamps_in_pad_mode`, `the_page_names_the_sound_the_bar_and_the_song`. A picture of the page in `vs-link/src/mikro/pages/pads.txt`.
-- [ ] **5. The window.** `vs-studio/src/{main,console}.rs`, `tracker.rs`, `tracker/{deck,outputs}.rs`, a new `tracker/pads.rs` (the sink). Tests in `vs-studio/tests/tracker.rs` with `null` and `file` PCMs: `pad_mode_opens_the_output_and_leaving_it_closes_it`, `an_output_that_fails_is_tried_again_after_two_seconds`, `a_changed_song_is_taken_over_and_another_tempo_stops`, `the_grid_is_edited_while_the_song_plays`, `a_cue_closes_the_pads_output_and_takes_no_strike`, `recording_closes_it`, `play_mix_uses_the_open_output`. In `window.rs`: `the_offline_window_runs_the_mikro`, `the_second_window_says_who_has_the_mikro`. In `vs-link/tests/mikro.rs`: from a strike on a `Wire` through the real worker to the sink and into the song.
-- [ ] **6. The real one.** With Marc: the pressures of soft and hard strikes into `velocity`, the time from a strike to the write and what each output adds, shown on the SESSION page; strikes by ear against the song, GRID off, to see whether a delay behind the PCM has to be set by hand. `README`, `GUIDE`, `HARDWARE`, `vsctl mikro` (sound, GRID, capture). Full suites, conformance, proofgate, the deliberate breaks, Codex's review.
+- [ ] **1. The pattern in the engine.** Move `Step`, `Cell`, `Pattern`, `edit`, `LANES`, `ROOTS` to `isobront-engine/src/pattern.rs`; `isobront-tracker/src/lib.rs` re-exports them. Every present test passes unchanged; `conformance/build.py --check` still says 418.
+- [ ] **2. The live output.** `isobront-tracker/src/{render,output,hdmi}.rs`. Tests in `isobront-tracker/tests/live.rs`, sample for sample against a `Player` that is fed by hand: `a_strike_sounds_as_the_same_note_of_a_song`, `a_one_shot_has_the_gate_of_the_brush`, `a_held_note_ends_when_it_is_let_go`, `an_empty_song_is_silent_and_goes_round`, `a_changed_song_is_taken_over_where_it_plays`, `a_strike_that_went_into_the_song_is_not_heard_twice`, `an_old_strike_is_dropped`. Timing as a pure function: `heard_counts_back_what_waits_in_the_device`, `heard_goes_round_with_the_song`, `nothing_is_heard_before_the_first_frame_and_while_it_rests`. With the PCM `null`: `a_live_stream_rests_open_and_plays_when_told`, `it_does_not_run_ahead_of_the_clock`, `one_that_ended_takes_nothing`, `a_cued_pass_gives_no_handle_and_takes_no_song`. The present cue test and `tests/stall.rs` pass unchanged.
+- [ ] **3. The device's thread.** `isobront-engine/src/engine/pads.rs`, `isobront-link/src/{mikro,worker,lib}.rs`. `isobront-engine/tests/pads.rs`: `every_pad_plays_its_lane_and_key` (all 16, SHIFT, the Break). In `isobront-link/src/mikro.rs`, with a `Sounds` that writes down what it was given: `a_strike_sounds_with_its_peak_and_is_then_told`, `one_that_no_output_took_is_told_as_not_sounded`, `pads_sound_only_while_they_are_wanted`, `the_sound_is_the_engines_when_the_pads_go_live`, `lost_reports_and_the_end_let_go_of_what_is_held`, `erase_and_a_pad_make_no_sound`. In `worker.rs`: `a_wish_for_the_song_goes_to_the_output_once`, `what_the_output_says_reaches_the_state`.
+- [ ] **4. What PAD MODE does.** `isobront-engine/src/engine/{mikro,page,sequencer}.rs`, `isobront-link/src/mikro/picture.rs`. `isobront-engine/tests/pads.rs`: `pad_mode_is_entered_and_left`, `a_strike_goes_in_where_it_was_heard`, `with_grid_it_goes_to_the_nearest_sixteenth` (also past the end of the round), `nothing_goes_in_without_rec_without_a_tick_or_unsounded`, `two_strikes_go_in_though_the_song_changed_between_them`, `a_take_is_one_step_back`, `a_held_note_is_as_long_as_it_was_held`, `erase_takes_the_sound_out_of_the_bar_that_plays`, `play_stops_a_recorder_that_moves_and_else_wishes_the_song`, `rec_punches_out_or_switches_capture`, `while_it_records_no_pad_is_wanted`, `a_cell_that_cannot_be_shown_is_refused_on_the_display`, `lamps_in_pad_mode`, `the_page_names_the_sound_the_bar_and_the_song`. A picture of the page in `isobront-link/src/mikro/pages/pads.txt`.
+- [ ] **5. The window.** `isobront/src/{main,console}.rs`, `tracker.rs`, `tracker/{deck,outputs}.rs`, a new `tracker/pads.rs` (the sink). Tests in `isobront/tests/tracker.rs` with `null` and `file` PCMs: `pad_mode_opens_the_output_and_leaving_it_closes_it`, `an_output_that_fails_is_tried_again_after_two_seconds`, `a_changed_song_is_taken_over_and_another_tempo_stops`, `the_grid_is_edited_while_the_song_plays`, `a_cue_closes_the_pads_output_and_takes_no_strike`, `recording_closes_it`, `play_mix_uses_the_open_output`. In `window.rs`: `the_offline_window_runs_the_mikro`, `the_second_window_says_who_has_the_mikro`. In `isobront-link/tests/mikro.rs`: from a strike on a `Wire` through the real worker to the sink and into the song.
+- [ ] **6. The real one.** With Marc: the pressures of soft and hard strikes into `velocity`, the time from a strike to the write and what each output adds, shown on the SESSION page; strikes by ear against the song, GRID off, to see whether a delay behind the PCM has to be set by hand. `README`, `GUIDE`, `HARDWARE`, `isobrontctl mikro` (sound, GRID, capture). Full suites, conformance, proofgate, the deliberate breaks, Codex's review.
 
 Each task ends with its tests, each seen to fail once with the code broken on purpose, and a commit.
 

@@ -29,7 +29,7 @@ it cannot get wrong without being told, and a report that stands in for ears.
    makers. A results page shows all of it.
 
 Not goals: longer songs or more lanes (8 lanes, 16 rows a bar, 128 bars, 4,096 events, one tempo
-and 4/4 stay); an AI inside the VS Studio window; training a model; a new feature in the Atari
+and 4/4 stay); an AI inside the Isobront window; training a model; a new feature in the Atari
 program; generated sound (a song uses the samples of its kit and nothing else).
 
 What would make this a failure even if it runs:
@@ -77,7 +77,7 @@ TRACKER | Song [ Night bus       v ]  Name [ Night bus ] [Save] | 84 BPM | 32 ba
 - The list **Song** names every saved song, then the two built-in ones. A choice opens that song.
   If the open song has changes that are not saved, the page asks first, as it does today for a
   built-in song.
-- **Save** stores the song under its name. It is the same store that ARRANGE and `vsctl song` use:
+- **Save** stores the song under its name. It is the same store that ARRANGE and `isobrontctl song` use:
   there is one library of songs.
 - A saved song notes the kit it was saved with. Opening it loads that kit. If the folder is gone,
   the built-in sounds play and the page says so, as it does for the kit at the start. A song
@@ -88,7 +88,7 @@ The rules of the kit note:
 
 - The note is a file of its own beside the song, like the one for the mixer moves. So a program
   that does not know it leaves it alone.
-- The window writes the note at every Save, on the Tracker page and in ARRANGE. `vsctl song save`
+- The window writes the note at every Save, on the Tracker page and in ARRANGE. `isobrontctl song save`
   does not know the kit: it keeps the note of the song, and under a new name it carries over the
   note of the song that was open.
 - The window loads the kit whenever a song with a note becomes the open song, whichever page or
@@ -101,18 +101,18 @@ The rules of the kit note:
 
 ### Part 2: the tools for agents
 
-All of them are commands of the `vs-tracker` program that ships with VS Studio. None needs the
+All of them are commands of the `isobront-tracker` program that ships with Isobront. None needs the
 window, the recorder or a sound device.
 
 | Command | What it gives |
 |---|---|
-| `vs-tracker guide` | The guide for agents: the rules of a song, the text form, the commands, one worked example |
-| `vs-tracker text SONG` | A song (a MIDI file, `jungle` or `triphop`) in the text form |
-| `vs-tracker check FILE` | "Valid", or each fault with its line and the reason |
-| `vs-tracker build FILE OUT.MID` | The check, then the song file that the Tracker opens |
-| `vs-tracker save FILE [--name NAME]` | The check, then the song in the library, with its kit note. Works without the window |
-| `vs-tracker kit [--kit FOLDER]` | A description of the eight sounds |
-| `vs-tracker report SONG [--kit FOLDER]` | What the song sounds like |
+| `isobront-tracker guide` | The guide for agents: the rules of a song, the text form, the commands, one worked example |
+| `isobront-tracker text SONG` | A song (a MIDI file, `jungle` or `triphop`) in the text form |
+| `isobront-tracker check FILE` | "Valid", or each fault with its line and the reason |
+| `isobront-tracker build FILE OUT.MID` | The check, then the song file that the Tracker opens |
+| `isobront-tracker save FILE [--name NAME]` | The check, then the song in the library, with its kit note. Works without the window |
+| `isobront-tracker kit [--kit FOLDER]` | A description of the eight sounds |
+| `isobront-tracker report SONG [--kit FOLDER]` | What the song sounds like |
 
 `export` and `play` exist and take the text form too. `report` and `kit` also print JSON.
 
@@ -127,7 +127,7 @@ window, the recorder or a sound device.
 The text form, as a sketch (the exact characters are the builder's choice):
 
 ```
-vs-tracker-song 1
+isobront-song 1
 title Night bus
 tempo 84
 kit My Set / 01-Dark
@@ -152,7 +152,7 @@ order
 - A pattern is one bar: 16 rows, and the lanes it names (all eight when it names none).
 - A cell is empty, or a key with the options the page has: velocity, gate in ticks, delay in
   ticks, a roll of 2 or 3 hits. Without options a cell is what one click on the page writes.
-  Keys are named as `vsctl` names them. In the Break lane a cell names a slice, forward or reversed.
+  Keys are named as `isobrontctl` names them. In the Break lane a cell names a slice, forward or reversed.
 - The order says which patterns play in each bar. A bar may layer several patterns that share no
   lane. So an agent arranges a song by adding and removing layers, as a person does.
 - A line that starts with `#` is a comment and is kept nowhere in the song file.
@@ -213,7 +213,7 @@ changes. It cannot say whether a song is good.
 ## How it works inside
 
 - The text form is read and written with the Tracker page's own model of a bar
-  (`vs_engine::pattern`: `Step`, `Cell`, `Pattern::read`, `Step::strikes`). So the text and the
+  (`isobront_engine::pattern`: `Step`, `Cell`, `Pattern::read`, `Step::strikes`). So the text and the
   page cannot disagree. `text` refuses a song that has cells the page shows as MULTI, and names
   their places.
 - `check` applies the faults of the text and the page's own rules: the ranges of a step, 128
@@ -223,15 +223,15 @@ changes. It cannot say whether a song is good.
   sound device and faster than the song plays. The crate has what this needs (`hound`, `libm`,
   `serde_json`); the code for pitch and for the spread of energy is written here.
 - The kit note is read and written by the window, not by the engine: the kit lives in the window
-  today. The store (`SongFiles` in `vs-link`) keeps it in a file of its own beside the song.
-- `save` needs the store, which is in `vs-link`. `vs-link` does not depend on `vs-tracker`, so the
+  today. The store (`SongFiles` in `isobront-link`) keeps it in a file of its own beside the song.
+- `save` needs the store, which is in `isobront-link`. `isobront-link` does not depend on `isobront-tracker`, so the
   dependency can be added without a circle. Which crate holds the command is the builder's choice.
 - The runner never runs anything that a contestant wrote. It reads the answer as text and gives
   it to `check`.
 - The runner is a script that uses the standard library only. It starts a contestant with a list
   of arguments and never through a shell, in an empty folder, with a time limit. An AI is called
   through its command-line program only.
-- New code: `vs-tracker` (the text form, the tools), `vs-link` (the song store), `vs-studio` (the
+- New code: `isobront-tracker` (the text form, the tools), `isobront-link` (the song store), `isobront` (the
   page), `tracker/contest/` (the runner). No new dependency, no `unsafe`, no change to the proof
   rule files.
 
@@ -269,13 +269,13 @@ Each part gets its own plan.
 - A saved song remembers its kit, with the six rules of the kit note in Part 1. The menu did not
   ask this. The rule most open to another choice: opening a song does not change the kit of the
   next start.
-- `vs-tracker save` puts a song into the library without the window and replaces nothing unless
+- `isobront-tracker save` puts a song into the library without the window and replaces nothing unless
   told to. The `kit` line of a song binds the tools.
 - The tempo and the length of the brief bind.
 - The prompt holds the guide's worked example and not the built-in songs.
 - A contestant runs closed as far as its program allows, and one that cannot be closed still
   takes part, with a note on the results page.
-- The tools are commands of `vs-tracker`, not a new program and not a server for one provider's
+- The tools are commands of `isobront-tracker`, not a new program and not a server for one provider's
   tool protocol. Such a server can wrap the commands later.
 - The runner drives the rounds, and a contestant has no files and no shell in a contest.
 - Each judge ranks all three songs, its own among them, without knowing which is its own. The

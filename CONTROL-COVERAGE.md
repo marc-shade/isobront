@@ -69,7 +69,7 @@ Build the C-drive control image and supply your own TOS ROM, STARTGEM program an
 
 ```sh
 python3 build_studio.py --sidecart-control C
-python3 test_boot_recording.py --rom "$TOS_ROM" --disk VSCTRL.ST \
+python3 test_boot_recording.py --rom "$TOS_ROM" --disk ISOCTRL.ST \
   --startgem "$STARTGEM_PRG" --input-wav "$STEREO_WAV"
 ```
 

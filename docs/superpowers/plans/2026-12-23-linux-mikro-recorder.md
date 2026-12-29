@@ -2,9 +2,9 @@
 
 **Goal:** the Mikro runs the VS-1680's transport, chooses, mutes, solos and arms its tracks, moves their levels, pans and sends, asks before it records, and shows all that on its display and lamps.
 
-**Architecture:** `vs-link` owns the device: one thread turns reports into touches and writes lamps and pictures. `vs-engine` owns the meaning: a touch and the state give commands, lamps and a page, without I/O. The window shares the selected strip and the record question through the state.
+**Architecture:** `isobront-link` owns the device: one thread turns reports into touches and writes lamps and pictures. `isobront-engine` owns the meaning: a touch and the state give commands, lamps and a page, without I/O. The window shares the selected strip and the record question through the state.
 
-**Tech stack:** Rust 1.95, the present workspace, one new crate `hidapi` 2.6.7 (MIT, feature `linux-native-basic-udev`, no C library) in `vs-link` only.
+**Tech stack:** Rust 1.95, the present workspace, one new crate `hidapi` 2.6.7 (MIT, feature `linux-native-basic-udev`, no C library) in `isobront-link` only.
 
 **Spec:** `docs/superpowers/specs/2026-12-23-linux-maschine-mikro-design.md`
 
@@ -13,10 +13,10 @@
 ## Global constraints
 
 - `unsafe` stays denied. No code of others is copied; the dot font is drawn here.
-- `linux/Cargo.toml` is one of the proof's rule files: it is not changed. The new crate goes into `crates/vs-link/Cargo.toml`.
+- `linux/Cargo.toml` is one of the proof's rule files: it is not changed. The new crate goes into `crates/isobront-link/Cargo.toml`.
 - `Record` keeps its rule. `proofgate check` has to end with 0.
 - Existing tests are not weakened. `Fake` in `tests/window.rs` learns the new command and nothing else changes there.
-- Only the window's own link uses the USB device, and only after `Link::use_mikro`. No test and no `vsctl` opens the real one.
+- Only the window's own link uses the USB device, and only after `Link::use_mikro`. No test and no `isobrontctl` opens the real one.
 - Nothing is written to interface 1 of the device.
 
 ## Review focus
@@ -30,7 +30,7 @@
 ## Names used everywhere
 
 ```rust
-// vs-engine
+// isobront-engine
 pub enum Button { F1, F2, F3, Main, Nav, Previous, Next, Enter, Browse, Sampling, Group, NoteRepeat,
     Restart, Back, Ahead, Grid, Play, Rec, Erase, Shift, Scene, Pattern, PadMode, View, Duplicate,
     Select, Solo, Mute, Knob }            // Button::ALL, in this order
@@ -44,7 +44,7 @@ pub enum Pass { Free, Held(String), Cued(String) }                         // de
 pub enum Page { Dark, Text { lines: Vec<String>, foot: Option<String> }, Desk(Desk) }
 pub struct Lamps { pub buttons: [u8; 29], pub warm: [u8; 16], pub blue: [u8; 8] }     // 0 to 31
 impl State { pub fn page(&self) -> Page }                                  // pure
-impl Page { pub fn text(&self) -> String }                                 // for vsctl
+impl Page { pub fn text(&self) -> String }                                 // for isobrontctl
 impl Engine {
     pub fn mikro_open(&mut self, open: bool, now: Duration);
     pub fn mikro_touched(&mut self, touch: Touch, now: Duration);
@@ -54,7 +54,7 @@ impl Engine {
 }
 Command::Select { strip } | Command::Ask { on } | Command::Mikro { on }
 State::selected: Strip                     // Track 1 at first
-// vs-link
+// isobront-link
 pub trait Wire: Send { fn read(&mut self, into: &mut [u8], limit: Duration) -> io::Result<usize>;
     fn write(&mut self, report: &[u8]) -> io::Result<()>; fn light(&mut self, on: bool) -> io::Result<()>; }
 pub enum MikroAt { Usb, Wire(Box<dyn Wire>) }
@@ -84,7 +84,7 @@ trait Desk { fn select(&self, strip: Strip) {} fn pass(&self, pass: Pass) {} }  
 - `Engine::mikro_drawn` takes the page that was drawn and ignores one that the state no longer has, so that ENTER counts only for tracks that were really on the display.
 - `MikroAt::Model` makes a new `Wire` each time, because a Mikro can be pulled out and plugged in again.
 - Only the program with the real window calls `Link::use_mikro(MikroAt::Usb)`. The tests that start the whole window give it a model.
-- `vsctl mikro` prints the mode, the knob and the page. It does not list the lamps.
+- `isobrontctl mikro` prints the mode, the knob and the page. It does not list the lamps.
 - The lock file for an offline window comes with part 2, the first part that such a window has a use for.
 
 ## What became different after the review
@@ -102,7 +102,7 @@ A read-only review of `06a35b0..3d57819` found 20 things. These changed:
 - `State::chosen` counts every choice of a strip. A window follows the state when the number changed, so the same strip chosen again elsewhere is followed too. The offline window chooses by itself.
 - The device's thread opens and closes the USB device. Nothing in the worker waits for it. The end of the program waits half a second for the dark display.
 - A report of another length than the Mikro sends is an error. A real one that is silent for a second is gone. After 60 ms without a look nothing counts as held (`LetGo`).
-- `vs_link::mikro_picture(page)` gives the dots of a page, and the models in the tests compare with it what was written to them.
+- `isobront_link::mikro_picture(page)` gives the dots of a page, and the models in the tests compare with it what was written to them.
 
 These did not change, with the reason:
 
@@ -128,7 +128,7 @@ A second read-only review, of `3d57819..ca1075e`, said to hold the branch before
 - **Lost reports.** The device's thread keeps count of how much time of reports can wait in the kernel (64 reports, 85 ms). After a look that came more than 60 ms late, or with more than 60 ms waiting, it says `LetGo` once, tells nothing of the reports that were kept, and takes the first report after them as what is held and where the knob is. The engine then holds nothing, takes back a yes from the Mikro, and lets ENTER count only when the question has stood there for 0.3 s more.
 - The worker lets go when the device's thread has not looked for 100 ms (a report that the device does not take), and drops touches that it hears of more than 500 ms late. `Said::Opened` opens the engine at once, so the first touch counts.
 - **Window.** "Start recording" has a room of its own, and Cancel never moves sideways. Both have ids of their own, so a press on one is never a release on the other. While the recorder is asked, the question says so and has no Start. A refused yes leaves the question open. A no in the frame in which the answer comes wins. The window that has the Tracker starts the pass when the state says `answered`. With another desk (`App::replace`) it forgets what it remembered by a question's number.
-- The connected test compares the Mikro's question about the Tracker pass with lines that are written in the test, and its display with a kept picture, `vs-link/src/mikro/pages/tracker.txt`.
+- The connected test compares the Mikro's question about the Tracker pass with lines that are written in the test, and its display with a kept picture, `isobront-link/src/mikro/pages/tracker.txt`.
 
 These did not change, with the reason:
 
@@ -199,12 +199,12 @@ Known and left as they are, in place of the first and the fourth line of the lis
 
 ## Tasks
 
-- [ ] **1. Selection and question in the state.** `vs-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `vs-studio/src/{mixer,transport,console}.rs`, `vs-link/src/{lib,worker,client}.rs`.
-  Tests in `vs-engine/tests/question.rs`: `a_question_reads_the_tracks_every_second_until_it_is_closed`, `an_accepted_recording_closes_it`, `it_ends_with_the_connection_and_with_another_song`, `it_is_not_asked_while_the_recorder_records`. In `vs-studio/tests/window.rs`: `the_window_shows_a_question_that_was_asked_elsewhere`, `the_window_follows_a_selection_that_was_made_elsewhere`; every present test passes.
-- [ ] **2. What the Mikro does.** `vs-engine/src/engine/mikro.rs`; tests `vs-engine/tests/mikro.rs`, one for each row of the control table from PLAY to MAIN, and: `winding_ends_when_the_mikro_is_unplugged`, `enter_records_only_what_the_display_named`, `a_cued_pass_is_never_a_plain_recording`, `while_it_records_only_these_work`, `the_knob_goes_on_from_a_level_moved_on_the_recorder`, `a_page_names_what_is_unknown`, `lamps_follow_the_recorder_and_not_the_press`.
-- [ ] **3. The picture.** `vs-link/src/mikro/{font,draw}.rs`: `pub fn draw(page: &Page) -> [u8; 1024]`. Tests compare with pictures as text in `vs-link/src/mikro/pages/*.txt`: the desk, a pan left of the middle, unknown values, the question with 16 tracks, the longest refusal.
-- [ ] **4. The device.** `vs-link/src/mikro.rs`: reports to touches, lamps and quarters out, open and close, `Event::Touched`, settings, troubles, `Link::use_mikro`. Unit tests with recorded reports of the real one: every button and pad, both directions of the knob over its end, two pads at once, a rest that trembles, a short report, a wire that fails while a button is down, only changed quarters are sent, dark at the end. In `vs-link/tests/mikro.rs`: from a press on a `Wire` to the virtual recorder and back to the lamp and the page.
-- [ ] **5. Window and `vsctl`.** SESSION group MASCHINE MIKRO (use it or not, connected, mode, trouble); `Desk::pass` from the transport's own policy; the answer from the Mikro for a cued pass; `vsctl mikro [on|off]`. Tests in `window.rs`, `tracker.rs` (a cued pass confirmed from the state, and one that changed meanwhile), `vsctl/tests/exit_codes.rs`.
+- [ ] **1. Selection and question in the state.** `isobront-engine/src/{command,state,engine}.rs`, `engine/mikro.rs` (question part), `isobront/src/{mixer,transport,console}.rs`, `isobront-link/src/{lib,worker,client}.rs`.
+  Tests in `isobront-engine/tests/question.rs`: `a_question_reads_the_tracks_every_second_until_it_is_closed`, `an_accepted_recording_closes_it`, `it_ends_with_the_connection_and_with_another_song`, `it_is_not_asked_while_the_recorder_records`. In `isobront/tests/window.rs`: `the_window_shows_a_question_that_was_asked_elsewhere`, `the_window_follows_a_selection_that_was_made_elsewhere`; every present test passes.
+- [ ] **2. What the Mikro does.** `isobront-engine/src/engine/mikro.rs`; tests `isobront-engine/tests/mikro.rs`, one for each row of the control table from PLAY to MAIN, and: `winding_ends_when_the_mikro_is_unplugged`, `enter_records_only_what_the_display_named`, `a_cued_pass_is_never_a_plain_recording`, `while_it_records_only_these_work`, `the_knob_goes_on_from_a_level_moved_on_the_recorder`, `a_page_names_what_is_unknown`, `lamps_follow_the_recorder_and_not_the_press`.
+- [ ] **3. The picture.** `isobront-link/src/mikro/{font,draw}.rs`: `pub fn draw(page: &Page) -> [u8; 1024]`. Tests compare with pictures as text in `isobront-link/src/mikro/pages/*.txt`: the desk, a pan left of the middle, unknown values, the question with 16 tracks, the longest refusal.
+- [ ] **4. The device.** `isobront-link/src/mikro.rs`: reports to touches, lamps and quarters out, open and close, `Event::Touched`, settings, troubles, `Link::use_mikro`. Unit tests with recorded reports of the real one: every button and pad, both directions of the knob over its end, two pads at once, a rest that trembles, a short report, a wire that fails while a button is down, only changed quarters are sent, dark at the end. In `isobront-link/tests/mikro.rs`: from a press on a `Wire` to the virtual recorder and back to the lamp and the page.
+- [ ] **5. Window and `isobrontctl`.** SESSION group MASCHINE MIKRO (use it or not, connected, mode, trouble); `Desk::pass` from the transport's own policy; the answer from the Mikro for a cued pass; `isobrontctl mikro [on|off]`. Tests in `window.rs`, `tracker.rs` (a cued pass confirmed from the state, and one that changed meanwhile), `isobrontctl/tests/exit_codes.rs`.
 - [ ] **6. The real one.** Lamps and pages by camera, presses by Marc, the times of a write and of a press; `README`, `GUIDE`, `HARDWARE`; full suites, conformance, proofgate, Codex's review.
 
 Each task ends with its tests, each seen to fail once with the code broken on purpose, and a commit.

@@ -4,16 +4,16 @@
 
 **Goal:** An AI agent that cannot hear gets numbers about the sounds of a kit and about its song that it can use to improve the song, and each number says how sure it is.
 
-**Architecture:** Three new modules of the crate `vs-tracker`: `measure` (spectrum, bands, decibels), `sounds` (one sound of a kit) and `report` (a song). They take the samples from `Render`, so they measure what the sampler plays. The commands `kit` and `report` print one structure, as text or with `--json`. The structure is the interface for Part 3.
+**Architecture:** Three new modules of the crate `isobront-tracker`: `measure` (spectrum, bands, decibels), `sounds` (one sound of a kit) and `report` (a song). They take the samples from `Render`, so they measure what the sampler plays. The commands `kit` and `report` print one structure, as text or with `--json`. The structure is the interface for Part 3.
 
-**Tech Stack:** Rust 1.99 (pinned), clap 4, serde and serde_json, `libm`, the crates `vs-engine` and `vs-tracker`. No new external crate: the Fourier transform is written here.
+**Tech Stack:** Rust 1.99 (pinned), clap 4, serde and serde_json, `libm`, the crates `isobront-engine` and `isobront-tracker`. No new external crate: the Fourier transform is written here.
 
 **Spec:** `docs/superpowers/specs/2026-12-27-tracker-songs-agents-contest-design.md`, Part 2: the commands `kit` and `report`. This plan is built after the plan "Tracker Songs as Text". It uses its functions `open` and `choose`, its exit codes, its test helper `Desk` and its guide.
 
 ## Global Constraints
 
 - No new external crate, no `unsafe`, no change of a `Cargo.toml` or of `Cargo.lock`. The build is offline.
-- Never change `linux/Cargo.toml`, `linux/crates/vs-engine/tests/model.rs`, `linux/crates/vs-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
+- Never change `linux/Cargo.toml`, `linux/crates/isobront-engine/tests/model.rs`, `linux/crates/isobront-engine/tests/common/mod.rs`, `proofs.json`. Never set `PROOFGATE_RULES_OK`.
 - No expected value of a committed test changes. So the guide stays below the 16,000 bytes of its test, and the sound of the sampler stays the same bit for bit.
 - A test opens no real device and plays no sound. All measurements run on `Render` output in memory, at 44,100 Hz. `--rate` changes nothing in them.
 - A test knows the right answer before the program runs: from a formula, from a sound made for the test, or from the rule of `tracker/scores.py`, which wrote the built-in songs. No expected value is copied from the output of the program.
@@ -86,8 +86,8 @@ A note *sounds* from its start to its end, to the next strike of its lane, or to
 ## Commands
 
 ```
-vs-tracker kit [--kit NAME] [--json]
-vs-tracker report SONG [--kit NAME] [--json]
+isobront-tracker kit [--kit NAME] [--json]
+isobront-tracker report SONG [--kit NAME] [--json]
 ```
 
 SONG, the choice of the kit, the exit codes and what goes to the error output are those of the first plan: 1 for a kit that is not found, 3 for a faulty text. `kit` without `--kit` measures the built-in kit. `report` refuses a song that `export` refuses, with the same words. With `--json` the output is one JSON value and nothing else. The names of the fields are those above and below; Part 3 reads them.
@@ -128,8 +128,8 @@ Bars 1 to 8
 ### Task 1: The spectrum, the bands and the decibels
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/measure.rs` (private module with its tests inside, as in `render.rs`)
-- Modify: `linux/crates/vs-tracker/src/lib.rs`
+- Create: `linux/crates/isobront-tracker/src/measure.rs` (private module with its tests inside, as in `render.rs`)
+- Modify: `linux/crates/isobront-tracker/src/lib.rs`
 
 **Interfaces:**
 - Produces, inside the crate:
@@ -188,7 +188,7 @@ fn silence_is_no_number() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --lib -- measure`
+Run: `cargo test --offline -p isobront-tracker --lib -- measure`
 Expected: does not compile. With functions that give zeros: each fails at its first comparison.
 
 - [ ] **Step 3: Implement `measure.rs`**
@@ -197,7 +197,7 @@ The transform is the plain one for powers of two, in `f64`, with its factors mad
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`measure.rs`, `lib.rs`): "Tracker: a spectrum and levels of what the sampler plays"
@@ -205,9 +205,9 @@ Expected: all pass.
 ### Task 2: Length, ring and level of a sound
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/sounds.rs`
-- Modify: `linux/crates/vs-tracker/src/lib.rs` (`pub mod sounds;`)
-- Test: `linux/crates/vs-tracker/tests/sounds.rs`
+- Create: `linux/crates/isobront-tracker/src/sounds.rs`
+- Modify: `linux/crates/isobront-tracker/src/lib.rs` (`pub mod sounds;`)
+- Test: `linux/crates/isobront-tracker/tests/sounds.rs`
 
 **Interfaces:**
 - Consumes: `measure`, `Render::audition`, `Kit`.
@@ -273,14 +273,14 @@ fn the_break_is_measured_whole() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test sounds`
+Run: `cargo test --offline -p isobront-tracker --test sounds`
 Expected: does not compile. With `sound` on a silent buffer: each fails at its first number.
 
 - [ ] **Step 3: Implement `sound` and `played`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`sounds.rs`, `lib.rs`, `tests/sounds.rs`): "Tracker: length, level and bands of a kit's sounds"
@@ -288,8 +288,8 @@ Expected: all pass.
 ### Task 3: The notes of a sound, and how sure they are
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/sounds.rs`
-- Test: `linux/crates/vs-tracker/tests/sounds.rs`
+- Modify: `linux/crates/isobront-tracker/src/sounds.rs`
+- Test: `linux/crates/isobront-tracker/tests/sounds.rs`
 
 **Interfaces:**
 - Produces: the field `notes: Option<Notes>` of `Sound`, `None` for the lane Break, and
@@ -349,14 +349,14 @@ fn the_built_in_sounds_have_the_notes_that_their_author_used() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test sounds -- notes`
+Run: `cargo test --offline -p isobront-tracker --test sounds -- notes`
 Expected: does not compile. With `notes: None`: both fail at their first sound.
 
 - [ ] **Step 3: Implement the notes by the rules under "The numbers"**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`sounds.rs`, `tests/sounds.rs`): "Tracker: the notes of a sound, with how sure they are"
@@ -364,8 +364,8 @@ Expected: all pass.
 ### Task 4: The tempo of a break
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/sounds.rs`
-- Test: `linux/crates/vs-tracker/tests/sounds.rs`
+- Modify: `linux/crates/isobront-tracker/src/sounds.rs`
+- Test: `linux/crates/isobront-tracker/tests/sounds.rs`
 
 **Interfaces:**
 - Produces: the field `#[serde(rename = "break")] pub tempo: Option<Tempo>` of `Sound`, `None` for all lanes but Break, and
@@ -402,14 +402,14 @@ fn a_break_is_sure_only_when_its_hits_are_on_slices() {
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `cargo test --offline -p vs-tracker --test sounds -- a_break_is_sure`
+Run: `cargo test --offline -p isobront-tracker --test sounds -- a_break_is_sure`
 Expected: does not compile. With `hits: 0` and `sure: false`: fails at the first break.
 
 - [ ] **Step 3: Implement the tempo by the rules under "The numbers"**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`sounds.rs`, `tests/sounds.rs`): "Tracker: the tempo of a break, with how well its slices fit"
@@ -417,8 +417,8 @@ Expected: all pass.
 ### Task 5: The command `kit`
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/sounds.rs`, `linux/crates/vs-tracker/src/tools.rs`, `linux/crates/vs-tracker/src/main.rs`, `linux/crates/vs-tracker/src/guide.md`
-- Test: `linux/crates/vs-tracker/tests/tools.rs`
+- Modify: `linux/crates/isobront-tracker/src/sounds.rs`, `linux/crates/isobront-tracker/src/tools.rs`, `linux/crates/isobront-tracker/src/main.rs`, `linux/crates/isobront-tracker/src/guide.md`
+- Test: `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
 - Consumes: `choose` and `say` of the first plan.
@@ -457,24 +457,24 @@ fn kit_prints_its_sounds_as_a_table_and_as_json() {
 
 - [ ] **Step 2: Run it and see it fail**
 
-Run: `cargo test --offline -p vs-tracker --test tools -- kit_prints`
+Run: `cargo test --offline -p isobront-tracker --test tools -- kit_prints`
 Expected: fails with code 2, because clap does not know `kit`. After the command is there and before the guide is: `the_guide_is_true_and_short` fails.
 
 - [ ] **Step 3: Implement the command, the table and the part of the guide**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
-- [ ] **Step 5: Commit** (`sounds.rs`, `tools.rs`, `main.rs`, `guide.md`, `tests/tools.rs`): "vs-tracker: kit measures the sounds of a kit"
+- [ ] **Step 5: Commit** (`sounds.rs`, `tools.rs`, `main.rs`, `guide.md`, `tests/tools.rs`): "isobront-tracker: kit measures the sounds of a kit"
 
 ### Task 6: Levels, limiter and bands of a song, whole and by section
 
 **Files:**
-- Create: `linux/crates/vs-tracker/src/report.rs`
-- Modify: `linux/crates/vs-tracker/src/lib.rs` (`pub mod report;`), `linux/crates/vs-tracker/src/render.rs`
-- Test: `linux/crates/vs-tracker/tests/report.rs`
+- Create: `linux/crates/isobront-tracker/src/report.rs`
+- Modify: `linux/crates/isobront-tracker/src/lib.rs` (`pub mod report;`), `linux/crates/isobront-tracker/src/render.rs`
+- Test: `linux/crates/isobront-tracker/tests/report.rs`
 
 **Interfaces:**
 - Consumes: `measure`, `Render::new`, `tick_frame`.
@@ -556,14 +556,14 @@ fn a_song_that_cannot_be_printed_has_no_report() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test report`
+Run: `cargo test --offline -p isobront-tracker --test report`
 Expected: does not compile. With an empty `Report`: each fails at its first number.
 
 - [ ] **Step 3: Take `pushed` and `printable` out of the code that has them, and implement `report`**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass, also those that compare the mix with fixed values.
 
 - [ ] **Step 5: Commit** (`report.rs`, `render.rs`, `lib.rs`, `tests/report.rs`): "Tracker: levels, limiter and bands of a song"
@@ -571,8 +571,8 @@ Expected: all pass, also those that compare the mix with fixed values.
 ### Task 7: Repeats, the map, cut notes, kick and bass
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/report.rs`
-- Test: `linux/crates/vs-tracker/tests/report.rs`
+- Modify: `linux/crates/isobront-tracker/src/report.rs`
+- Test: `linux/crates/isobront-tracker/tests/report.rs`
 
 **Interfaces:**
 - Produces, as new fields:
@@ -627,14 +627,14 @@ fn the_built_in_songs_have_no_equal_bars_and_no_cut_notes() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test report`
+Run: `cargo test --offline -p isobront-tracker --test report`
 Expected: does not compile. With empty fields: each of the four fails at its first number.
 
 - [ ] **Step 3: Implement them from the notes of the song and the lengths of the samples**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`report.rs`, `tests/report.rs`): "Tracker: repeats, cut notes, and kicks with a bass"
@@ -642,8 +642,8 @@ Expected: all pass.
 ### Task 8: The notes that sound, and clashes
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/report.rs`
-- Test: `linux/crates/vs-tracker/tests/report.rs`
+- Modify: `linux/crates/isobront-tracker/src/report.rs`
+- Test: `linux/crates/isobront-tracker/tests/report.rs`
 
 **Interfaces:**
 - Consumes: `sounds::sound` (Task 3), `sounding` (Task 7).
@@ -697,14 +697,14 @@ fn the_built_in_songs_have_no_clash() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test report`
+Run: `cargo test --offline -p isobront-tracker --test report`
 Expected: does not compile. With empty lists: the first three fail. The last one passes with empty lists, so it is proven by a break: with two semitones in the place of one it must fail.
 
 - [ ] **Step 3: Implement the notes that sound and the clashes**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass.
 
 - [ ] **Step 5: Commit** (`report.rs`, `tests/report.rs`): "Tracker: the notes that really sound, and where lanes clash"
@@ -712,8 +712,8 @@ Expected: all pass.
 ### Task 9: The command `report`
 
 **Files:**
-- Modify: `linux/crates/vs-tracker/src/report.rs`, `linux/crates/vs-tracker/src/tools.rs`, `linux/crates/vs-tracker/src/main.rs`, `linux/crates/vs-tracker/src/guide.md`
-- Test: `linux/crates/vs-tracker/tests/tools.rs`
+- Modify: `linux/crates/isobront-tracker/src/report.rs`, `linux/crates/isobront-tracker/src/tools.rs`, `linux/crates/isobront-tracker/src/main.rs`, `linux/crates/isobront-tracker/src/guide.md`
+- Test: `linux/crates/isobront-tracker/tests/tools.rs`
 
 **Interfaces:**
 - Consumes: `open`, `choose`, `say` of the first plan; `report::report`.
@@ -749,17 +749,17 @@ fn report_stops_as_the_other_commands_do() {
 
 - [ ] **Step 2: Run them and see each fail**
 
-Run: `cargo test --offline -p vs-tracker --test tools -- report`
+Run: `cargo test --offline -p isobront-tracker --test tools -- report`
 Expected: each fails with code 2, because clap does not know `report`.
 
 - [ ] **Step 3: Implement the command, the text and the part of the guide**
 
 - [ ] **Step 4: Run the tests of the crate**
 
-Run: `cargo test --offline -p vs-tracker`
+Run: `cargo test --offline -p isobront-tracker`
 Expected: all pass, `the_guide_is_true_and_short` among them.
 
-- [ ] **Step 5: Commit** (`report.rs`, `tools.rs`, `main.rs`, `guide.md`, `tests/tools.rs`): "vs-tracker: report measures a song"
+- [ ] **Step 5: Commit** (`report.rs`, `tools.rs`, `main.rs`, `guide.md`, `tests/tools.rs`): "isobront-tracker: report measures a song"
 
 ### Task 10: The documents, the gates, the breaks, the install
 

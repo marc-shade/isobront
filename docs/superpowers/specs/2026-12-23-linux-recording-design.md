@@ -1,10 +1,10 @@
-# Recording sound on Linux in VS Studio: design
+# Recording sound on Linux in Isobront: design
 
 Status: approved by Marc on 2026-12-23: approach A, first use "bring VS-1680 tracks over", with a digital S/PDIF input on the studio computer.
 
 ## Intent
 
-Marc asked whether VS Studio can record tracks directly on the Linux computer. It cannot: the VS-1680 records, and VS Studio controls it. Tracker sends sound from Linux to the recorder, and nothing brings sound back. Marc is now setting up a Linux computer for the music studio, so the question has a use.
+Marc asked whether Isobront can record tracks directly on the Linux computer. It cannot: the VS-1680 records, and Isobront controls it. Tracker sends sound from Linux to the recorder, and nothing brings sound back. Marc is now setting up a Linux computer for the music studio, so the question has a use.
 
 Two uses, in this order (the order is Marc's choice):
 
@@ -28,9 +28,9 @@ Two uses, in this order (the order is Marc's choice):
 
 | Approach | For | Against |
 |---|---|---|
-| **A. A Record page in VS Studio (recommended)** | One window. Knows the recorder's song, position and rate, so it can name and place files by itself. Uses the audio code that Tracker brought. | New code to maintain. Records only: mixing is done elsewhere. |
-| B. Ardour does the recording, VS Studio only starts it | A complete recording program at once, almost no new code. | Two programs and two setups. The recorder must send MTC, but Tracker needs it to send MIDI clock, so the setting changes back and forth. Each transfer is set up by hand. |
-| C. A command, `vsctl capture`, with no page | Small. Good for scripts and for Claude or Codex. | No meters to look at while you set levels. |
+| **A. A Record page in Isobront (recommended)** | One window. Knows the recorder's song, position and rate, so it can name and place files by itself. Uses the audio code that Tracker brought. | New code to maintain. Records only: mixing is done elsewhere. |
+| B. Ardour does the recording, Isobront only starts it | A complete recording program at once, almost no new code. | Two programs and two setups. The recorder must send MTC, but Tracker needs it to send MIDI clock, so the setting changes back and forth. Each transfer is set up by hand. |
+| C. A command, `isobrontctl capture`, with no page | Small. Good for scripts and for Claude or Codex. | No meters to look at while you set levels. |
 
 A includes C: the page and the command use the same code, and the command is built first because it can be tested without a window.
 
@@ -65,7 +65,7 @@ The page shows for each pass what to set on the recorder and which jack feeds wh
 
 ## How it works inside
 
-- **Where:** a new module `capture` in the `vs-tracker` crate, beside `output`, so both share the device list and sample formats. It needs Tracker merged first.
+- **Where:** a new module `capture` in the `isobront-tracker` crate, beside `output`, so both share the device list and sample formats. It needs Tracker merged first.
 - **Audio input:** ALSA, as for Tracker's output, asked for its own channel count, with no conversion of the rate. When the desktop's sound server holds the device, the page says so and offers that server's input instead.
 - **Two threads:** one only reads the device into a ring of memory blocks. The other writes files. A slow disk can then not stop the reading. The ring holds 10 seconds.
 - **The beginning:** from Ready on, sound is read into the ring. When the recorder's MIDI Start arrives, the take begins at the frame that was at the input at that moment, minus the 100 ms before it.
@@ -73,7 +73,7 @@ The page shows for each pass what to set on the recorder and which jack feeds wh
 - **Rate:** the true rate is measured during each take. When the interface follows the recorder and the song has another rate than the program was told, the measured rate is off by more than 0.1 percent, and the take says so. An interface that keeps its own clock cannot be found this way, because it runs at the rate it was told. It drops or repeats a sample now and then, and only a comparison of two takes of the same passage shows that.
 - **Clock:** with a digital cable the interface follows the recorder's clock, and the files keep pace with the song exactly. With an analog cable the two clocks differ slightly: at 50 parts per million a 5-minute song ends 15 ms off. The page says which of the two applies. It does not stretch the sound.
 - **Gaps:** when the device reports lost sound, the take continues, silence of the lost length keeps the timing, and the gap's place and length are stored and shown.
-- **Files:** `~/.local/share/vs-studio/recordings/SONG/take-004/01-Kick.wav`, and a `take.json` with device, rate, start, length and gaps. The file headers are brought up to date every second, so a crash loses at most the last second, and a power cut at most the last two. A folder that exists is never written to again.
+- **Files:** `~/.local/share/isobront/recordings/SONG/take-004/01-Kick.wav`, and a `take.json` with device, rate, start, length and gaps. The file headers are brought up to date every second, so a crash loses at most the last second, and a power cut at most the last two. A folder that exists is never written to again.
 - **Room:** Ready is refused with less than 10 minutes of space, and a take is closed properly when 1 GB is left.
 - **The VS-1680:** this feature sends it nothing new. Play is the existing command. Recording on the recorder keeps its own rule and question.
 
@@ -92,7 +92,7 @@ Each new test is also run against code broken on purpose, as for the rest of the
 
 ## Order of work
 
-1. `vsctl capture`: devices, take files, gaps, crash safety, all tested on the loopback device.
+1. `isobrontctl capture`: devices, take files, gaps, crash safety, all tested on the loopback device.
 2. Start with the recorder, and the accuracy measurement on the real one.
 3. The Record page with meters and the list of takes.
 4. The guided transfer from the VS-1680.
@@ -121,7 +121,7 @@ Apple's specifications for both 5,1 models (Mid 2010, Mid 2012) list optical dig
 - Linux 7.3 has an entry for "Mac Pro 4,1/5,1", which sets up the headphone jack and nothing for the digital input.
 - The chip's datasheet gives the input 44.1 and 48 kHz at up to 24 bits. The input shares pin 47 with an amplifier switch, and the pin is an input only when the chip's settings call it connected. That is the first thing to look at if the input stays silent.
 
-**So test it before buying an interface:** connect the cable, play a song, and run `vsctl capture`. It has to show sound, the recorder's own rate, and no gaps. Then record the same passage twice: with no effects, both takes must hold the same samples. A difference means that samples are dropped or repeated on the way. If the test fails, a USB 2.0 interface with an S/PDIF input that needs no driver is the way on; this Mac has USB 2.0.
+**So test it before buying an interface:** connect the cable, play a song, and run `isobrontctl capture`. It has to show sound, the recorder's own rate, and no gaps. Then record the same passage twice: with no effects, both takes must hold the same samples. A difference means that samples are dropped or repeated on the way. If the test fails, a USB 2.0 interface with an S/PDIF input that needs no driver is the way on; this Mac has USB 2.0.
 
 ## Gaps / not covered
 
