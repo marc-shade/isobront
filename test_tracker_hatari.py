@@ -15,7 +15,7 @@ from pathlib import Path
 from Xlib import display
 
 from test_studio_hatari import Bench, stop, until
-from tracker.scores import score
+from tracker.scores import jungle, trip_hop
 
 ROOT = Path(__file__).resolve().parent
 
@@ -219,10 +219,10 @@ def main():
         data = subprocess.check_output(["mtype", "-i", disk, f"::SONG{n}.MID"])
         (folder / f"SONG{n}.MID").write_bytes(data)
         if n == 2:
-            assert len(data) == len(score(True)) + 16
+            assert len(data) == len(jungle()) + 16
             assert b"\x92\x3c\x68\x02\x82\x3c\x00" in data
         else:
-            assert data == score(n == 1), f"slot {n} changed"
+            assert data == (jungle() if n == 1 else trip_hop()), f"slot {n} changed"
     print("PASS both scores survive TOS save, new 2x hat roll persisted in slot 2")
 
 
