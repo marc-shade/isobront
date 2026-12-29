@@ -540,6 +540,8 @@ class Bench:
         }
         quit_reader, allow_input_10 = Event(), Event()
         reads = []
+        # Each start of the program first asks who the recorder is. This one does not answer.
+        identity = bytes.fromhex("f0 7e 10 06 01 f7")
 
         def recorder():
             offset = 0
@@ -547,6 +549,9 @@ class Bench:
                 if not (self.folder / "out.bin").exists():
                     continue
                 data = self.sent()[offset:]
+                if data.startswith(identity):
+                    offset += len(identity)
+                    data = data[len(identity):]
                 while len(data) >= 14:
                     req, data = data[:14], data[14:]
                     offset += 14
@@ -616,10 +621,11 @@ class Bench:
                 self.click(588, 148)
                 self.key("0x02")
                 check_strips("explicit-Read-mix-recovers-input-without-touching-slider", 48, 112, 8, 2)
-                self.expect("only complete read requests went out",
-                            len(self.sent()) % 14 == 0 and all(
-                                self.sent()[i:i+6] == bytes.fromhex("f0 41 10 00 0e 11")
-                                for i in range(0, len(self.sent()), 14)))
+                sent = self.sent()
+                self.expect("after the identity request only complete read requests went out",
+                            sent.startswith(identity) and len(sent) % 14 == 6 and all(
+                                sent[i:i+6] == bytes.fromhex("f0 41 10 00 0e 11")
+                                for i in range(6, len(sent), 14)))
 
                 # Return to GEM, change recorder levels while Studio is closed,
                 # and launch the same PRG again from the same floppy.
@@ -648,8 +654,9 @@ class Bench:
                 check_strips("reopened-program-shows-new-recorder-levels", 32, 96, 0, 8)
                 sent = self.sent()[offset:]
                 self.expect("reopening only reads the recorder",
-                            len(sent) % 14 == 0 and all(sent[i:i+6] == bytes.fromhex("f0 41 10 00 0e 11")
-                                                        for i in range(0, len(sent), 14)))
+                            sent.startswith(identity) and len(sent) % 14 == 6 and all(
+                                sent[i:i+6] == bytes.fromhex("f0 41 10 00 0e 11")
+                                for i in range(6, len(sent), 14)))
             finally:
                 quit_reader.set()
                 worker.result()
