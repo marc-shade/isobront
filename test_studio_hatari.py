@@ -244,9 +244,9 @@ class Bench:
         def handler():
             return int.from_bytes(self.memory(0x404, "critic"), "big")
 
-        rom, running = 0xe00000, handler()
+        rom, running, offset = 0xe00000, handler(), len(self.trace())
         self.key("q")
-        until(lambda: "Pterm(0)" in self.trace(), "Studio did not end")
+        until(lambda: "Pterm(0)" in self.trace()[offset:], "Studio did not end")
         time.sleep(1)
         self.expect("leaving Studio gives the disk errors back to TOS", running < rom <= handler())
 
@@ -714,6 +714,77 @@ class Bench:
                     and 241 <= x <= 279 and 119 <= y <= 129)
         self.control("hatari-option --protect-floppy off")
 
+    def start_again(self):
+        # From the desktop. The place of the program depends on the files that
+        # were saved, and Hatari writes the image when the disk comes out.
+        log = self.folder / "hatari.log"
+        removals = lambda: log.read_bytes().count(b"has been removed from drive")
+        before = removals()
+        self.control("hatari-option --disk-a none")
+        until(lambda: removals() > before, "The disk does not come out")
+        self.control("hatari-option --disk-a " + str(self.folder / "studio.st"))
+        time.sleep(1)
+        # Its pointer can be anywhere: go to the corner first.
+        offset, traced = len(self.sent()), len(self.trace())
+        self.control("hatari-event keydown 0x38")
+        for scan, steps in (("0x4b", 82), ("0x50", 27), ("0x4d", 40), ("0x48", 12)):
+            for _ in range(steps):
+                self.control("hatari-event keypress " + scan)
+        self.control("hatari-event keyup 0x38")
+        self.point_at_program()
+        self.control("hatari-event doubleclick")
+        until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?VSTUDIO\.PRG"', self.trace()[traced:]),
+              "GEM did not start Studio again")
+        # Nothing answers its reads, so they take their full time.
+        self.control("hatari-option --fast-forward on")
+        until(lambda: bytes.fromhex("f0 41 10 00 0e 11 02 11 01 00 00 01 6b f7")
+              in self.sent()[offset:], "The second start did not finish the reads", 40)
+        self.control("hatari-option --fast-forward off")
+        self.last_target = None
+
+    def exercise_crash(self):
+        # After bombs TOS ends the program without asking it, and its memory
+        # is free. A routine of Studio that stayed in a vector would run
+        # whatever lies there then: the next mouse packet ends the desktop with
+        # bombs too, and TOS starts again.
+        def desktop():
+            # The disk window's title and first line. The colours of Studio
+            # stay after a crash, so only the drawing is compared.
+            rgb = self.screenshot("desktop").crop((70, 28, 400, 60)).tobytes()
+            pixels = [rgb[i:i+3] for i in range(0, len(rgb), 3)]
+            colours = list(dict.fromkeys(pixels))
+            return [colours.index(pixel) for pixel in pixels]
+
+        # With TOS 1.00 the desktop takes about 2 s to draw itself again.
+        self.control("hatari-option --fast-forward on")
+        time.sleep(2)
+        self.control("hatari-option --fast-forward off")
+        before = desktop()
+        self.start_again()
+        commands = self.folder / "crash.ini"
+        commands.write_text("r pc=0\n")
+        offset = len(self.trace())
+        self.control("hatari-debug b AesOpcode = #79 :once :trace :file " + str(commands))
+
+        def ended():
+            # Pterm0() or Pterm(-1) after bombs, Pterm(0) when Studio ends itself.
+            return re.findall(r"\b(Pterm0?\([^)]*\))", self.trace()[offset:])
+
+        until(ended, "TOS did not end the crashed program", 20)
+        until(lambda: desktop() == before, "GEM did not come back after the crash", 18)
+        self.start_again()
+        crashes = ended()
+        # Nothing answered its reads, so the joystick asks for the faders.
+        offset = len(self.sent())
+        self.joystick("Up")
+        until(lambda: bytes.fromhex("f0 41 10 00 0e 11 02 06 20 00 00 10 48 f7") in self.sent()[offset:],
+              "the joystick does not work after a crash and a second start")
+        self.click(305, 5)
+        until(lambda: self.screenshot("crash").getpixel((266, 2)) == (0, 170, 136),
+              "the mouse does not work after a crash and a second start")
+        self.expect("after a crash of Studio the desktop and the next start work",
+                    len(crashes) == 1 and crashes != ["Pterm(0)"])
+
     def exercise_takes(self):
         read_all = bytes.fromhex("f0 41 10 00 0e 11 02 00 00 00 00 20 5e f7")
         read_last = bytes.fromhex("f0 41 10 00 0e 11 02 00 1f 00 00 01 5e f7")
@@ -1166,6 +1237,8 @@ class Bench:
         self.exercise_repaint_clicks()
         self.exercise_drag_ends()
         self.exercise_takes()
+        self.leave()
+        self.exercise_crash()
         self.leave()
         self.control("hatari-shortcut quit")
 

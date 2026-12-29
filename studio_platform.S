@@ -44,6 +44,10 @@ joy_install:
         move.l 0x404.w,(%a1)     | etv_critic, called for a disk error
         lea studio_critic(%pc),%a1
         move.l %a1,0x404.w
+        lea previous_term(%pc),%a1
+        move.l 0x408.w,(%a1)     | etv_term, called when a program ends
+        lea studio_term(%pc),%a1
+        move.l %a1,0x408.w
         move.w (%sp)+,%sr
         rts
 | TOS 1.00 can lose a button release that arrives while the AES shows the
@@ -113,6 +117,12 @@ studio_critic:
         lea mouse_events+4(%pc),%a0
         clr.l (%a0)
         rts
+| GEMDOS calls this for every program that ends, also after bombs. The routines
+| above must not stay in the vectors when their memory is free again.
+studio_term:
+        bsr joy_remove
+        move.l previous_term(%pc),%a0
+        jmp (%a0)
 | Moves the three places to mouse_taken. Each one is bit 31, x, y, or 0.
 mouse_take:
         lea mouse_events(%pc),%a0
@@ -151,13 +161,18 @@ joy_remove:
         cmpa.l 0x404.w,%a1
         bne 3f
         move.l previous_critic(%pc),0x404.w
-3:      move.w (%sp)+,%sr
+3:      lea studio_term(%pc),%a1
+        cmpa.l 0x408.w,%a1
+        bne 4f
+        move.l previous_term(%pc),0x408.w
+4:      move.w (%sp)+,%sr
         rts
         .bss
         .even
 previous_joy: .space 4
 previous_mouse: .space 4
 previous_critic: .space 4
+previous_term: .space 4
 line_a: .space 4
 mouse_events: .space 12
 mouse_taken: .space 12
