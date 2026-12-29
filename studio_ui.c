@@ -17,7 +17,7 @@ extern int console_drag(int,int,int),desk,channel,protocol_revision,mtc_valid,mt
 extern void snapshot_begin(int),protocol_init(void),request_data(int,int,int,int);
 extern int set_data(int,int,int,const Byte *,int);
 extern long joy_take(void);
-extern volatile Byte joy_state;
+extern volatile Byte joy_state,mouse_buttons; /* mouse: 2 left, 1 right */
 extern long joy_install(void),joy_remove(void),graf_mkstate(short*);
 extern int strip_revision;
 static int page,bank,track,bar,pitch=60,velocity=96,gate=5,slot=1,pending,quit,redraw=1;
@@ -782,8 +782,7 @@ long main(void *unused) {
         service_engine();
         probe_mark("JS");
         int edge=xb_supexec(joy_take);
-        short mouse[4];graf_mkstate(mouse);
-        int fire=(mouse[2]&2)||(joy_state&128);
+        int fire=(mouse_buttons&1)||(joy_state&128);
         int fire_press=!fire_held && (fire || (edge&128));
         fire_held=fire;
         if(!pending && (fire_press || (edge&15))) {
@@ -792,21 +791,21 @@ long main(void *unused) {
 #endif
             stick_edges((fire_press?16:0)|(edge&15));
         }
-        short ev[6];
+        short ev[6],mouse[4];
         /* Poll GEM for keys and button edges. A timed AES wait on TOS 1.00
            can keep its clock handler busy past the next MIDI receive byte. */
         probe_mark("EV");
         long flags=evnt_button_key(0x23,1,1,pressed?0:1,0,ev);
         probe_mark("UI");
         graf_mkstate(mouse);
-        int down=mouse[2]&1;
-        if(!pressed && ((flags&2) || down)) {
+        int down=mouse_buttons&2;
+        if(!pressed && down) {
 #ifdef VS_CONTROL_DRIVE
             studio_control_release();
 #endif
             pressed=1;
             click((flags&2)?ev[0]:mouse[0],mouse_y((flags&2)?ev[1]:mouse[1]));
-        } else if(pressed && ((flags&2) || !down)) {
+        } else if(pressed && !down) {
             pressed=0;
             if(page==0 && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
             console_drag(0,0,0);

@@ -21,7 +21,7 @@ studio_present:
         move.l (%a1)+,(%a0)+
         dbra %d0,1b
         rts
-        .globl joy_install,joy_remove,joy_take,joy_state
+        .globl joy_install,joy_remove,joy_take,joy_state,mouse_buttons
 joy_install:
         bsr xb_kbdvbase
         move.l %d0,%a0
@@ -31,7 +31,21 @@ joy_install:
         move.l 24(%a0),(%a1)
         lea studio_joy(%pc),%a1
         move.l %a1,24(%a0)
+        lea previous_mouse(%pc),%a1
+        move.l 16(%a0),(%a1)
+        lea studio_buttons(%pc),%a1
+        move.l %a1,16(%a0)
         move.w (%sp)+,%sr
+        rts
+| TOS 1.00 can lose a button release that arrives while the AES shows the
+| pointer again after a repaint. Its button then stays down until the next
+| click. Every mouse packet carries both buttons in its first byte.
+studio_buttons:
+        move.l %a1,-(%sp)
+        lea mouse_buttons(%pc),%a1
+        move.b (%a0),(%a1)
+        move.l (%sp)+,%a1
+        move.l previous_mouse(%pc),-(%sp)
         rts
 studio_joy:
         movem.l %d0/%a1,-(%sp)
@@ -62,12 +76,18 @@ joy_remove:
         cmpa.l 24(%a0),%a1
         bne 1f
         move.l previous_joy(%pc),24(%a0)
-1:      move.w (%sp)+,%sr
+1:      lea studio_buttons(%pc),%a1
+        cmpa.l 16(%a0),%a1
+        bne 2f
+        move.l previous_mouse(%pc),16(%a0)
+2:      move.w (%sp)+,%sr
         rts
         .bss
         .even
 previous_joy: .space 4
+previous_mouse: .space 4
 joy_state: .space 2
+mouse_buttons: .space 2
         .text
         .globl memcpy
 memcpy:
