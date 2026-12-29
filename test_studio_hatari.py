@@ -658,6 +658,30 @@ class Bench:
                 self.expect(f"a {name} let go {how} stops there",
                             all(near(sent[0], first) and ends(sent, last) for sent in drags))
 
+        # A drag is over when the button came up. The button goes down again beside
+        # the fader, on the meter, and the mouse moves while it is held.
+        to = grab(23, 132)
+        offset = len(self.sent())
+        press(True)
+        until(lambda: values(offset, fader), "no value at the start of the drag")
+        to(23, 102)
+        press(False)
+        self.track_gem_pointer()
+        self.track_gem_pointer()
+        time.sleep(.2)
+        before = values(offset, fader)
+        to(60, 102)
+        press(True)
+        to(60, 72)
+        self.track_gem_pointer()
+        self.track_gem_pointer()
+        press(False)
+        self.track_gem_pointer()
+        self.track_gem_pointer()
+        time.sleep(.2)
+        self.expect("a button held beside a fader after a drag moves no fader",
+                    ends(before, 62) and values(offset, fader) == before)
+
         # A disk message comes up while a fader is held: a captured mix is
         # saved when the recorder has answered twice. The operator lets go of
         # the fader first. The button is down again, beside the message, when
