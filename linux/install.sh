@@ -44,13 +44,17 @@ install -Dm755 "$here/target/release/isobront-tracker" "${files[4]}"
 printf 'Installed %s\n' "${files[@]}"
 rm -f -- "${earlier[@]}"
 for base in "$data" "$config"; do
+  # The link is made first and gets its place last. So the next run can finish what was cut off.
+  link=$base/.vs-studio-link
   # A link to another place stays as it is: Isobront follows it.
-  [[ -d $base/vs-studio && ! -L $base/vs-studio ]] || continue
-  if [[ -e $base/isobront ]]; then
-    echo "Isobront uses $base/isobront. There are files of VS Studio in $base/vs-studio too."
-  else
-    mv -- "$base/vs-studio" "$base/isobront"
-    ln -s isobront "$base/vs-studio" # for paths from before
+  if [[ -d $base/vs-studio && ! -L $base/vs-studio ]]; then
+    if [[ -e $base/isobront ]]; then
+      echo "Isobront uses $base/isobront. There are files of VS Studio in $base/vs-studio too."
+      continue
+    fi
+    ln -sfn isobront "$link"
+    mv -T -- "$base/vs-studio" "$base/isobront"
     echo "Moved $base/vs-studio to $base/isobront"
   fi
+  if [[ -L $link ]]; then mv -T -- "$link" "$base/vs-studio"; fi # for paths from before
 done

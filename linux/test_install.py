@@ -96,6 +96,35 @@ for name in {' '.join(sorted(PROGRAMS))}; do echo "the new $name" > target/relea
                     self.assertEqual((self.home / file.format(name)).read_text(), text)
             self.assertEqual({os.readlink(self.home / link) for link in links}, {"isobront"})
 
+    def test_an_install_that_was_cut_off_is_finished_by_the_next(self):
+        """A tool that fails once stands for a full disk or a computer that goes off."""
+        for tool in ("ln", "mv"):
+            for nth in (1, 2, 3, 4):
+                with self.subTest(tool=tool, nth=nth):
+                    shutil.rmtree(self.home)
+                    for place in (self.bin, self.data, self.config):
+                        place.mkdir(parents=True)
+                    files = self.from_before()
+                    count = self.tools / "count"
+                    count.write_text("")
+                    broken = self.tools / tool
+                    broken.write_text(f"""#!/bin/bash
+echo >> "{count}"
+[[ $(wc -l < "{count}") == {nth} ]] && exit 1
+exec {shutil.which(tool)} "$@"
+""")
+                    broken.chmod(0o755)
+                    cut = self.run_it().returncode
+                    calls = len(count.read_text())
+                    broken.unlink()
+                    self.assertEqual(cut, int(calls >= nth))
+                    for file, text in files.items():  # nothing is lost at any moment
+                        self.assertIn(text, [path.read_text() for path in map(self.home.joinpath, (file.format("vs-studio"), file.format("isobront"))) if path.exists()])
+                    self.assertEqual(self.run_it().returncode, 0)
+                    links = {".local/share/vs-studio", ".config/vs-studio"}
+                    self.assertEqual(self.there(), self.installed() | links | {file.format("isobront") for file in files})
+                    self.assertEqual({os.readlink(self.home / link) for link in links}, {"isobront"})
+
     def test_two_folders_are_not_mixed(self):
         files = self.from_before()
         own = self.data / "isobront/songs/New.mid"
