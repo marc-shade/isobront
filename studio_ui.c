@@ -767,6 +767,9 @@ static void key_pressed(int raw) {
 static int pressed;             /* the left button is down since a click */
 static Word keys_done;          /* how far the keys in TOS's ring are carried out */
 static unsigned long opened_at; /* the last click, while what it began is not on the screen */
+#ifdef MIX_TRACE
+static int went_down;
+#endif
 static int what(unsigned long place) {return place>>29;}
 static int place_x(unsigned long place) {return (place>>16)&0x1fff;}
 static int place_y(unsigned long place) {return mouse_y(place&0xffff);}
@@ -816,6 +819,9 @@ static void mouse_event(unsigned long place) {
         console_drag(0,0,0);
         return;
     }
+#ifdef MIX_TRACE
+    went_down|=what(place)==PRESS?1:2;
+#endif
     if(what(place)==FIRE && pending) return;
 #ifdef ISO_CONTROL_DRIVE
     studio_control_release();
@@ -916,6 +922,8 @@ long main(void *unused) {
         probe_mark("TM");
         Tick now=xb_supexec(studio_tick);
 #ifdef MIX_TRACE
+        /* The buttons as the program knows them, also of a click that is over. */
+        mouse[2]=went_down|((mouse_buttons&2)>>1)|((mouse_buttons&1)<<1);went_down=0;
         mixtrace_input(now,mouse,joy_state,edge,page);
         mixtrace_poll(now);
 #endif

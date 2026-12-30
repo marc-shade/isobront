@@ -1337,7 +1337,17 @@ class Bench:
             until(lambda: 'Frename("MIX01.TMP", "MIX01.JSN")' in self.trace(),
                   "Missing automatic startup capture", 25)
             time.sleep(1.5)
+            self.point(300, 193)
             self.key("l")
+            # A short click beside everything while a page is painted. It is
+            # over before the AES is asked for the buttons.
+            self.control("hatari-option --slowdown 4")
+            self.control("hatari-event keypress 0x03")
+            time.sleep(.3)
+            self.button(True)
+            self.button(False)
+            self.control("hatari-option --slowdown 1")
+            self.key("0x02")
         def highlighted(label, screenshot, coordinate):
             # Wait for the 8 MHz ST to present its next complete framebuffer.
             began = time.monotonic()
@@ -1641,7 +1651,11 @@ def main():
             assert second["mixer"][0][:4] == [127, 0, 64, 16]
             assert [row[0] for row in second["events"]] == sorted(row[0] for row in second["events"])
             assert {row[1] for row in second["events"]} == {"rx", "rq1", "input", "key"}
-            assert any(bytes.fromhex(row[2])[6] & 8 for row in second["events"] if row[1] == "input")
+            inputs = [bytes.fromhex(row[2]) for row in second["events"] if row[1] == "input"]
+            assert any(row[6] & 8 for row in inputs)
+            short = [row[4] for row in inputs if row[2] * 256 + row[3] >= 188]
+            assert 1 in short, "a short click in a repaint is not in the trace"
+            assert short[-1] == 0 and not any(row[4] & ~3 for row in inputs)
             rx = b"".join(bytes.fromhex(r[2]) for r in second["events"] if r[1] == "rx")
             assert roland_data(32, [127, 0, 64, 16]) in rx
             print("PASS both JSON files read back from floppy with raw MIDI, requests, input samples and mixer state")
