@@ -29,6 +29,10 @@ static Tick clock_200hz = 1000;
 static Byte input[65536];
 static int input_head, input_tail, quiet;
 volatile Byte joy_state;
+/* No mouse event and no key waits. */
+__typeof__(mouse_queue) mouse_queue;
+static const volatile Word no_keys[5] = {0, 0, 256};
+const volatile Word *keyboard = no_keys;
 long studio_tick(void) { return clock_200hz; }
 long xb_supexec(long (*fn)(void)) { return fn(); }
 long studio_midi_read(void) { return input_head == input_tail ? -1 : input[input_head++]; }

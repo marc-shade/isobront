@@ -365,6 +365,16 @@ static void route_address(int *b,int *c) {
     int off=32+16*bus+(route_inputs?256:0);
     *b=7+off/128;*c=off%128;
 }
+/* 1 for a fader, 2 for a pan, 0 for anything else on the strips. */
+static int slider(int x,int y) {
+    if(y>=69 && y<=134 && x%80<34) return 1;
+    return y>=149 && y<173 && x%80>=4 && x%80<75 ? 2 : 0;
+}
+/* The fader or pan at a place, as a number, or 0. */
+int console_slider(int x,int y) {
+    int kind=desk<=2 && x/80<count()?slider(x,y):0;
+    return kind?kind+4*(x/80):0;
+}
 void console_click(int x,int y) {
     if(desk<=2) {
         int strip=x/80;
@@ -390,8 +400,8 @@ void console_click(int x,int y) {
             } else {
                 notice=state==32?"Track playback mode sent.":state==64?"Track arm sent.":"Track mute sent.";
             }
-        } else if((y>=69&&y<=134&&x%80<34)||(y>=149&&y<173&&x%80>=4&&x%80<75)) {
-            drag_kind=y<135?1:2;drag_ch=ch;last_drag=-1;drag_value(x,y);
+        } else if(slider(x,y)) {
+            drag_kind=slider(x,y);drag_ch=ch;last_drag=-1;drag_value(x,y);
             notice=drag_kind==1?"Fader sent.":"Pan sent.";
 
         } else if((y>=136 && y<148) || (y>=69 && y<=134)) {

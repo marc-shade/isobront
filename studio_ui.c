@@ -13,12 +13,17 @@ extern long xb_supexec(long (*fn)(void)),studio_tick(void);
 extern void gd_cconws(const char*);
 extern long gd_cnecin(void);
 extern void invalidate_console(void),draw_console(void),console_click(int,int),console_tabs(int),choose_desk(int),trim_fader(int),select_strip(int);
-extern int console_drag(int,int,int),desk,channel,protocol_revision,mtc_valid,mtc_h,mtc_m,mtc_s,mtc_f;
+extern int console_drag(int,int,int),console_slider(int,int),desk,channel,protocol_revision,mtc_valid,mtc_h,mtc_m,mtc_s,mtc_f;
 extern void snapshot_begin(int),protocol_init(void),request_data(int,int,int,int);
 extern int set_data(int,int,int,const Byte *,int);
-extern long joy_take(void),mouse_take(void);
-extern long mouse_taken[3]; /* where a held left button came up, went down last, came up after that */
+extern long joy_take(void);
 extern volatile Byte joy_state,mouse_buttons; /* mouse: 2 left, 1 right */
+/* The mouse routine puts every press and release into this ring, see studio_platform.S.
+   The top three bits of a place say what it was. */
+enum { PRESS=4, RELEASE, FIRE };
+typedef struct { unsigned long place; Word keys, spare; } MouseEvent;
+extern volatile struct { Word in, out; MouseEvent event[32]; } mouse_queue; /* in and out count bytes */
+extern const volatile Word *keyboard; /* TOS: 2 is the size of its ring for keys, 3 how far it is read, 4 written */
 extern long joy_install(void),joy_remove(void),graf_mkstate(short*);
 extern int strip_revision;
 static int page,bank,track,bar,pitch=60,velocity=96,gate=5,slot=1,pending,quit,redraw=1;
@@ -759,9 +764,83 @@ static void key_pressed(int raw) {
 #endif
     key_event(raw);
 }
-/* A fader or pan that is held goes to a place that the mouse packets gave. */
-static void drag_to(long place) {
-    if(page==0 && console_drag((place>>16)&0x7fff,mouse_y(place&0xffff),1)) redraw=1;
+static int pressed;             /* the left button is down since a click */
+static Word keys_done;          /* how far the keys in TOS's ring are carried out */
+static unsigned long opened_at; /* the last click, while what it began is not on the screen */
+static int what(unsigned long place) {return place>>29;}
+static int place_x(unsigned long place) {return (place>>16)&0x1fff;}
+static int place_y(unsigned long place) {return mouse_y(place&0xffff);}
+static Word after(Word at) {return (at+sizeof(MouseEvent))&255;}
+#define EVENT(at) mouse_queue.event[(at)/sizeof(MouseEvent)]
+/* No key that waits was pressed before an event: its place in TOS's ring is not
+   among those that are still to be carried out. */
+static int due(Word keys) {
+    int size=keyboard[2],ahead=keys-keys_done,waiting=keyboard[4]-keys_done;
+    if(ahead<0) ahead+=size;
+    if(waiting<0) waiting+=size;
+    return !ahead || ahead>waiting;
+}
+/* What was clicked until now is not meant for the page. But a fader or a pan
+   that was held is let go where the button came up. */
+void mouse_forget(void) {
+    Word in=mouse_queue.in,at=mouse_queue.out;
+    while(at!=in && what(EVENT(at).place)==FIRE) at=after(at);
+    if(at!=in && what(EVENT(at).place)==RELEASE) {
+        unsigned long place=EVENT(at).place;
+        Word keys=EVENT(at).keys;
+        at=(in-sizeof(MouseEvent))&255;
+        EVENT(at).place=place;EVENT(at).keys=keys;
+    } else at=in;
+    mouse_queue.out=at;
+}
+/* What is on the screen. After a change it is painted before the next click. */
+static int view(void) {
+    return page+8*(desk+8*(setup_open+2*(song_menu+2*pending)));
+}
+/* Of several clicks on one fader or pan that wait here the last one counts.
+   The recorder would follow the others, and jump. */
+static int replaced(int x,int y) {
+    int slider=page==0?console_slider(x,y):0;
+    Word at=mouse_queue.out;
+    while(at!=mouse_queue.in && what(EVENT(at).place)==RELEASE) at=after(at);
+    if(!slider || at==mouse_queue.in || !due(EVENT(at).keys)) return 0;
+    unsigned long next=EVENT(at).place;
+    return what(next)==PRESS && console_slider(place_x(next),place_y(next))==slider;
+}
+static void mouse_event(unsigned long place) {
+    int x=place_x(place),y=place_y(place);
+    if(what(place)==RELEASE) {
+        if(!pressed) return;
+        pressed=0;
+        if(page==0 && console_drag(x,y,1)) redraw=1;
+        console_drag(0,0,0);
+        return;
+    }
+    if(what(place)==FIRE && pending) return;
+#ifdef ISO_CONTROL_DRIVE
+    studio_control_release();
+#endif
+    if(what(place)==FIRE) {stick_edges(16);return;}
+    if(!pending && replaced(x,y)) return;
+    int before=view();
+    Tick began=xb_supexec(studio_tick);
+    pressed=1;
+    click(x,y);
+    /* The top rows and the tabs of the desk are the same on the next page. */
+    int common=y<24 || (y>=176 && y<187 && page!=7);
+    if((view()!=before && !common) || xb_supexec(studio_tick)-began>=100) opened_at=place;
+}
+/* The second half of a double click is not meant for the page that the first
+   half opened, and more clicks on Save while it saves not for another save. */
+static void drop_second_half(void) {
+    for(Word at=mouse_queue.out;at!=mouse_queue.in;at=after(at)) {
+        unsigned long place=EVENT(at).place;
+        if(what(place)==RELEASE) continue;
+        int dx=place_x(place)-place_x(opened_at),dy=place_y(place)-place_y(opened_at);
+        if(what(place)==FIRE || !due(EVENT(at).keys) || dx<-8 || dx>8 || dy<-4 || dy>4) break;
+        EVENT(at).place=(place&0x1fffffff)|((unsigned long)RELEASE<<29); /* of no press */
+    }
+    opened_at=0;
 }
 long main(void *unused) {
     (void)unused;
@@ -784,52 +863,55 @@ long main(void *unused) {
 #ifdef MIX_TRACE
     mixtrace_start();
 #endif
-    int pressed=0,fire_held=0,seen=-1,last_bar=-1,was_playing=-1;
-    long lift=0;
+    int have_key=0,seen=-1,last_bar=-1,was_playing=-1;
+    short ev[6],mouse[4];
     Tick refresh=0;
+    keys_done=keyboard[3];
     draw(); /* Finish the first full paint before requesting recorder data. */
+    mouse_forget(); /* nobody saw the page before */
     identity_begin(0);
     seen=protocol_revision;last_bar=position/BAR;was_playing=playing;
     while(!quit) {
         service_engine();
         probe_mark("JS");
         int edge=xb_supexec(joy_take);
-        int fire=(mouse_buttons&1)||(joy_state&128);
-        int fire_press=!fire_held && (fire || (edge&128));
-        fire_held=fire;
-        if(!pending && (fire_press || (edge&15))) {
+        if(!pending && (edge&143)) {
 #ifdef ISO_CONTROL_DRIVE
             studio_control_release();
 #endif
-            stick_edges((fire_press?16:0)|(edge&15));
+            stick_edges(((edge&128)?16:0)|(edge&15));
         }
-        short ev[6],mouse[4];
         /* Poll GEM for keys. A timed AES wait on TOS 1.00
            can keep its clock handler busy past the next MIDI receive byte. */
         probe_mark("EV");
-        long flags=evnt_button_key(0x23,1,1,pressed?0:1,0,ev);
+        if(!have_key) {
+            Word read=keyboard[3];
+            have_key=evnt_button_key(0x23,1,1,pressed?0:1,0,ev)&1;
+            /* Without a key the AES held none back, so all that it had read before are done. */
+            if(!have_key) keys_done=read;
+        }
         probe_mark("UI");
         graf_mkstate(mouse);
-        /* The mouse packets say that the button went down, and where. What the AES
-           says of the button is not used: it can miss a click or report it late. */
-        xb_supexec(mouse_take);
-        long press=mouse_taken[1];
-        if(!lift) lift=mouse_taken[0];
-        if(pressed && lift) {
-            pressed=0;
-            drag_to(lift);console_drag(0,0,0);
-            if(mouse_taken[2]) press=0; /* the second half of a double click */
-            else if(press && (flags&1)) {key_pressed(ev[4]);flags&=~1;} /* before the next click */
+        /* The mouse packets say that a button went down or came up, and where. What
+           the AES says of the buttons is not used: it can miss a click or report it
+           late. Keys and mouse events are carried out in the order of the operator. */
+        int held=pressed,shown=view();
+        while(!quit && !opened_at && view()==shown) {
+            Word at=mouse_queue.out;
+            if(at!=mouse_queue.in) {
+                if(due(EVENT(at).keys)) {
+                    unsigned long place=EVENT(at).place;
+                    mouse_queue.out=after(at);
+                    held=0;mouse_event(place);
+                    continue;
+                }
+                if(!have_key) break; /* the key before this click comes in the next pass */
+            } else if(held && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
+            if(!have_key) break;
+            have_key=held=0;
+            if((keys_done+=4)>=keyboard[2]) keys_done=0;
+            key_pressed(ev[4]);
         }
-        if(press && !quit) {
-#ifdef ISO_CONTROL_DRIVE
-            studio_control_release();
-#endif
-            pressed=1;lift=mouse_taken[2];
-            click((press>>16)&0x7fff,mouse_y(press&0xffff));
-            if(lift) {drag_to(lift);console_drag(0,0,0);}
-        } else if(pressed && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
-        if(flags&1) key_pressed(ev[4]);
         if(quit) break;
         probe_mark("TM");
         Tick now=xb_supexec(studio_tick);
@@ -854,6 +936,7 @@ long main(void *unused) {
            (revision!=seen && (long)(now-refresh)>=0)) {
             draw();refresh=xb_supexec(studio_tick)+12;seen=revision;last_bar=position/BAR;was_playing=playing;
         }
+        if(opened_at) drop_second_half();
     }
     if(playing) end_sequence(1);
 #ifdef MIX_TRACE

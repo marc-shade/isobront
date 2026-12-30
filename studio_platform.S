@@ -21,13 +21,19 @@ studio_present:
         move.l (%a1)+,(%a0)+
         dbra %d0,1b
         rts
-        .globl joy_install,joy_remove,joy_take,joy_state,mouse_take,mouse_taken,mouse_buttons
+        .globl joy_install,joy_remove,joy_take,joy_state,mouse_queue,mouse_buttons,keyboard
 joy_install:
         movem.l %d2/%a2,-(%sp)
         .short 0xa000            | Line-A: the address of its variables
         movem.l (%sp)+,%d2/%a2
         lea line_a(%pc),%a1
         move.l %a0,(%a1)
+        move.w #1,-(%sp)
+        move.w #14,-(%sp)        | Iorec: TOS's ring for the keys
+        trap #14
+        addq.l #4,%sp
+        lea keyboard(%pc),%a1
+        move.l %d0,(%a1)
         bsr xb_kbdvbase
         move.l %d0,%a0
         lea previous_joy(%pc),%a1
@@ -53,14 +59,37 @@ joy_install:
 | TOS 1.00 can lose a button release that arrives while the AES shows the
 | pointer again after a repaint. Its button then stays down until the next
 | mouse packet. Every packet carries both buttons in its first byte. A repaint
-| can last longer than a click, so three places wait for mouse_take: where a
-| left button that was already down came up, where it went down last, and where
-| it came up after that. A packet can carry a movement too, which led to the
-| place where the button came up. For a button that goes down it does not count,
-| because it does not for the button routine of TOS either.
+| can last longer than several clicks, so each press and each release of the
+| left button and each press of the right one waits in mouse_queue for the main
+| loop: with the place of the arrow, and with how far the keys had come, which
+| tells the order of clicks and keys. A packet can carry a movement too, which
+| led to the place where the button came up. For a button that goes down it does
+| not count, because it does not for the button routine of TOS either.
 | Most packets are movements. A MIDI byte that is not fetched within 320
 | microseconds is lost, and this runs in the same interrupt. So a packet with
 | the buttons of the one before leaves at once.
+| remember puts an event into the ring: what happened in the top three bits,
+| Line-A GCURX and GCURY, and TOS's place for the next key. One entry stays
+| free, and a press leaves another one for its release: no release of a press
+| in the ring is lost.
+        .macro remember what,room
+        lea mouse_queue(%pc),%a1
+        move.w (%a1),%d1
+        move.b 3(%a1),%d0
+        sub.b %d1,%d0            | free bytes, 0 for all 256
+        subq.b #1,%d0
+        cmp.b #\room,%d0
+        bcs.s 9f
+        move.l line_a(%pc),%a2
+        move.l #\what,%d0
+        or.l -602(%a2),%d0
+        move.l %d0,4(%a1,%d1.w)
+        move.l keyboard(%pc),%a2
+        move.w 8(%a2),8(%a1,%d1.w)
+        addq.b #8,%d1            | 32 entries of 8 bytes
+        move.w %d1,(%a1)
+9:
+        .endm
 studio_buttons:
         move.l %d0,-(%sp)
         move.b (%a0),%d0
@@ -69,64 +98,63 @@ studio_buttons:
         move.l (%sp)+,%d0
         move.l previous_mouse(%pc),-(%sp)
         rts
-1:      movem.l %d1/%a1,-(%sp)
+1:      movem.l %d1/%a1-%a2,-(%sp)
         lea mouse_buttons(%pc),%a1
         move.b (%a1),%d1
         move.b %d0,(%a1)
-        eor.b %d0,%d1
-        btst #1,%d1
-        beq.s 1f
-        btst #1,%d0
-        beq.s 2f
-        bsr.s pointer            | down
-        lea mouse_events+4(%pc),%a1
-        move.l %d0,(%a1)+
-        clr.l (%a1)
-1:      movem.l (%sp)+,%d1/%a1
+        eor.b %d0,%d1            | what changed
+        lsr.b #1,%d1
+        bcs.w 5f
+2:      lsr.b #1,%d1
+        bcc.s 3f
+        btst #1,(%a0)
+        beq.s 4f
+        remember 0x80000000,16   | the left button went down
+3:      movem.l (%sp)+,%d1/%a1-%a2
         move.l (%sp)+,%d0
         move.l previous_mouse(%pc),-(%sp)
         rts
-2:      move.l %a0,-(%sp)        | up
+4:      move.l %a0,-(%sp)        | the left button came up
         move.l previous_mouse(%pc),%a1
         jsr (%a1)
         addq.l #4,%sp
-        bsr.s pointer
-        lea mouse_events+8(%pc),%a1
-        tst.l -4(%a1)
-        bne.s 3f
-        subq.l #8,%a1
-        tst.l (%a1)
-        bne.s 4f
-3:      move.l %d0,(%a1)
-4:      movem.l (%sp)+,%d1/%a1
+        remember 0xa0000000,8
+        movem.l (%sp)+,%d1/%a1-%a2
         move.l (%sp)+,%d0
         rts
-pointer:                         | bit 31, and Line-A GCURX, GCURY
-        move.l line_a(%pc),%a1
-        move.l -602(%a1),%d0
-        bset #31,%d0
-        rts
+5:      lsr.b #1,%d0             | the right button
+        bcc.w 2b
+        tst.b -2(%a1)            | joy_state: a joystick packet told of it before
+        bmi.w 2b
+        move.w %d1,-(%sp)
+        remember 0xc0000000,16
+        move.w (%sp)+,%d1
+        bra.w 2b
 studio_joy:
         movem.l %d0/%a1,-(%sp)
         lea joy_state(%pc),%a1
         move.b (%a1),%d0
         not.b %d0
         and.b 2(%a0),%d0
-        or.b %d0,1(%a1)
+        bpl.s 1f
+        btst #0,2(%a1)           | Fire, but the right button told of it before
+        beq.s 1f
+        bclr #7,%d0
+1:      or.b %d0,1(%a1)
         move.b 2(%a0),(%a1)
         movem.l (%sp)+,%d0/%a1
         move.l previous_joy(%pc),-(%sp)
         rts
 | For a disk error TOS shows an alert of its own, in the middle of a file call.
-| A click on that alert is not meant for the page below it. Where a button that
-| was already down came up stays: a fader that was held was let go there.
+| A click on that alert is not meant for the page below it.
 studio_critic:
         move.l 4(%sp),-(%sp)     | error number, drive
         move.l previous_critic(%pc),%a0
         jsr (%a0)
         addq.l #4,%sp
-        lea mouse_events+4(%pc),%a0
-        clr.l (%a0)
+        movem.l %d0-%d2/%a0-%a2,-(%sp)
+        jsr mouse_forget
+        movem.l (%sp)+,%d0-%d2/%a0-%a2
         rts
 | GEMDOS calls this for every program that ends, also after bombs. The routines
 | above must not stay in the vectors when their memory is free again.
@@ -134,18 +162,6 @@ studio_term:
         bsr joy_remove
         move.l previous_term(%pc),%a0
         jmp (%a0)
-| Moves the three places to mouse_taken. Each one is bit 31, x, y, or 0.
-mouse_take:
-        lea mouse_events(%pc),%a0
-        lea mouse_taken(%pc),%a1
-        move.w %sr,-(%sp)
-        ori.w #0x0700,%sr
-        moveq #2,%d0
-1:      move.l (%a0),(%a1)+
-        clr.l (%a0)+
-        dbra %d0,1b
-        move.w (%sp)+,%sr
-        rts
 joy_take:
         move.w %sr,-(%sp)
         ori.w #0x0700,%sr
@@ -185,10 +201,10 @@ previous_mouse: .space 4
 previous_critic: .space 4
 previous_term: .space 4
 line_a: .space 4
-mouse_events: .space 12
-mouse_taken: .space 12
+keyboard: .space 4
+mouse_queue: .space 4+32*8       | bytes to the next free entry and to the oldest
 joy_state: .space 2
-mouse_buttons: .space 2
+mouse_buttons: .space 2          | directly after joy_state
         .text
         .globl memcpy
 memcpy:

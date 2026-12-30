@@ -734,7 +734,236 @@ class Bench:
                     and 241 <= x <= 279 and 119 <= y <= 129)
         self.control("hatari-option --protect-floppy off")
 
-    def start_again(self):
+    def exercise_event_order(self):
+        # A page takes about 0.7 s to paint. What the operator does with both
+        # mouse buttons and with keys in that time counts in its order, and
+        # nothing gets lost. Only one press is not meant for the page that is
+        # painted: the second half of a double click that opened it.
+        tracks, arrange, editor, session = 135, 220, 305, 390
+        fader, pan_2 = bytes.fromhex("b0 07"), bytes.fromhex("b1 0a")
+        mouse_state = self.find_mouse_state()
+
+        def painted(tab, message):
+            until(lambda: self.screenshot("order").getpixel((tab - 39, 2)) == (0, 170, 136), message)
+            self.track_gem_pointer()
+            self.track_gem_pointer()
+
+        def button(down, number=1):
+            xtest.fake_input(self.display, X.ButtonPress if down else X.ButtonRelease, number)
+            self.display.sync()
+
+        def arrived(ready, message):
+            def look():
+                x, y, _, buttons = struct.unpack(">HHhH", self.memory(mouse_state, "mouse-state", 8))
+                return ready(x, y, buttons)
+
+            until(look, message)
+
+        def press(down, number=1):
+            button(down, number)
+            bit = 1 if number == 1 else 2
+            arrived(lambda x, y, buttons: bool(buttons & bit) == down, "TOS does not get the mouse button")
+
+        def grab(x, y):
+            # Moves the arrow there. What this gives takes places on the screen of the ST.
+            self.last_target = None
+            self.point(x, y)
+            pointer = self.window.query_pointer()
+            at_x, at_y = self.gem_pointer()
+            dx, dy = pointer.win_x - at_x, pointer.win_y // 2 - at_y
+
+            def to(x, y):
+                point = self.root.translate_coords(self.window, x + dx, (y + dy) * 2)
+                xtest.fake_input(self.display, X.MotionNotify, root=self.root, x=point.x, y=point.y)
+                self.display.sync()
+                arrived(lambda at_x, at_y, _: abs(at_x - x) <= 1 and abs(at_y - y) <= 1,
+                        "TOS does not get the movement of the mouse")
+
+            return to
+
+        def tap(number=1):
+            press(True, number)
+            press(False, number)
+
+        def values(offset, control):
+            sent = self.sent()[offset:]
+            return [sent[i + 2] for i in range(len(sent) - 2) if sent[i:i+2] == control]
+
+        def in_repaint(before, start, begin, steps):
+            # begin() starts a repaint and steps() have to end before it does.
+            # The emulator runs slower for that long.
+            for attempt in range(8):
+                before()
+                to = grab(*start)
+                offset = len(self.sent())
+                self.control("hatari-option --slowdown 4")
+                begin()
+                time.sleep(.2)  # the emulator takes it, and Studio leaves its loop
+                back = self.next_loop()
+                steps(to)
+                inside = not back()
+                self.control("hatari-option --slowdown 1")
+                until(back, "Studio does not end the repaint")
+                if inside:
+                    return offset
+                time.sleep(3)
+            raise AssertionError("the steps did not fall into a repaint")
+
+        def settled(offset):
+            # Every click can begin a repaint of its own.
+            def quiet():
+                before = len(self.sent())
+                for _ in range(3):
+                    self.track_gem_pointer()
+                time.sleep(.3)
+                return len(self.sent()) == before
+
+            until(quiet, "Studio does not come to rest")
+            return self.sent()[offset:]
+
+        def page(key, tab):
+            def opened():
+                self.key(key)
+                painted(tab, "the page did not open: " + key)
+
+            return opened
+
+        def key(scan):
+            return lambda: self.control("hatari-event keypress " + scan)
+
+        def locate(slot):
+            return bytes((240, 127, 16, 6, 68, 2, 0, 8 + slot, 247))
+
+        def recall(slot):
+            return 125 + 45 * slot, 124
+
+        play, end = (bytes((240, 127, 16, 6, command, 247)) for command in (3, 1))
+
+        # Session has eight buttons beside each other that send one message each.
+        def clicks(*slots):
+            def steps(to):
+                for slot in slots:
+                    to(*recall(slot))
+                    tap()
+            return steps
+
+        offset = in_repaint(page("0x02", tracks), recall(0), key("0x05"), clicks(0, 1, 3))
+        self.expect("every click in a repaint counts, in its order",
+                    settled(offset) == locate(0) + locate(1) + locate(3))
+
+        def again(to):
+            press(False)
+            tap()
+            to(*recall(4))
+            tap()
+
+        offset = in_repaint(page("0x05", session), recall(2), lambda: press(True), again)
+        self.expect("every click in the repaint that a click began counts",
+                    settled(offset) == locate(2) * 2 + locate(4))
+
+        # The right button is the joystick's Fire: Play, and Stop the next time.
+        offset = in_repaint(page("0x02", tracks), recall(0), key("0x05"), lambda to: tap(3))
+        self.expect("a short press of the right button in a repaint counts", settled(offset) == play)
+        self.exchange("Stop after that", lambda: self.key("s"), end)
+
+        def mixed(to):
+            tap(3)
+            clicks(5)(to)
+            tap(3)
+
+        offset = in_repaint(page("0x02", tracks), recall(0), key("0x05"), mixed)
+        self.expect("both buttons act in their order", settled(offset) == play + locate(5) + end)
+
+        # A key for the next page and then a click where the first page has a
+        # pan and the next one a bar, which opens in the editor.
+        def key_first(to):
+            self.control("hatari-event keypress 0x03")
+            to(90, 160)
+            tap()
+
+        offset = in_repaint(page("0x05", session), (120, 150), key("0x02"), key_first)
+        settled(offset)
+        painted(editor, "a click after a key in the same repaint does not open the bar")
+        self.expect("a key before a click in the same repaint acts first", not values(offset, pan_2))
+
+        def between(to):
+            tap()
+            self.control("hatari-event keypress 0x03")
+            to(100, 130)
+            to(90, 160)
+            tap()
+
+        offset = in_repaint(page("0x05", session), (90, 160), key("0x02"), between)
+        settled(offset)
+        painted(editor, "the click after the key does not open the bar")
+        self.expect("a click before a key and one after it act on their pages", len(values(offset, pan_2)) == 1)
+
+        # The second half of a slow double click on a bar: down in the repaint
+        # that the first half began, and up after it.
+        def notes():
+            frame = self.screenshot("order")
+            return [frame.getpixel((52 + 36 * column, 2 * (64 + 9 * row))) for column in range(16) for row in range(12)]
+
+        for name in ("single", "double"):
+            offset = in_repaint(page("0x03", arrange), (209, 92), tap,
+                                lambda to: press(True) if name == "double" else None)
+            time.sleep(.5)
+            if name == "double":
+                press(False)
+            settled(offset)
+            painted(editor, f"a {name} click on a bar did not open the Editor")
+            if name == "single":
+                before = notes()
+        self.expect("the second half of a slow double click on a bar changes no note", notes() == before)
+
+        # Clicks on Save while it saves are impatience. A click elsewhere counts.
+        self.key("0x05")
+        painted(session, "Session page did not open")
+        offset, traced = len(self.sent()), len(self.trace())
+        to = grab(230, 40)
+        tap()
+        for _ in range(3):
+            tap()
+        to(*recall(6))
+        tap()
+        saves = lambda: self.trace()[traced:].count('Frename("SONG1.TMP", "SONG1.MID")')
+        until(saves, "MIDI save timed out", 25)
+        until(lambda: self.sent()[offset:] == locate(6), "a click elsewhere during a save is lost", 25)
+        time.sleep(3)
+        self.expect("clicks on Save while it saves do not save again", saves() == 1)
+
+        # More clicks than Studio keeps, while a captured mix is saved. None of
+        # them leaves the fader at the mouse when the button is up.
+        reads = {bytes.fromhex("f0 41 10 00 0e 11 02 06 20 00 00 10 48 f7"): roland_data(32, range(16)),
+                 bytes.fromhex("f0 41 10 00 0e 11 02 06 60 00 00 10 08 f7"): roland_data(96, range(46, 62))}
+        asked, traced = len(self.sent()), len(self.trace())
+        self.click(234, 149)
+        for request, answer in reads.items():
+            until(lambda: request in self.sent()[asked:], "a captured mix does not read the recorder")
+            if answer[7] == 6 and answer[8] == 32:
+                self.receive(answer)
+        self.key("0x02")
+        painted(tracks, "Tracks page did not open again")
+        to = grab(23, 102)
+        offset = len(self.sent())
+        os.write(self.midi, answer)
+        until(lambda: 'Fcreate("VSMIX.TMP"' in self.trace()[traced:], "the captured mix is not saved")
+        saved = lambda: 'Frename("VSMIX.TMP", "VSMIX.SYX")' in self.trace()[traced:]
+        for _ in range(20):
+            button(True)
+            time.sleep(.04)
+            button(False)
+            time.sleep(.04)
+        inside = not saved()
+        until(saved, "Snapshot save timed out", 25)
+        settled(offset)
+        to(23, 72)
+        time.sleep(.5)
+        sent = values(offset, fader)
+        self.expect("more clicks than Studio keeps leave no fader at the mouse",
+                    inside and sent and all(abs(value - 62) <= 4 for value in sent))
+
+    def start_again(self, first_paint=None):
         # From the desktop. The place of the program depends on the files that
         # were saved, and Hatari writes the image when the disk comes out.
         log = self.folder / "hatari.log"
@@ -755,6 +984,25 @@ class Bench:
         self.control("hatari-event doubleclick")
         until(lambda: re.search(r'Pexec\(0, "(?:A:\\)?ISOBRONT\.PRG"', self.trace()[traced:]),
               "GEM did not start Studio again")
+        if first_paint:
+            # Studio takes over the vectors for the mouse and for the end of a
+            # program directly before it paints its first page.
+            # From the icon the arrow goes down to where that page has a fader.
+            self.control("hatari-event keydown 0x38")
+            for _ in range(8):
+                self.control("hatari-event keypress 0x50")
+            self.control("hatari-event keyup 0x38")
+            commands = self.folder / "installed.ini"
+            commands.write_text("savebin installed.bin 0x408 #4\n")
+            self.control("hatari-debug b ($408).l < $e00000 :once :trace :file " + str(commands))
+            until((self.folder / "installed.bin").exists, "Studio does not take its vectors", 40)
+            self.control("hatari-option --slowdown 4")
+            back = self.next_loop()
+            first_paint()
+            inside = not back()
+            self.control("hatari-option --slowdown 1")
+            if not inside:
+                raise AssertionError("the first paint was over before the click")
         # Nothing answers its reads, so they take their full time.
         self.control("hatari-option --fast-forward on")
         until(lambda: bytes.fromhex("f0 41 10 00 0e 11 02 11 01 00 00 01 6b f7")
@@ -792,8 +1040,23 @@ class Bench:
 
         until(ended, "TOS did not end the crashed program", 20)
         until(lambda: desktop() == before, "GEM did not come back after the crash", 18)
-        self.start_again()
+
+        # The operator goes on clicking while Studio starts. Nothing of that is
+        # meant for the page that comes up: this is a fader of it.
+        def impatient():
+            for number in (1, 3):
+                for kind in (X.ButtonPress, X.ButtonRelease):
+                    xtest.fake_input(self.display, kind, number)
+                    self.display.sync()
+                    time.sleep(.3)
+
+        before = len(self.sent())
+        self.start_again(impatient)
         crashes = ended()
+        time.sleep(1)
+        started = self.sent()[before:]
+        self.expect("a click while Studio paints its first page does nothing",
+                    not any(0xb0 <= byte < 0xc0 for byte in started) and b"\xf0\x7f" not in started)
         # Nothing answered its reads, so the joystick asks for the faders.
         offset = len(self.sent())
         self.joystick("Up")
@@ -1256,6 +1519,7 @@ class Bench:
                     and bytes.fromhex("f0 7f") not in returned)
         self.exercise_repaint_clicks()
         self.exercise_drag_ends()
+        self.exercise_event_order()
         self.exercise_takes()
         self.leave()
         self.exercise_crash()
