@@ -379,10 +379,11 @@ impl Player {
         }
     }
 
-    /// Ends the notes of a song whose output hangs. Returns when the next one
-    /// that holds a key can do so.
+    /// Ends the notes of a song whose output hangs, also those that are still
+    /// to come. Returns when the next one that has some can do so.
     fn watch(&mut self, now: Instant) -> Option<Instant> {
-        let feeds: BTreeSet<u64> = self.held.iter().map(|held| held.feed).collect();
+        let held = self.held.iter().map(|held| held.feed);
+        let feeds: BTreeSet<u64> = held.chain(self.waiting.iter().map(|note| note.feed)).collect();
         let overs = feeds.into_iter().filter_map(|feed| Some((feed, self.pulses.get(&feed)?.over()?)));
         let (hang, go_on): (Vec<_>, Vec<_>) = overs.partition(|&(_, over)| over <= now);
         for (feed, _) in hang {
@@ -727,6 +728,32 @@ mod tests {
         // A song that ended is not watched any more.
         player.take(Event::End(1));
         assert_eq!(player.pulses.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    }
+
+    /// It holds no key when it hangs, and a note is still to come. Struck
+    /// then, it would be cut in the same moment: a click.
+    #[test]
+    fn a_song_whose_output_hangs_strikes_nothing_more() {
+        let _alone = crate::alone();
+        let folder = Folder::new("nothing-more");
+        let (port, mut instrument) = folder.port("port");
+        let mut player = player();
+        player.take(Event::Tracks(tracks([on(&port, 0, None)])));
+        let from = Instant::now();
+        let after = |ms| from + Duration::from_millis(ms);
+        let [hangs, goes_on] = [0; 2].map(|_| Arc::new(Pulse::new()));
+        for (feed, pulse) in [(1, &hangs), (2, &goes_on)] {
+            player.take(Event::Begin(feed, pulse.clone()));
+            player.take(Event::Note(Note { feed, at: after(1400), lane: 0, key: 60, velocity: 100 }));
+        }
+        hangs.beat(after(1000));
+        goes_on.beat(after(1200));
+        // Both wait, and the first one can be over at 1250 ms.
+        assert_eq!(player.watch(after(1249)), Some(after(1250)));
+        assert_eq!(player.waiting.len(), 2);
+        assert_eq!(player.watch(after(1250)), Some(after(1450)));
+        assert_eq!(player.waiting.iter().map(|note| note.feed).collect::<Vec<_>>(), [2]);
+        assert_eq!(heard(&mut instrument), [0; 0]);
     }
 
     /// Nobody sends the thread anything while an output hangs.
