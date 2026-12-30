@@ -365,6 +365,40 @@ class Bench:
         sent = alert("Save on a protected disk, a key and Cancel", lambda: self.click(230, 40), key_and_twice)
         self.expect("a second click on Cancel after a key in the alert sends nothing to the recorder", sent == b"")
 
+        # A key that is held repeats, also between the two clicks and after the alert.
+        def held_and_twice(dx):
+            self.control("hatari-event keydown 0x4e")
+            time.sleep(.8)
+            twice(dx, 86)
+            self.control("hatari-event keyup 0x4e")
+
+        sent = alert("Save on a protected disk, a held key and Cancel", lambda: self.click(230, 40),
+                     lambda: held_and_twice(37))
+        self.expect("a second click on Cancel while a key is held sends nothing to the recorder", sent == b"")
+
+        def disk_and_held():
+            self.control("hatari-option --protect-floppy off")
+            held_and_twice(120)
+
+        offset = len(self.trace())
+        sent = alert("Save on a protected disk, a held key and Retry", lambda: self.click(230, 40), disk_and_held)
+        until(lambda: saved(offset), "MIDI save timed out after Retry with a held key", 25)
+        self.expect("a second click on Retry while a key is held sends nothing to the recorder", sent == b"")
+        self.control("hatari-option --protect-floppy on")
+
+        # A captured mix is saved when the recorder has answered. No click and no
+        # key brings up that alert.
+        asked = len(self.sent())
+        self.click(234, 149)
+        reads = ((bytes.fromhex("f0 41 10 00 0e 11 02 06 20 00 00 10 48 f7"), roland_data(32, range(16))),
+                 (bytes.fromhex("f0 41 10 00 0e 11 02 06 60 00 00 10 08 f7"), roland_data(96, range(46, 62))))
+        until(lambda: reads[0][0] in self.sent()[asked:], "a captured mix does not read the recorder")
+        self.receive(reads[0][1])
+        until(lambda: reads[1][0] in self.sent()[asked:], "a captured mix does not read the pans")
+        self.point(230, 40)
+        sent = alert("Capture mix on a protected disk", lambda: os.write(self.midi, reads[1][1]), lambda: twice(37, 86))
+        self.expect("a second click on Cancel of an alert that nobody asked for sends nothing to the recorder", sent == b"")
+
         def return_and(dx, dy):
             # Two clicks while it saves after Return.
             self.control("hatari-option --protect-floppy off")
@@ -402,11 +436,19 @@ class Bench:
         self.control("hatari-option --protect-floppy on")
 
         # A click just before the alert opens is forgotten. The same click after
-        # Return is a new one. VS recall 8 lies below the alert.
+        # Return is a new one. VS recall 8 lies below the alert. The arrow has to
+        # be there first: a press in the middle of its way counts at that place.
+        mouse_state = self.find_mouse_state()
+
+        def arrow():
+            return struct.unpack(">HH", self.memory(mouse_state, "mouse-state"))
+
         def save_and_recall():
             self.click(230, 40)
-            pointer = self.window.query_pointer()
+            pointer, start = self.window.query_pointer(), arrow()
             slide(pointer.win_x + 210, pointer.win_y // 2 + 84)
+            until(lambda: abs(arrow()[0] - start[0] - 210) <= 2 and abs(arrow()[1] - start[1] - 84) <= 2,
+                  "the arrow does not reach VS recall 8")
             press(True)
             press(False)
             early.append(self.screenshot("alert").crop((180, 150, 440, 230)).tobytes() == plain)
@@ -498,10 +540,8 @@ class Bench:
         # A second press that is still down when the repaint of the first click
         # ends is a click of its own, at its own place. It waits for the arrow: a
         # movement and a press in one mouse packet are a press at the old place.
-        mouse_state = self.find_mouse_state()
-
         def moved():
-            x, y = struct.unpack(">HH", self.memory(mouse_state, "mouse-state"))
+            x, y = arrow()
             return abs(x - 281) <= 2 and abs(y - 110) <= 2
 
         for attempt in range(5):

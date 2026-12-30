@@ -871,7 +871,8 @@ static void drop_second_half(void) {
     for(Word at=mouse_queue.out;at!=mouse_queue.in;at=after(at)) {
         unsigned long place=EVENT(at).place;
         if(what(place)==RELEASE) continue;
-        if(what(place)==FIRE || !due(at) || (!near(place,opened_at) && !near(place,alert_at))) break;
+        /* A key that is held repeats between two clicks on an alert, too. */
+        if(what(place)==FIRE || (!near(place,alert_at) && (!due(at) || !near(place,opened_at)))) break;
         EVENT(at).place=(place&0x1fffffff)|((unsigned long)RELEASE<<29); /* of no press */
     }
     opened_at=alert_at=0;
