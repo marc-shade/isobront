@@ -1004,6 +1004,56 @@ class Bench:
         held("Arrange", page("0x03", arrange), "0x03", b"")
         held("Tracks", page("0x02", tracks), "0x4e", b"\xb0\x07\x00")
 
+        # A held key alone. Every repeat counts, and Studio is not busy with
+        # them for long after the key is let go. F10 is Stop on every page.
+        def repeated(name, open_page, scan, steps):
+            open_page()
+            offset = len(self.sent())
+            self.control("hatari-event keydown " + scan)
+            time.sleep(2)
+            self.control("hatari-event keyup " + scan)
+            self.control("hatari-event keypress 0x44")
+            began = time.monotonic()
+            until(lambda: end in self.sent()[offset:], "no Stop by key after a held key: " + name, 60)
+            waited = time.monotonic() - began
+            sent = settled(offset)
+            went = values(offset, fader)
+            print(f"Stop {waited:.2f} s after its key: {name}, {len(went)} steps of the fader", flush=True)
+            self.expect(f"Stop by key does not wait for the repaints of a held key: {name}", waited < 1)
+            self.expect(f"every repeat of a held key counts, before Stop: {name}",
+                        sent.endswith(end) and sent.count(end) == 1 and
+                        (not steps or (len(went) >= 30 and all(b - a == 1 for a, b in zip(went, went[1:])))))
+
+        def low_fader():
+            page("0x02", tracks)()
+            self.click(50, 181)
+            self.click(23, 130)
+
+        repeated("Arrange", page("0x03", arrange), "0x03", False)
+        repeated("Tracks", low_fader, "0x4e", True)
+
+        # A full stream of MIDI data for another device takes most of the time
+        # of the ST, and the repeats of a key wait. The screen still shows the
+        # fader on its way.
+        def followed():
+            low_fader()
+            offset = len(self.sent())
+            os.write(self.midi, (bytes((0xf0, 0x7d)) + bytes(range(28)) + b"\xf7") * 800)  # 8 s
+            time.sleep(.5)
+            self.control("hatari-event keydown 0x4e")
+            began, shown = time.monotonic(), []
+            for at in (1.5, 3, 4.5):
+                time.sleep(max(0, began + at - time.monotonic()))
+                shown.append(self.screenshot("order").crop((0, 138, 80, 270)).tobytes())
+            self.control("hatari-event keyup 0x4e")
+            self.control("hatari-event keypress 0x44")
+            until(lambda: end in self.sent()[offset:], "no Stop by key after a held key under a full stream", 60)
+            time.sleep(4)
+            settled(offset)
+            return len(set(shown))
+
+        self.expect("the screen follows a held key while a full stream of MIDI data comes in", followed() == 3)
+
         # Three bus switches one after the other. The recorder wants 30 ms
         # between two writes, and it gets every one of them.
         self.click(580, 181)

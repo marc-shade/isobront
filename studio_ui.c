@@ -878,7 +878,7 @@ long main(void *unused) {
 #endif
     int have_key=0,seen=-1,last_bar=-1,was_playing=-1;
     short ev[6],mouse[4];
-    Tick refresh=0;
+    Tick refresh=0,painted=0;
     keys_done=keyboard[3];
     draw(); /* Finish the first full paint before requesting recorder data. */
     mouse_forget(); /* nobody saw the page before */
@@ -950,13 +950,16 @@ long main(void *unused) {
         if(identified>=0 && !playing && !pending) select_device(identified);
         int revision=protocol_revision;
         if((page==0 && desk<=2) || (page==3 && playing && capture)) revision+=strip_revision;
-        /* TOS repeats a held key faster than a page is painted. While a click
-           waits for keys before it, Studio does not paint: it can be Stop. */
+        /* TOS repeats a held key faster than a page is painted. Keys that wait
+           are carried out first and painted together, but the screen is not older
+           than half a second. While a click waits for keys before it, Studio does
+           not paint at all: it can be Stop. */
         Word next=mouse_queue.out;
         int behind_keys=next!=mouse_queue.in && !due(EVENT(next).keys);
-        if(!behind_keys && (redraw || was_playing!=playing || last_bar!=position/BAR ||
+        int more_keys=keyboard[4]!=keys_done && now-painted<100;
+        if(!behind_keys && !more_keys && (redraw || was_playing!=playing || last_bar!=position/BAR ||
            (revision!=seen && (long)(now-refresh)>=0))) {
-            draw();refresh=xb_supexec(studio_tick)+12;seen=revision;last_bar=position/BAR;was_playing=playing;
+            draw();painted=xb_supexec(studio_tick);refresh=painted+12;seen=revision;last_bar=position/BAR;was_playing=playing;
         }
         if(opened_at) drop_second_half();
     }
