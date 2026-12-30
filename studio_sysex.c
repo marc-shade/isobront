@@ -109,6 +109,11 @@ void request_data(int a,int b,int c,int n) {
     _Alignas(2) Byte out[]={240,65,device,0,14,17,a,b,c,0,(n>>7)&127,n&127,0,247};
     out[12]=checksum(out+6,6);midi_write(13,out);
 }
+/* The recorder needs 30 ms between two writes, and set_data refuses one that
+   comes earlier. This waits until the next one can go. */
+void write_gap(void) {
+    while(last_write && xb_supexec(studio_tick)-last_write<6) buffer_midi_input();
+}
 int set_data(int a,int b,int c,const Byte *data,int n) {
     _Alignas(2) Byte out[28];
     Tick now=xb_supexec(studio_tick);

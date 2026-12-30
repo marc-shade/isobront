@@ -299,6 +299,13 @@ class Bench:
             press(True)
             press(False)
 
+        def twice(dx, dy):
+            # As in a slow double click: the alert is gone before the second one.
+            cancel(dx, dy)
+            time.sleep(.25)
+            press(True)
+            press(False)
+
         def saved(offset):
             return 'Frename("SONG1.TMP", "SONG1.MID")' in self.trace()[offset:]
 
@@ -309,6 +316,26 @@ class Bench:
         x, y = self.gem_pointer()
         self.expect("a click on an alert of TOS sends nothing to the recorder",
                     sent == b"" and 241 <= x <= 279 and 119 <= y <= 129)
+
+        sent = alert("Save on a protected disk again", lambda: self.click(230, 40), lambda: twice(37, 86))
+        self.expect("a second click on Cancel of an alert sends nothing to the recorder", sent == b"")
+
+        # Retry lies over locator 6. The save goes on for some seconds then, and
+        # a click on Stop in that time is no click on the alert.
+        def retry_twice():
+            self.control("hatari-option --protect-floppy off")
+            twice(120, 86)
+            pointer = self.window.query_pointer()
+            self.walk_mouse(pointer.win_x - 100, pointer.win_y // 2 - 109)
+            press(True)
+            press(False)
+
+        offset = len(self.trace())
+        sent = alert("Save on a protected disk, then Retry", lambda: self.click(230, 40), retry_twice)
+        until(lambda: saved(offset), "MIDI save timed out after Retry", 25)
+        self.expect("after a second click on Retry of an alert only the click on Stop counts",
+                    sent == bytes((240, 127, 16, 6, 1, 247)))
+        self.control("hatari-option --protect-floppy on")
 
         # After Return in an alert, TOS 1.00 holds every click back until it
         # knows whether a second one follows.
@@ -416,6 +443,9 @@ class Bench:
         x, y = self.gem_pointer()
         self.expect("a click on an alert that a key brought up sends nothing to the recorder",
                     sent == b"" and 241 <= x <= 279 and 119 <= y <= 129)
+        self.click(307, 40)
+        sent = alert("Load without a disk again", lambda: self.control("hatari-event keypress y"), lambda: twice(-40, 86))
+        self.expect("a second click on an alert that a key brought up sends nothing to the recorder", sent == b"")
         self.control("hatari-option --disk-a " + str(self.folder / "studio.st"))
         time.sleep(1)
         offset = len(self.trace())
@@ -789,14 +819,14 @@ class Bench:
             sent = self.sent()[offset:]
             return [sent[i + 2] for i in range(len(sent) - 2) if sent[i:i+2] == control]
 
-        def in_repaint(before, start, begin, steps):
+        def in_repaint(before, start, begin, steps, slowdown=4):
             # begin() starts a repaint and steps() have to end before it does.
             # The emulator runs slower for that long.
             for attempt in range(8):
                 before()
                 to = grab(*start)
                 offset = len(self.sent())
-                self.control("hatari-option --slowdown 4")
+                self.control(f"hatari-option --slowdown {slowdown}")
                 begin()
                 time.sleep(.2)  # the emulator takes it, and Studio leaves its loop
                 back = self.next_loop()
@@ -941,6 +971,65 @@ class Bench:
             self.expect(name, len(controls) == 1 and controls[0][:2].hex(" ") in control)
         self.key("0x3f")
         time.sleep(1)
+
+        # The operator holds a key, lets go and clicks Stop. TOS repeats the key
+        # faster than Studio paints. All repeats count, before the click, and
+        # Stop does not wait until each of them was painted.
+        def held(name, open_page, scan, control):
+            open_page()
+            grab(250, 17)
+            offset = len(self.sent())
+            self.control("hatari-event keydown " + scan)
+            time.sleep(2)
+            self.control("hatari-event keyup " + scan)
+            tap()
+            began = time.monotonic()
+            until(lambda: end in self.sent()[offset:], "no Stop after a held key: " + name, 40)
+            waited = time.monotonic() - began
+            sent = settled(offset)
+            print(f"Stop {waited:.2f} s after the click: {name}", flush=True)
+            self.expect(f"Stop does not wait for the repaints of a held key: {name}", waited < 1.5)
+            self.expect(f"a held key acts before the click on Stop: {name}",
+                        sent.endswith(end) and sent.count(end) == 1
+                        and (not control or len(sent) > 10 * len(control) + len(end)))
+
+        held("Arrange", page("0x03", arrange), "0x03", b"")
+        held("Tracks", page("0x02", tracks), "0x4e", b"\xb0\x07\x00")
+
+        # Three bus switches one after the other. The recorder wants 30 ms
+        # between two writes, and it gets every one of them.
+        self.click(580, 181)
+        self.click(400, 30)
+        asked = self.sent()[-14:]
+        self.expect("Read asks for the bus switches", asked[:6] == bytes.fromhex("f0 41 10 00 0e 11"))
+        bank, start = asked[7], asked[8]
+        self.receive(roland_data(start, [0] * 16, bank=bank))
+
+        def switches(to):
+            for place in (105, 183):
+                to(place, 77)
+                tap()
+
+        sent = settled(in_repaint(lambda: None, (27, 77), tap, switches, 10))
+        self.expect("every bus switch clicked in a repaint reaches the recorder",
+                    [at for at in range(16) if roland_data(start + at, [1], bank=bank) in sent] == [0, 1, 2])
+
+        # A click on the tab of the inputs also changes between its two halves.
+        def inputs():
+            time.sleep(1)
+            return self.screenshot("order").crop((170, 100, 640, 340)).tobytes()
+
+        self.click(50, 181)
+        self.click(265, 181)
+        before = inputs()
+        for attempt in range(2):  # it stays at one half when each one shows the same
+            offset = in_repaint(lambda: self.click(50, 181), (265, 181), tap, lambda to: tap(), 10)
+            self.expect("a double click on the tab of the inputs keeps their half", inputs() == before)
+        in_repaint(lambda: None, (265, 181), tap, lambda to: tap(), 10)
+        self.expect("a double click on the open tab of the inputs shows their other half", inputs() != before)
+        self.click(265, 181)
+        self.expect("one more click shows the first half again", inputs() == before)
+        self.click(50, 181)
 
         # Clicks on Save while it saves are impatience. A click elsewhere counts.
         self.key("0x05")
@@ -1344,8 +1433,11 @@ class Bench:
             self.control("hatari-option --slowdown 4")
             self.control("hatari-event keypress 0x03")
             time.sleep(.3)
+            # The arrow goes on, and the trace still tells where the click was.
             self.button(True)
             self.button(False)
+            pointer = self.window.query_pointer()
+            self.move(pointer.win_x, pointer.win_y // 2 - 90)
             self.control("hatari-option --slowdown 1")
             self.key("0x02")
         def highlighted(label, screenshot, coordinate):
@@ -1653,9 +1745,9 @@ def main():
             assert {row[1] for row in second["events"]} == {"rx", "rq1", "input", "key"}
             inputs = [bytes.fromhex(row[2]) for row in second["events"] if row[1] == "input"]
             assert any(row[6] & 8 for row in inputs)
-            short = [row[4] for row in inputs if row[2] * 256 + row[3] >= 188]
-            assert 1 in short, "a short click in a repaint is not in the trace"
-            assert short[-1] == 0 and not any(row[4] & ~3 for row in inputs)
+            short = [i for i, row in enumerate(inputs) if row[4] == 1 and row[2] * 256 + row[3] >= 188]
+            assert short, "a short click in a repaint is not in the trace, at its place"
+            assert inputs[short[-1] + 1][4] == 0 and not any(row[4] & ~3 for row in inputs)
             rx = b"".join(bytes.fromhex(r[2]) for r in second["events"] if r[1] == "rx")
             assert roland_data(32, [127, 0, 64, 16]) in rx
             print("PASS both JSON files read back from floppy with raw MIDI, requests, input samples and mixer state")
