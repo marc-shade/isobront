@@ -769,6 +769,7 @@ static int pressed;             /* the left button is down since a click */
 static Word keys_in,keys_read,keys_done; /* bytes of keys that TOS, the AES and Studio took so far */
 static unsigned long opened_at; /* the last click, while what it began is not on the screen */
 static unsigned long alert_at;  /* the same for the click that closed an alert of TOS */
+Word alert_from;                /* mouse_queue.in when that alert opened */
 #ifdef MIX_TRACE
 static int went_down;
 static unsigned long went_at;
@@ -800,11 +801,14 @@ static int due(Word at) {
 }
 /* What was clicked until now is not meant for the page. But a fader or a pan
    that was held is let go where the button came up. The last click closed what
-   lay over the page, an alert of TOS: see drop_second_half. */
+   lay over the page, an alert of TOS: see drop_second_half. That is not a click
+   before the alert opened, nor one on the top rows, which no alert reaches. */
 void mouse_forget(void) {
-    Word in=mouse_queue.in,at=mouse_queue.out;
-    count_keys();
-    for(;at!=in;at=after(at)) if(what(EVENT(at).place)==PRESS) alert_at=EVENT(at).place;
+    Word in=mouse_queue.in,at=alert_from;
+    unsigned long last=0;
+    count_keys();keys_done=keys_read; /* the alert took the keys */
+    for(;at!=in;at=after(at)) if(what(EVENT(at).place)==PRESS) last=EVENT(at).place;
+    if(place_y(last)>=24) alert_at=last;
     at=mouse_queue.out;
     while(at!=in && what(EVENT(at).place)==FIRE) at=after(at);
     if(at!=in && what(EVENT(at).place)==RELEASE) {
@@ -854,7 +858,7 @@ static void mouse_event(unsigned long place) {
     /* The top rows and the tabs of the desk are the same on the next page. But
        the tab of the inputs shows their other half the next time. */
     int common=y<24 || (y>=176 && y<187 && page!=7 && x/106!=2);
-    if(!opened_at && ((view()!=before && !common) || xb_supexec(studio_tick)-began>=100)) opened_at=place;
+    if((view()!=before && !common) || xb_supexec(studio_tick)-began>=100) opened_at=place;
 }
 static int near(unsigned long place,unsigned long click) {
     int dx=place_x(place)-place_x(click),dy=place_y(place)-place_y(click);

@@ -356,6 +356,74 @@ class Bench:
                     self.trace()[offset:].count('Frename("SONG1.TMP", "SONG1.MID")') == 1)
         self.control("hatari-option --protect-floppy on")
 
+        # A key that the alert took is not one that the page still waits for.
+        def key_and_twice():
+            self.control("hatari-event keypress 0x1f")
+            time.sleep(.3)
+            twice(37, 86)
+
+        sent = alert("Save on a protected disk, a key and Cancel", lambda: self.click(230, 40), key_and_twice)
+        self.expect("a second click on Cancel after a key in the alert sends nothing to the recorder", sent == b"")
+
+        def return_and(dx, dy):
+            # Two clicks while it saves after Return.
+            self.control("hatari-option --protect-floppy off")
+            self.control("hatari-event keypress 0x1c")
+            pointer = self.window.query_pointer()
+            self.walk_mouse(pointer.win_x + dx, pointer.win_y // 2 + dy)
+            for _ in range(2):
+                press(True)
+                press(False)
+
+        offset = len(self.trace())
+        alert("Save on a protected disk, Return and Save again", lambda: self.click(230, 40), lambda: return_and(0, 0))
+        until(lambda: saved(offset), "MIDI save timed out after Return and more clicks", 25)
+        time.sleep(6)
+        self.expect("clicks on Save while it saves after Return do not save again",
+                    self.trace()[offset:].count('Frename("SONG1.TMP", "SONG1.MID")') == 1)
+        self.control("hatari-option --protect-floppy on")
+
+        # A click on Stop beside the open alert does nothing. After Return the
+        # next one at the same place is a new click.
+        stop = bytes((240, 127, 16, 6, 1, 247))
+
+        def beside_then_again():
+            pointer = self.window.query_pointer()
+            self.walk_mouse(pointer.win_x + 20, pointer.win_y // 2 - 23)
+            press(True)
+            press(False)
+            time.sleep(.5)
+            return_and(0, 0)
+
+        offset = len(self.trace())
+        sent = alert("Save on a protected disk, Stop beside the alert", lambda: self.click(230, 40), beside_then_again)
+        until(lambda: saved(offset), "MIDI save timed out after a click beside the alert", 25)
+        self.expect("a click on Stop beside an alert of TOS does not hold the next ones back", sent == stop * 2)
+        self.control("hatari-option --protect-floppy on")
+
+        # A click just before the alert opens is forgotten. The same click after
+        # Return is a new one. VS recall 8 lies below the alert.
+        def save_and_recall():
+            self.click(230, 40)
+            pointer = self.window.query_pointer()
+            slide(pointer.win_x + 210, pointer.win_y // 2 + 84)
+            press(True)
+            press(False)
+            early.append(self.screenshot("alert").crop((180, 150, 440, 230)).tobytes() == plain)
+
+        for attempt in range(5):
+            early, plain = [], self.screenshot("alert").crop((180, 150, 440, 230)).tobytes()
+            offset = len(self.trace())
+            sent = alert("Save on a protected disk after a click", save_and_recall, lambda: return_and(0, 0))
+            until(lambda: saved(offset), "MIDI save timed out after a click before the alert", 25)
+            self.control("hatari-option --protect-floppy on")
+            if early[0]:
+                break
+        else:
+            raise AssertionError("no click fell before the alert")
+        self.expect("a click before an alert of TOS does not hold the same one after it back",
+                    sent == bytes((240, 127, 16, 6, 68, 2, 0, 15, 247)) * 2)
+
         # After Return in an alert, TOS 1.00 holds every click back until it
         # knows whether a second one follows.
         def retry():
@@ -473,6 +541,17 @@ class Bench:
         self.click(307, 40)
         sent = alert("Load without a disk again", lambda: self.control("hatari-event keypress y"), lambda: twice(-40, 86))
         self.expect("a second click on an alert that a key brought up sends nothing to the recorder", sent == b"")
+        self.click(307, 40)
+
+        def disk_and_twice():
+            self.control("hatari-option --disk-a " + str(self.folder / "studio.st"))
+            time.sleep(1)
+            twice(43, 86)
+
+        sent = alert("Load without a disk, then Retry", lambda: self.control("hatari-event keypress y"), disk_and_twice)
+        time.sleep(3)
+        self.expect("a second click on Retry of an alert that a key brought up sends nothing to the recorder",
+                    sent == b"")
         self.control("hatari-option --disk-a " + str(self.folder / "studio.st"))
         time.sleep(1)
         offset = len(self.trace())
@@ -493,6 +572,34 @@ class Bench:
             places = here if places is None else places & here
         return min(places)
 
+    def mouse_reader(self):
+        # Gives a function that reads the arrow and the buttons (1 left, 2 right).
+        # The buttons are those of the last mouse packet that TOS took. MOUSE_BT
+        # does not do: TOS 1.00 misses about 2 of 100 changes of a button there
+        # while a key is held, also without Studio's own mouse routine. The place
+        # of the packet is the first one in memory that follows the left button.
+        # A click on the time code does nothing.
+        arrow, places = self.find_mouse_state(), None
+        self.point(560, 17)
+        for down in (False, True) * 3 + (False,):
+            xtest.fake_input(self.display, X.ButtonPress if down else X.ButtonRelease, 1)
+            self.display.sync()
+            time.sleep(.3)
+            memory = self.memory(0, "low-memory", 0x8000)
+            here = {at for at, byte in enumerate(memory) if byte == (0xfa if down else 0xf8)}
+            places = here if places is None else places & here
+        packet = min(places)
+        first = min(arrow, packet)
+        size = max(arrow + 4, packet + 1) - first
+
+        def read():
+            memory = self.memory(first, "mouse-state", size)
+            x, y = struct.unpack_from(">HH", memory, arrow - first)
+            header = memory[packet - first]
+            return x, y, header >> 1 & 1 | (header & 1) << 1
+
+        return read
+
     def exercise_drag_ends(self):
         # Every new value of a fader or a pan starts a repaint, so the button
         # often comes up during one. The place where it came up decides, not
@@ -500,7 +607,7 @@ class Bench:
         # lies beyond it: the recorder would follow, and jump back.
         tracks, arrange, editor, session = 135, 220, 305, 390
         fader, pan = bytes.fromhex("b0 07"), bytes.fromhex("b0 0a")
-        mouse_state = self.find_mouse_state()
+        mouse = self.mouse_reader()
 
         def painted(tab, message):
             until(lambda: self.screenshot("drag").getpixel((tab - 39, 2)) == (0, 170, 136), message)
@@ -510,7 +617,7 @@ class Bench:
         def arrived(ready, message):
             # The next step waits for this one. Two that come in one packet have no order.
             def look():
-                x, y, _, buttons = struct.unpack(">HHhH", self.memory(mouse_state, "mouse-state", 8))
+                x, y, buttons = mouse()
                 return ready(x, y, buttons & 1)
 
             until(look, message)
@@ -798,7 +905,7 @@ class Bench:
         # painted: the second half of a double click that opened it.
         tracks, arrange, editor, session = 135, 220, 305, 390
         fader, pan_2 = bytes.fromhex("b0 07"), bytes.fromhex("b1 0a")
-        mouse_state = self.find_mouse_state()
+        mouse = self.mouse_reader()
 
         def painted(tab, message):
             until(lambda: self.screenshot("order").getpixel((tab - 39, 2)) == (0, 170, 136), message)
@@ -810,11 +917,7 @@ class Bench:
             self.display.sync()
 
         def arrived(ready, message):
-            def look():
-                x, y, _, buttons = struct.unpack(">HHhH", self.memory(mouse_state, "mouse-state", 8))
-                return ready(x, y, buttons)
-
-            until(look, message)
+            until(lambda: ready(*mouse()), message)
 
         def press(down, number=1):
             button(down, number)
@@ -1097,6 +1200,39 @@ class Bench:
             return values(offset, fader)
 
         self.expect("a click after more keys than TOS keeps comes after all of them", overfull() == [])
+
+        # The same with a click on Stop, on the page that takes longest to paint.
+        # Until Stop is sent Studio paints nothing. The time is the one of the ST.
+        def behind_many(open_page, scan, seconds):
+            open_page()
+            grab(250, 17)
+            offset = len(self.sent())
+            stream = bytes((0xf0, 0x7d)) + bytes(range(28)) + b"\xf7"  # 100 of them take a second
+            os.write(self.midi, stream * (100 * (2 * seconds + 2)))
+            time.sleep(.5)
+            self.control("hatari-event keydown " + scan)
+            time.sleep(seconds)
+            self.control("hatari-event keyup " + scan)
+
+            def ticks():
+                return struct.unpack(">L", self.memory(0x4ba, "ticks"))[0]
+
+            tap()
+            began = ticks()
+            until(lambda: end in self.sent()[offset:], "no Stop behind many keys", 60)
+            waited = (ticks() - began) / 200
+            time.sleep(3)
+            sent = settled(offset)
+            went = values(offset, fader)
+            print(f"Stop {waited:.2f} s after the click behind many keys, {len(went)} steps of the fader", flush=True)
+            return waited, went, sent.endswith(end) and sent.count(end) == 1
+
+        waited, _, last = behind_many(page("0x03", arrange), "0x03", 6)
+        self.expect("Stop does not wait for repaints while many keys are carried out before it", last and waited < 7)
+        # About 70 repeats in 3 s, and most of them still wait when the click comes.
+        _, went, last = behind_many(low_fader, "0x4e", 3)
+        self.expect("a click on Stop throws no key away that waits before it",
+                    last and len(went) >= 60 and all(b - a == 1 for a, b in zip(went, went[1:])))
 
         # Three bus switches one after the other. The recorder wants 30 ms
         # between two writes, and it gets every one of them.

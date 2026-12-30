@@ -148,6 +148,7 @@ studio_joy:
 | For a disk error TOS shows an alert of its own, in the middle of a file call.
 | A click on that alert is not meant for the page below it.
 studio_critic:
+        move.w mouse_queue(%pc),alert_from
         move.l 4(%sp),-(%sp)     | error number, drive
         move.l previous_critic(%pc),%a0
         jsr (%a0)
