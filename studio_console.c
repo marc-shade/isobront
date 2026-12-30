@@ -9,7 +9,7 @@ int desk,channel,input_page;
 extern void refresh_console(void), refresh_input_eq(void);
 static int eq_inputs;
 static int fx_pick=-1;
-static int field,fx,fx_param,bus,route_inputs,drag_kind,drag_ch,last_drag;
+static int field,fx,fx_param,bus,route_inputs,drag_kind,drag_ch,drag_desk,last_drag;
 static const Byte controls[]={12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28};
 static const char names[][12]={"Low freq","Low gain","Mid freq","Mid gain","Mid Q","High freq","High gain","FX1 send","FX1 pan","FX2 send","FX2 pan","FX3 send","FX3 pan","FX4 send","FX4 pan","Aux send","Aux pan"};
 static const char tabs[][10]={"TRK 1-8","TRK 9-16","IN 1-10","EQ / AUX","EFFECTS","ROUTING"};
@@ -339,7 +339,8 @@ static void drag_value(int x,int y) {
 }
 int console_drag(int x,int y,int down) {
     if(!down){drag_kind=0;return 0;}
-    if(!drag_kind) return 0;
+    /* A key can bring other strips while a fader or a pan is held. */
+    if(!drag_kind || desk!=drag_desk || drag_ch<first() || drag_ch>=first()+count()) return 0;
     int old=last_drag;drag_value(x,y);return old!=last_drag;
 }
 void trim_fader(int step) {
@@ -401,7 +402,7 @@ void console_click(int x,int y) {
                 notice=state==32?"Track playback mode sent.":state==64?"Track arm sent.":"Track mute sent.";
             }
         } else if(slider(x,y)) {
-            drag_kind=slider(x,y);drag_ch=ch;last_drag=-1;drag_value(x,y);
+            drag_kind=slider(x,y);drag_ch=ch;drag_desk=desk;last_drag=-1;drag_value(x,y);
             notice=drag_kind==1?"Fader sent.":"Pan sent.";
 
         } else if((y>=136 && y<148) || (y>=69 && y<=134)) {

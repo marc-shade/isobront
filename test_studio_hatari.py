@@ -916,6 +916,32 @@ class Bench:
                 before = notes()
         self.expect("the second half of a slow double click on a bar changes no note", notes() == before)
 
+        # A key brings other tracks while a fader or a pan is held. Their
+        # controls stay as they are, and so does the one that is held. Inputs
+        # shows IN 1-8 or IN 9-10, as it was left.
+        for name, desk, control, start, end_at, scan in (
+                ("a pan held while other tracks come up keeps its value", 160, ("b8 0a",), (40, 160), (60, 160), "0x3f"),
+                ("a fader held while the effects come up keeps its value", 50, ("b0 07",), (23, 132), (23, 102), "0x41"),
+                ("an input fader held while tracks come up moves no track", 265, ("b1 44", "b9 44"), (103, 132), (103, 102), "0x3f")):
+            self.key("0x02")
+            painted(tracks, "Tracks page did not open")
+            self.click(50, 181)
+            self.click(desk, 181)
+            to = grab(*start)
+            offset = len(self.sent())
+            press(True)
+            until(lambda: any(values(offset, bytes.fromhex(one)) for one in control), "no value at the start of the drag")
+            self.control("hatari-event keypress " + scan)
+            time.sleep(1.5)
+            to(*end_at)
+            time.sleep(.5)
+            press(False)
+            sent = settled(offset)
+            controls = [sent[i:i+3] for i in range(len(sent) - 2) if 0xb0 <= sent[i] < 0xc0]
+            self.expect(name, len(controls) == 1 and controls[0][:2].hex(" ") in control)
+        self.key("0x3f")
+        time.sleep(1)
+
         # Clicks on Save while it saves are impatience. A click elsewhere counts.
         self.key("0x05")
         painted(session, "Session page did not open")
