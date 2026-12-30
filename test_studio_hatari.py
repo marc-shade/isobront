@@ -337,6 +337,25 @@ class Bench:
                     sent == bytes((240, 127, 16, 6, 1, 247)))
         self.control("hatari-option --protect-floppy on")
 
+        # More clicks on Save while it saves after Retry are impatience.
+        def retry_and_save():
+            self.control("hatari-option --protect-floppy off")
+            cancel(120, 86)
+            time.sleep(.25)  # TOS reads where the arrow is after the click
+            pointer = self.window.query_pointer()
+            self.walk_mouse(pointer.win_x - 120, pointer.win_y // 2 - 86)
+            for _ in range(2):
+                press(True)
+                press(False)
+
+        offset = len(self.trace())
+        alert("Save on a protected disk, Retry and Save again", lambda: self.click(230, 40), retry_and_save)
+        until(lambda: saved(offset), "MIDI save timed out after Retry and more clicks", 25)
+        time.sleep(6)
+        self.expect("clicks on Save while it saves after Retry do not save again",
+                    self.trace()[offset:].count('Frename("SONG1.TMP", "SONG1.MID")') == 1)
+        self.control("hatari-option --protect-floppy on")
+
         # After Return in an alert, TOS 1.00 holds every click back until it
         # knows whether a second one follows.
         def retry():
@@ -983,7 +1002,12 @@ class Bench:
         # The operator holds a key, lets go and clicks Stop. TOS repeats the key
         # faster than Studio paints. All repeats count, before the click, and
         # Stop does not wait until each of them was painted.
-        def held(name, open_page, scan, control):
+        def low_fader():
+            page("0x02", tracks)()
+            self.click(50, 181)
+            self.click(23, 130)
+
+        def held(name, open_page, scan, steps):
             open_page()
             grab(250, 17)
             offset = len(self.sent())
@@ -997,12 +1021,14 @@ class Bench:
             sent = settled(offset)
             print(f"Stop {waited:.2f} s after the click: {name}", flush=True)
             self.expect(f"Stop does not wait for the repaints of a held key: {name}", waited < 1.5)
-            self.expect(f"a held key acts before the click on Stop: {name}",
-                        sent.endswith(end) and sent.count(end) == 1
-                        and (not control or len(sent) > 10 * len(control) + len(end)))
+            went = values(offset, fader)
+            self.expect(f"Stop goes out once after a held key: {name}", sent.endswith(end) and sent.count(end) == 1)
+            if steps:
+                self.expect(f"every repeat of a held key acts before the click on Stop: {name}",
+                            len(went) >= 30 and all(b - a == 1 for a, b in zip(went, went[1:])))
 
-        held("Arrange", page("0x03", arrange), "0x03", b"")
-        held("Tracks", page("0x02", tracks), "0x4e", b"\xb0\x07\x00")
+        held("Arrange", page("0x03", arrange), "0x03", False)
+        held("Tracks", low_fader, "0x4e", True)
 
         # A held key alone. Every repeat counts, and Studio is not busy with
         # them for long after the key is let go. F10 is Stop on every page.
@@ -1023,11 +1049,6 @@ class Bench:
             self.expect(f"every repeat of a held key counts, before Stop: {name}",
                         sent.endswith(end) and sent.count(end) == 1 and
                         (not steps or (len(went) >= 30 and all(b - a == 1 for a, b in zip(went, went[1:])))))
-
-        def low_fader():
-            page("0x02", tracks)()
-            self.click(50, 181)
-            self.click(23, 130)
 
         repeated("Arrange", page("0x03", arrange), "0x03", False)
         repeated("Tracks", low_fader, "0x4e", True)
@@ -1053,6 +1074,29 @@ class Bench:
             return len(set(shown))
 
         self.expect("the screen follows a held key while a full stream of MIDI data comes in", followed() == 3)
+
+        # More keys can wait than the ring of TOS holds, because the AES keeps
+        # some too. A click after them still comes after all of them. On the
+        # Tracker keypad + changes the brush, on Tracks it moves the fader.
+        def overfull():
+            low_fader()
+            self.key("0x09")
+            time.sleep(1.5)
+            grab(135, 5)
+            offset = len(self.sent())
+            os.write(self.midi, (bytes((0xf0, 0x7d)) + bytes(range(28)) + b"\xf7") * 1200)  # 12 s
+            time.sleep(.5)
+            self.control("hatari-event keydown 0x4e")
+            time.sleep(8)
+            self.control("hatari-event keyup 0x4e")
+            tap()
+            until(lambda: self.screenshot("order").getpixel((tracks - 39, 2)) == (0, 170, 136),
+                  "the click on Tracks after a long held key is lost", 60)
+            time.sleep(5)
+            settled(offset)
+            return values(offset, fader)
+
+        self.expect("a click after more keys than TOS keeps comes after all of them", overfull() == [])
 
         # Three bus switches one after the other. The recorder wants 30 ms
         # between two writes, and it gets every one of them.

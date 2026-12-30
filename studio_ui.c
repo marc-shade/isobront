@@ -766,8 +766,9 @@ static void key_pressed(int raw) {
     key_event(raw);
 }
 static int pressed;             /* the left button is down since a click */
-static Word keys_done;          /* how far the keys in TOS's ring are carried out */
+static Word keys_in,keys_read,keys_done; /* bytes of keys that TOS, the AES and Studio took so far */
 static unsigned long opened_at; /* the last click, while what it began is not on the screen */
+static unsigned long alert_at;  /* the same for the click that closed an alert of TOS */
 #ifdef MIX_TRACE
 static int went_down;
 static unsigned long went_at;
@@ -777,20 +778,33 @@ static int place_x(unsigned long place) {return (place>>16)&0x1fff;}
 static int place_y(unsigned long place) {return mouse_y(place&0xffff);}
 static Word after(Word at) {return (at+sizeof(MouseEvent))&255;}
 #define EVENT(at) mouse_queue.event[(at)/sizeof(MouseEvent)]
-/* No key that waits was pressed before an event: its place in TOS's ring is not
-   among those that are still to be carried out. */
-static int due(Word keys) {
-    int size=keyboard[2],ahead=keys-keys_done,waiting=keyboard[4]-keys_done;
-    if(ahead<0) ahead+=size;
-    if(waiting<0) waiting+=size;
-    return !ahead || ahead>waiting;
+/* The AES keeps up to 8 keys beside the 63 of TOS's ring, so more keys can wait
+   than the ring has places, and one place can mean two keys. Here the place that
+   the mouse routine noted for a new event becomes the count of all keys before it. */
+static void count_keys(void) {
+    static Word written,counted;
+    Word in=mouse_queue.in,now=keyboard[4];
+    int size=keyboard[2],back=now-written;
+    keys_in+=back<0?back+size:back;written=now;
+    for(;counted!=in;counted=after(counted)) {
+        back=now-EVENT(counted).keys;
+        EVENT(counted).keys=keys_in-(back<0?back+size:back);
+    }
+    back=now-keyboard[3];
+    keys_read=keys_in-(back<0?back+size:back);
+}
+/* No key that waits was pressed before the event. */
+static int due(Word at) {
+    count_keys();
+    return (short)(EVENT(at).keys-keys_done)<=0;
 }
 /* What was clicked until now is not meant for the page. But a fader or a pan
    that was held is let go where the button came up. The last click closed what
    lay over the page, an alert of TOS: see drop_second_half. */
 void mouse_forget(void) {
     Word in=mouse_queue.in,at=mouse_queue.out;
-    for(;at!=in;at=after(at)) if(what(EVENT(at).place)==PRESS) opened_at=EVENT(at).place;
+    count_keys();
+    for(;at!=in;at=after(at)) if(what(EVENT(at).place)==PRESS) alert_at=EVENT(at).place;
     at=mouse_queue.out;
     while(at!=in && what(EVENT(at).place)==FIRE) at=after(at);
     if(at!=in && what(EVENT(at).place)==RELEASE) {
@@ -811,7 +825,7 @@ static int replaced(int x,int y) {
     int slider=page==0?console_slider(x,y):0;
     Word at=mouse_queue.out;
     while(at!=mouse_queue.in && what(EVENT(at).place)==RELEASE) at=after(at);
-    if(!slider || at==mouse_queue.in || !due(EVENT(at).keys)) return 0;
+    if(!slider || at==mouse_queue.in || !due(at)) return 0;
     unsigned long next=EVENT(at).place;
     return what(next)==PRESS && console_slider(place_x(next),place_y(next))==slider;
 }
@@ -842,6 +856,10 @@ static void mouse_event(unsigned long place) {
     int common=y<24 || (y>=176 && y<187 && page!=7 && x/106!=2);
     if(!opened_at && ((view()!=before && !common) || xb_supexec(studio_tick)-began>=100)) opened_at=place;
 }
+static int near(unsigned long place,unsigned long click) {
+    int dx=place_x(place)-place_x(click),dy=place_y(place)-place_y(click);
+    return click && dx>=-8 && dx<=8 && dy>=-4 && dy<=4;
+}
 /* The second half of a double click is not meant for the page that the first
    half opened or that an alert lay over, and more clicks on Save while it saves
    not for another save. */
@@ -849,11 +867,10 @@ static void drop_second_half(void) {
     for(Word at=mouse_queue.out;at!=mouse_queue.in;at=after(at)) {
         unsigned long place=EVENT(at).place;
         if(what(place)==RELEASE) continue;
-        int dx=place_x(place)-place_x(opened_at),dy=place_y(place)-place_y(opened_at);
-        if(what(place)==FIRE || !due(EVENT(at).keys) || dx<-8 || dx>8 || dy<-4 || dy>4) break;
+        if(what(place)==FIRE || !due(at) || (!near(place,opened_at) && !near(place,alert_at))) break;
         EVENT(at).place=(place&0x1fffffff)|((unsigned long)RELEASE<<29); /* of no press */
     }
-    opened_at=0;
+    opened_at=alert_at=0;
 }
 long main(void *unused) {
     (void)unused;
@@ -879,7 +896,7 @@ long main(void *unused) {
     int have_key=0,seen=-1,last_bar=-1,was_playing=-1;
     short ev[6],mouse[4];
     Tick refresh=0,painted=0;
-    keys_done=keyboard[3];
+    count_keys();keys_done=keys_read;
     draw(); /* Finish the first full paint before requesting recorder data. */
     mouse_forget(); /* nobody saw the page before */
     identity_begin(0);
@@ -898,7 +915,8 @@ long main(void *unused) {
            can keep its clock handler busy past the next MIDI receive byte. */
         probe_mark("EV");
         if(!have_key) {
-            Word read=keyboard[3];
+            count_keys();
+            Word read=keys_read;
             have_key=evnt_button_key(0x23,1,1,pressed?0:1,0,ev)&1;
             /* Without a key the AES held none back, so all that it had read before are done. */
             if(!have_key) keys_done=read;
@@ -909,10 +927,10 @@ long main(void *unused) {
            the AES says of the buttons is not used: it can miss a click or report it
            late. Keys and mouse events are carried out in the order of the operator. */
         int held=pressed,shown=view();
-        while(!quit && !opened_at && view()==shown) {
+        while(!quit && !opened_at && !alert_at && view()==shown) {
             Word at=mouse_queue.out;
             if(at!=mouse_queue.in) {
-                if(due(EVENT(at).keys)) {
+                if(due(at)) {
                     unsigned long place=EVENT(at).place;
                     mouse_queue.out=after(at);
                     /* Of clicks in one repaint each can write to the recorder. */
@@ -924,7 +942,7 @@ long main(void *unused) {
             } else if(held && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
             if(!have_key) break;
             have_key=held=0;
-            if((keys_done+=4)>=keyboard[2]) keys_done=0;
+            keys_done+=4;
             key_pressed(ev[4]);
         }
         if(quit) break;
@@ -955,13 +973,14 @@ long main(void *unused) {
            than half a second. While a click waits for keys before it, Studio does
            not paint at all: it can be Stop. */
         Word next=mouse_queue.out;
-        int behind_keys=next!=mouse_queue.in && !due(EVENT(next).keys);
-        int more_keys=keyboard[4]!=keys_done && now-painted<100;
+        int behind_keys=next!=mouse_queue.in && !due(next);
+        count_keys();
+        int more_keys=keys_in!=keys_done && now-painted<100;
         if(!behind_keys && !more_keys && (redraw || was_playing!=playing || last_bar!=position/BAR ||
            (revision!=seen && (long)(now-refresh)>=0))) {
             draw();painted=xb_supexec(studio_tick);refresh=painted+12;seen=revision;last_bar=position/BAR;was_playing=playing;
         }
-        if(opened_at) drop_second_half();
+        if(opened_at || alert_at) drop_second_half();
     }
     if(playing) end_sequence(1);
 #ifdef MIX_TRACE
