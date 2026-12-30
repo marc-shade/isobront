@@ -409,7 +409,14 @@ class Bench:
         self.expect("the second half of a double click on a bar changes no note", after == before)
 
         # A second press that is still down when the repaint of the first click
-        # ends is a click of its own, at its own place.
+        # ends is a click of its own, at its own place. It waits for the arrow: a
+        # movement and a press in one mouse packet are a press at the old place.
+        mouse_state = self.find_mouse_state()
+
+        def moved():
+            x, y = struct.unpack(">HH", self.memory(mouse_state, "mouse-state"))
+            return abs(x - 281) <= 2 and abs(y - 110) <= 2
+
         for attempt in range(5):
             self.last_target = None
             self.point(209, 92)
@@ -419,6 +426,7 @@ class Bench:
             back = self.next_loop()
             pointer = self.window.query_pointer()
             slide(pointer.win_x + 72, pointer.win_y // 2 + 18)
+            until(moved, "TOS does not get the movement of the mouse")
             press(True)
             inside = not back()
             until(back, "Studio does not end the repaint")
