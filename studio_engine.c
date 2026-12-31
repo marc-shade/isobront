@@ -195,6 +195,10 @@ static void input_byte(int v) {
         have=0; if(running_status>=240) needed=0;
     }
 }
+/* TOS keeps 128 bytes of MIDI input. Studio fetches none for up to 0.7 seconds while
+   it paints a page, and for some seconds while it saves. The recorder's meters and
+   clock are 670 bytes in a second. While Studio runs, TOS uses this buffer. */
+Byte midi_room[8192];
 /* Drain the TOS MIDI input between expensive drawing operations on the ST.
    Dispatch only from service_engine so a reply cannot change a half-drawn page. */
 enum { MIDI_BUFFER_SIZE=2048 };

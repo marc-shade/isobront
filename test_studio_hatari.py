@@ -245,6 +245,13 @@ class Bench:
         until(lambda: "Pterm(0)" in self.trace()[offset:], "Studio did not end")
         time.sleep(1)
         self.expect("leaving Studio gives the disk errors back to TOS", running < rom <= handler())
+        # The same for the buffer of the MIDI input: TOS has 128 bytes of its own
+        # in its variables, with marks at 32 and 96. Its two places are at the start.
+        low = self.memory(0, "low", 0x2000)
+        self.expect("leaving Studio gives TOS its MIDI buffer back",
+                    any(int.from_bytes(low[at:at+4], "big") < 0x2000 and
+                        low[at+4:at+14] == bytes.fromhex("0080 0000 0000 0020 0060")
+                        for at in range(0, 0x1ff2, 2)))
 
     def exercise_missed_start(self):
         # TOS loses a MIDI byte that it does not fetch within 320 microseconds,
@@ -288,6 +295,36 @@ class Bench:
         self.exchange("Stop while Studio waits for the recorder", lambda: self.key("s"), bytes.fromhex("f0 7f 10 06 01 f7"))
         self.exchange("a late place and clock start nothing after Stop", lambda: self.receive(zero + clock * 12), b"")
         self.receive(end)
+
+    def exercise_midi_buffer(self):
+        # TOS keeps 128 bytes of MIDI input, and Studio fetches none while it
+        # paints a page. The recorder sends its meters and its clock then too.
+        # What is lost there makes the song fall behind the recorder.
+        meters = b"".join(bytes((175, i, 0)) for i in range(26))
+
+        def bar_after(clocks, page=None):
+            # The bar number on the screen after a run of the recorder.
+            self.exchange("Play for a run of %d clocks" % clocks, lambda: self.key("p"),
+                          bytes.fromhex("f0 7f 10 06 03 f7"))
+            self.receive(b"\xf2\0\0\xfa")
+            stream = b"".join(b"\xf8" * 8 + meters for _ in range(clocks // 8)) + b"\xf8" * (clocks % 8)
+            if page:
+                self.control("hatari-event keypress " + page)
+                os.write(self.midi, stream)
+                time.sleep(2)
+            else:
+                for at in range(0, len(stream), 60):
+                    os.write(self.midi, stream[at:at+60])
+                    time.sleep(.1)
+                time.sleep(.5)
+            shown = self.screenshot("bar").crop((404, 24, 500, 44)).tobytes()
+            self.receive(b"\xfc")
+            return shown
+
+        first, second = bar_after(95), bar_after(97)
+        self.expect("the second bar begins after 96 clocks", first != second)
+        self.expect("no clock of the recorder is lost while a page is painted", bar_after(97, "3") == second)
+        self.expect("nor while the next one is painted", bar_after(97, "4") == second)
 
     def exercise_repaint_clicks(self):
         # Painting a page takes about 0.7 s, longer than a click. A click in
@@ -1967,6 +2004,7 @@ class Bench:
                     bytes.fromhex("90 3c 60") in returned and bytes.fromhex("80 3c 00") in returned
                     and bytes.fromhex("f0 7f") not in returned)
         self.exercise_missed_start()
+        self.exercise_midi_buffer()
         self.exercise_repaint_clicks()
         self.exercise_drag_ends()
         self.exercise_event_order()

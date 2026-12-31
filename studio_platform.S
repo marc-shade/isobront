@@ -34,6 +34,12 @@ joy_install:
         addq.l #4,%sp
         lea keyboard(%pc),%a1
         move.l %d0,(%a1)
+        move.w #2,-(%sp)
+        move.w #14,-(%sp)        | and its ring for the MIDI input
+        trap #14
+        addq.l #4,%sp
+        lea midi_ring(%pc),%a1
+        move.l %d0,(%a1)
         bsr xb_kbdvbase
         move.l %d0,%a0
         lea previous_joy(%pc),%a1
@@ -54,6 +60,13 @@ joy_install:
         move.l 0x408.w,(%a1)     | etv_term, called when a program ends
         lea studio_term(%pc),%a1
         move.l %a1,0x408.w
+        move.l midi_ring(%pc),%a0
+        lea midi_ring+4(%pc),%a1
+        move.l (%a0),(%a1)+
+        move.w 4(%a0),(%a1)
+        move.l #midi_room,(%a0)  | TOS fills this one now, and it is empty
+        move.w #8192,4(%a0)
+        clr.l 6(%a0)
         move.w (%sp)+,%sr
         rts
 | TOS 1.00 can lose a button release that arrives while the AES shows the
@@ -193,7 +206,13 @@ joy_remove:
         cmpa.l 0x408.w,%a1
         bne 4f
         move.l previous_term(%pc),0x408.w
-4:      move.w (%sp)+,%sr
+4:      move.l midi_ring(%pc),%a0
+        cmpi.l #midi_room,(%a0)
+        bne 5f
+        move.l midi_ring+4(%pc),(%a0)
+        move.w midi_ring+8(%pc),4(%a0)
+        clr.l 6(%a0)
+5:      move.w (%sp)+,%sr
         rts
         .bss
         .even
@@ -201,6 +220,7 @@ previous_joy: .space 4
 previous_mouse: .space 4
 previous_critic: .space 4
 previous_term: .space 4
+midi_ring: .space 4+4+2          | TOS's record of the ring, its old buffer and size
 line_a: .space 4
 keyboard: .space 4
 mouse_queue: .space 4+32*8       | bytes to the next free entry and to the oldest
