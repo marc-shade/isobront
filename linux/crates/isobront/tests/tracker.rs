@@ -3615,10 +3615,13 @@ fn ends(room: &mut Room, tap: &mut Tap, pipe: &Path, way: &str) -> usize {
 
 /// The output took a little until now. The pipe is full, and nobody knows it yet.
 fn fills(room: &mut Room, tap: &mut Tap) {
-    let end = Instant::now() + Duration::from_millis(900);
+    let (began, mut taken) = (Instant::now(), 0);
     room.until("a full pipe", |_| {
-        tap.drain(1024);
-        Instant::now() > end
+        // As much as the time asks for, not the frames: they are slow on a busy
+        // computer, and the output would stall in the middle of it.
+        let due = began.elapsed().as_millis() as usize * 128;
+        taken += tap.drain(due.saturating_sub(taken).min(1 << 16));
+        began.elapsed() > Duration::from_millis(900)
     });
     sleep(Duration::from_millis(40));
     assert!(room.shows("Playing") && !room.shows("The output stalled."));
