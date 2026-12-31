@@ -1,6 +1,7 @@
 #include "studio.h"
 extern long studio_midi_read(void),xb_supexec(long (*fn)(void)),studio_tick(void);
-int recording_requested,waiting_clock;
+int recording_requested,waiting_clock; /* 1 after Play, 2 when the VS has sent its place since */
+static int idle_clock; /* the clock of the VS also runs while it stands still */
 int playing, capture, external_clock, loop_song, position, vs_moving, dirty;
 int meter[MIX_METERS], device=16;
 int meter_stream;
@@ -139,6 +140,7 @@ static void received(int st,int a,int b) {
     if(st==242) {
         songpos=(a+128*b)*6;
         if(external_clock && !playing && songpos<song->bars*BAR) position=songpos;
+        if(waiting_clock) waiting_clock=2;
         return;
     }
     if(st<128 || st>=240) return;
@@ -165,12 +167,19 @@ static void input_byte(int v) {
                 run_from(start);
             }
         } else if(v==252) {
-            vs_moving=0; recording_requested=0; if(playing || waiting_clock) end_sequence(0);
+            vs_moving=0; recording_requested=0; idle_clock=0;
+            if(playing || waiting_clock) end_sequence(0);
             if(notice==stop_sent) {
                 notice="Stop sent. MIDI Stop received.";
                 protocol_revision++;
             }
-        } else if(v==248 && playing && external_clock) advance();
+        } else if(v==248 && external_clock) {
+            /* TOS loses a byte that it does not fetch within 320 microseconds. After
+               Play the VS sends its place, Start or Continue, and then its clock. A
+               clock right after the place means that the byte between them is lost. */
+            if(waiting_clock==2 && !idle_clock) run_from(position);
+            if(playing) advance(); else idle_clock=1;
+        }
         return;
     }
     if(sysex_byte(v)) { needed=0; have=0; return; }

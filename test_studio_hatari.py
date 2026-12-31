@@ -246,6 +246,49 @@ class Bench:
         time.sleep(1)
         self.expect("leaving Studio gives the disk errors back to TOS", running < rom <= handler())
 
+    def exercise_missed_start(self):
+        # TOS loses a MIDI byte that it does not fetch within 320 microseconds,
+        # and a key or the mouse can hold it up that long. The recorder sends
+        # F2 and its place, FA or FB, and then its clock. The song holds the
+        # editor's note at its start, for five clocks. The captured one ends in
+        # the first or the second bar. VS MIDI is the clock.
+        play, note, release, captured_end = (bytes.fromhex(h) for h in (
+            "f0 7f 10 06 03 f7", "90 3c 60", "80 3c 00", "82 43 00"))
+        zero, clock, begin, end = b"\xf2\0\0", b"\xf8", b"\xfa", b"\xfc"
+
+        def answer(name, packets, wanted):
+            # What Studio sends after Play, for each packet of the recorder.
+            self.exchange(name + ": Play", lambda: self.key("p"), play)
+            for packet, right in zip(packets, wanted):
+                offset = len(self.sent())
+                self.receive(packet)
+                self.expect(f"{name}: {packet[:4].hex(' ')} ...", right(self.sent()[offset:]))
+            self.receive(end)
+
+        def nothing(sent):
+            return sent == b""
+
+        def plays(sent):
+            return sent.count(note) == 1 and release in sent and b"\xf0\x7f" not in sent
+
+        # Five clocks reach the end of the note only if none of them is lost.
+        answer("the recorder's clock starts the song when its Start is lost", [zero + clock * 5], [plays])
+        answer("a lost Continue starts the song at the recorder's place", [b"\xf2\1\0" + clock * 186],
+               [lambda sent: captured_end in sent and note not in sent])
+        answer("the place alone starts nothing", [zero, begin + clock * 12], [nothing, plays])
+        # The clock of the last run can still be on its way when Play is pressed.
+        self.receive(zero)
+        answer("clocks before the place start nothing", [clock * 6 + end, zero + begin + clock * 12], [nothing, plays])
+        # A recorder whose clock never rests: only its Start tells that it runs.
+        self.receive(clock * 6)
+        answer("a clock that also ran before Play starts nothing", [zero + clock * 12, begin + clock * 12], [nothing, plays])
+        # Its Stop ends that again.
+        answer("after a Stop the clock counts again", [zero + clock * 12], [plays])
+        self.exchange("Play before Stop", lambda: self.key("p"), play)
+        self.exchange("Stop while Studio waits for the recorder", lambda: self.key("s"), bytes.fromhex("f0 7f 10 06 01 f7"))
+        self.exchange("a late place and clock start nothing after Stop", lambda: self.receive(zero + clock * 12), b"")
+        self.receive(end)
+
     def exercise_repaint_clicks(self):
         # Painting a page takes about 0.7 s, longer than a click. A click in
         # that time counts once, at the place where the button went down. The
@@ -1923,6 +1966,7 @@ class Bench:
         self.expect("VS Start and clock drive editor note and release",
                     bytes.fromhex("90 3c 60") in returned and bytes.fromhex("80 3c 00") in returned
                     and bytes.fromhex("f0 7f") not in returned)
+        self.exercise_missed_start()
         self.exercise_repaint_clicks()
         self.exercise_drag_ends()
         self.exercise_event_order()
