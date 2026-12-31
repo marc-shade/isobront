@@ -26,7 +26,7 @@ typedef struct { unsigned long place; Word keys, spare; } MouseEvent;
 extern volatile struct { Word in, out; MouseEvent event[32]; } mouse_queue; /* in and out count bytes */
 extern const volatile Word *keyboard; /* TOS: 2 is the size of its ring for keys, 3 how far it is read, 4 written */
 extern long joy_install(void),joy_remove(void),graf_mkstate(short*);
-extern int strip_revision;
+extern int strip_revision,midi_behind;
 static int page,bank,track,bar,pitch=60,velocity=96,gate=5,slot=1,pending,quit,redraw=1;
 static int clipboard_count;
 static int locator_to_store;
@@ -976,12 +976,16 @@ long main(void *unused) {
         /* TOS repeats a held key faster than a page is painted. Keys that wait
            are carried out first and painted together, but the screen is not older
            than half a second. While a click waits for keys before it, Studio does
-           not paint at all: it can be Stop. */
+           not paint at all: it can be Stop.
+           MIDI input that waits goes first in the same way. Every meter that moves
+           asks for a new painting, and more bytes arrive during one than one call of
+           service_engine takes. Else the recorder's Stop would wait behind them. But
+           a page that a click opened comes at once: see drop_second_half. */
         Word next=mouse_queue.out;
         int behind_keys=next!=mouse_queue.in && !due(next);
         count_keys();
-        int more_keys=keys_in!=keys_done && now-painted<100;
-        if(!behind_keys && !more_keys && (redraw || was_playing!=playing || last_bar!=position/BAR ||
+        int more_input=(keys_in!=keys_done || (midi_behind && !opened_at && !alert_at)) && now-painted<100;
+        if(!behind_keys && !more_input && (redraw || was_playing!=playing || last_bar!=position/BAR ||
            (revision!=seen && (long)(now-refresh)>=0))) {
             draw();painted=xb_supexec(studio_tick);refresh=painted+12;seen=revision;last_bar=position/BAR;was_playing=playing;
         }

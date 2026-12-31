@@ -213,15 +213,17 @@ void buffer_midi_input(void) {
         pending_midi[midi_head]=b;midi_head=next;
     }
 }
+/* 1 while more input can wait than one call takes. */
+int midi_behind;
 void service_engine(void) {
-    probe_mark("RX");
+    probe_mark("RX"); midi_behind=1;
     for(int i=0;i<160;i++) {
         long b;
         if(midi_tail!=midi_head) {
             b=pending_midi[midi_tail];midi_tail=(midi_tail+1)&(MIDI_BUFFER_SIZE-1);
         } else {
             b=studio_midi_read();
-            if(b<0) {identity_input_drained();break;}
+            if(b<0) {midi_behind=0;identity_input_drained();break;}
         }
 #ifdef MIX_TRACE
         mixtrace_rx(b);

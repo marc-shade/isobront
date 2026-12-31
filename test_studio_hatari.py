@@ -326,6 +326,102 @@ class Bench:
         self.expect("no clock of the recorder is lost while a page is painted", bar_after(97, "3") == second)
         self.expect("nor while the next one is painted", bar_after(97, "4") == second)
 
+    def exercise_moving_input(self):
+        # While music plays, the meters of the recorder move, and its automatic
+        # mix moves controls. Studio must not paint so often that its input waits
+        # longer and longer: then it stops, starts and answers seconds late.
+        note, stop = bytes.fromhex("90 3c 60"), b"\xfc"
+        change = [0]
+
+        def meters():
+            return b"\xaf" + b"".join(bytes((i, 20 + (change[0] * 7 + i * 5) % 30)) for i in range(26))
+
+        def controls():
+            # Seventeen changes of a control that no fader shows: as many bytes.
+            return b"".join(bytes((176 + i % 16, 16 + i // 16, (change[0] * 7 + i) % 128)) for i in range(17))
+
+        def late(page, block, seconds=10):
+            """Seconds from a Start of the recorder to the first note."""
+            self.key(page)
+            time.sleep(1.5)
+            self.receive(b"\xf2\0\0\xfa")
+            began = time.monotonic()
+            due = 0
+            while time.monotonic() - began < seconds:
+                # 48 clocks and 12 blocks in a second, 684 bytes with the meters.
+                os.write(self.midi, b"\xf8" * 4 + block())
+                change[0] += 1
+                due += 1 / 12
+                time.sleep(max(0, began + due - time.monotonic()))
+            offset = len(self.sent())
+            os.write(self.midi, stop + b"\xf2\0\0\xfa" + b"\xf8" * 12)
+            asked = time.monotonic()
+            until(lambda: note in self.sent()[offset:], "no note after the recorder's Start", 60)
+            waited = time.monotonic() - asked
+            self.receive(stop)
+            print(f"page {page}, {block.__name__}: the note came after {waited:.1f} s", flush=True)
+            return waited
+
+        self.receive(roland_data(0x55, [1], block=0, bank=6)) # the recorder says that it sends meters
+        for page, name in zip("123468", ("Tracks", "Arrange", "Editor", "Session", "Audio", "Tracker")):
+            self.expect(name + " follows the recorder at once while its meters move", late(page, meters) < 2)
+        for page, name in zip("36", ("Editor", "Audio")):
+            self.expect(name + " follows the recorder at once while its controls move", late(page, controls) < 2)
+
+        def shown(tab):
+            return self.screenshot("moving").getpixel((tab, 2)) == (0, 170, 136)
+
+        def while_sending(data, pause, action):
+            ended = Event()
+
+            def send():
+                while not ended.wait(pause):
+                    os.write(self.midi, data())
+                    change[0] += 1
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                source = pool.submit(send)
+                try:
+                    return action()
+                finally:
+                    ended.set()
+                    source.result()
+
+        # Input without any pause does not hold the screen back for good.
+        def open_session():
+            time.sleep(1)
+            self.key("4")
+            until(lambda: shown(351), "Session is not painted while MIDI data comes", 20)
+            return True
+
+        self.expect("a page is painted while MIDI data comes without a pause",
+                    while_sending(controls, .016, open_session))
+
+        # The page that a click opens is painted at once. Until then the second
+        # half of a double click would change a note of the Editor.
+        def grids():
+            seen = []
+            for halves in (1, 2, 2, 2, 2):
+                self.key("2")
+                until(lambda: shown(181), "Arrange page did not open")
+                self.point(209, 92)
+                for _ in range(halves):
+                    self.button(True)
+                    self.button(False)
+                    time.sleep(.1)
+                until(lambda: shown(266), "a click on a bar did not open the Editor")
+                time.sleep(1.5)
+                frame = self.screenshot("moving")
+                seen.append([frame.getpixel((52 + 36 * column, 2 * (64 + 9 * row)))
+                             for column in range(16) for row in range(12)])
+            return seen
+
+        seen = while_sending(meters, 1 / 12, grids)
+        print("  double clicks that changed a note:", sum(after != seen[0] for after in seen[1:]), "of", len(seen) - 1, flush=True)
+        self.expect("a double click on a bar changes no note while the meters move", seen.count(seen[0]) == len(seen))
+        self.receive(roland_data(0x55, [0], block=0, bank=6))
+        time.sleep(3)
+
     def exercise_repaint_clicks(self):
         # Painting a page takes about 0.7 s, longer than a click. A click in
         # that time counts once, at the place where the button went down. The
@@ -2005,6 +2101,7 @@ class Bench:
                     and bytes.fromhex("f0 7f") not in returned)
         self.exercise_missed_start()
         self.exercise_midi_buffer()
+        self.exercise_moving_input()
         self.exercise_repaint_clicks()
         self.exercise_drag_ends()
         self.exercise_event_order()
